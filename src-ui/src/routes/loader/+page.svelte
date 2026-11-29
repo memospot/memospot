@@ -2,7 +2,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { mode } from "mode-watcher";
 import { onMount } from "svelte";
-import Update from "svelte-radix/Update.svelte";
+import { Button } from "#lib/components/ui/button";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
 import { getEnv, getMemosURL, pingMemos } from "#lib/tauri";
@@ -11,12 +11,12 @@ const CONFIG = {
     MAX_RETRIES: 10,
     RETRY_DELAY_MS: 300,
     EXPONENTIAL_BACKOFF: true,
-    DEBUG_NO_REDIRECT: !isTauri()
+    DEBUG_NO_REDIRECT: isTauri() === false
 };
 
 const logo = {
-    light: "powered_by_memos.webp",
-    dark: "powered_by_memos_dark.webp"
+    light: "memos_paper.svg",
+    dark: "memos_dark.svg"
 };
 
 let logoImg = $state(logo[mode.current ?? "light"]);
@@ -32,11 +32,9 @@ const reduceAnimation = readReduceAnimation();
 
 let redirectDetails = $state({
     isError: false,
+    isConnected: false,
     isLocalhost: false,
-    memosUrl: "",
     displayUrl: "",
-    replyMs: 0,
-    pingStartTime: 0,
     retries: 0
 });
 
@@ -52,15 +50,9 @@ async function redirectWhenReady() {
     const memosUrl = await getMemosURL().then((url) =>
         url.endsWith("/") ? url.slice(0, -1) : url
     );
-    redirectDetails.memosUrl = memosUrl;
     redirectDetails.isLocalhost = memosUrl.startsWith("http://localhost");
     redirectDetails.displayUrl =
         memosUrl.replace("http://", "").replace("https://", "") || "_URL_";
-    redirectDetails.pingStartTime = Date.now();
-
-    const updateMs = () => {
-        redirectDetails.replyMs = Date.now() - redirectDetails.pingStartTime;
-    };
 
     for (
         redirectDetails.retries = 0;
@@ -68,8 +60,7 @@ async function redirectWhenReady() {
         redirectDetails.retries++
     ) {
         if (!debugNoRedirect && (await pingMemos(memosUrl))) {
-            updateMs();
-
+            redirectDetails.isConnected = true;
             if (debugDelayRedirectSecs) {
                 await new Promise((resolve) => {
                     setTimeout(resolve, debugDelayRedirectSecs * 1000);
@@ -80,7 +71,6 @@ async function redirectWhenReady() {
             return redirectDetails;
         }
         await new Promise((resolve) => {
-            updateMs();
             setTimeout(
                 resolve,
                 CONFIG.RETRY_DELAY_MS *
@@ -101,114 +91,107 @@ onMount(async () => {
 
 <main
   class={{
-      "absolute h-full w-full flex flex-col items-center justify-center text-zinc-700 dark:text-zinc-300": true,
-      "motion-preset-fade": !reduceAnimation
+      "absolute h-full w-full flex items-center justify-center px-6 py-16": true,
+      "motion-preset-fade": !reduceAnimation,
+      "reduce-motion": reduceAnimation
   }}
 >
-  <div>
-    <h1 id="status" class="text-xl">
-      {redirectDetails.isError ? m.settingsSomethingWentWrong() : m.loaderWaitingForServer()}
+  {#if !redirectDetails.isError}
+    <h1 id="status" class="sr-only" aria-live="polite">
+      {redirectDetails.isConnected ? m.loaderConnected() : m.loaderWaitingForServer()}
     </h1>
-  </div>
-  <div>
-    <a
-      href="https://usememos.com/"
-      target="_blank"
-      referrerpolicy="origin"
-      title={m.loaderClickToOpenMemosWebsite()}
-    >
-      <img
-        src={logoImg}
-        class={{
-            "h-60! p-6 logo": true,
-            "logo-glow-static": reduceAnimation,
-            "logo-glow": !reduceAnimation,
-            error: redirectDetails.isError
-        }}
-        alt="Memos"
-      />
-    </a>
-  </div>
-  <div class="text-center">
-    <p class="text-sm text-inherit opacity-50">
-      <a
-        class="hover:underline hover:text-cyan-500"
-        href={redirectDetails.memosUrl}
-        target="_blank"
-      >{redirectDetails.displayUrl}</a>
-    </p>
-    {#if redirectDetails.isError}
-      <p class="mt-2">
+    <div class="flex flex-col items-center">
+      <div
+        class="stage"
+        title="Memos logo"
+        role="progressbar"
+        aria-labelledby="status"
+        aria-valuemin={0}
+        aria-valuemax={CONFIG.MAX_RETRIES}
+        aria-valuenow={redirectDetails.isConnected
+        ? CONFIG.MAX_RETRIES
+        : Math.min(redirectDetails.retries, CONFIG.MAX_RETRIES)}
+      >
+        <svg width="184" height="184" viewBox="0 0 184 184" aria-hidden="true">
+          {#each Array(CONFIG.MAX_RETRIES) as _, tick}
+            <line
+              class={{
+                  tick: true,
+                  "stroke-[#d5d5da] dark:stroke-[#63636b]":
+                      tick >=
+                      (redirectDetails.isConnected ? CONFIG.MAX_RETRIES : redirectDetails.retries),
+                  "stroke-[#2f251c] dark:stroke-[#eae5d8]":
+                      tick < (redirectDetails.isConnected ? CONFIG.MAX_RETRIES : redirectDetails.retries)
+              }}
+              x1="92"
+              y1="16"
+              x2="92"
+              y2="4"
+              stroke-width="2"
+              stroke-linecap="round"
+              transform="rotate({tick * (360 / CONFIG.MAX_RETRIES)} 92 92)"
+            />
+          {/each}
+        </svg>
+        <img src={logoImg} alt="Memos" />
+      </div>
+      <p class="mt-4 text-center text-sm text-muted-foreground" aria-hidden="true">
+        {redirectDetails.isConnected ? m.loaderConnected() : m.loaderWaitingForServer()}
+      </p>
+    </div>
+  {:else}
+    <div class="w-full max-w-md rounded-2xl border bg-card px-8 py-9 text-center shadow-xl">
+      <h1 id="status" class="text-xl font-semibold tracking-tight" aria-live="polite">
+        {m.loaderSomethingWentWrong()}
+      </h1>
+      <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
         {m.loaderNoResponse()}
-        <br />
         {#if redirectDetails.isLocalhost}
           {m.loaderTryRestartingMemospot()}
         {:else}
           {@html m.loaderErrRemoteServerNotReachable()}
         {/if}
       </p>
-      <div class="mt-4 flex flex-row gap-2 justify-center">
-        <button
-          title={m.loaderCheckAgainIfServerStarted()}
-          class="w-fit px-4 py-2 text-lg rounded-2xl transition-colors hover:bg-secondary/80 text-muted-foreground border hover:-translate-y-px hover:drop-shadow"
-          onclick={() => window.location.replace(window.location.href)}
-        >
-          <Update
-            class={{
-                "h-[1.2rem] w-[1.2rem] m-1": true,
-                "motion-safe:animate-pulse hover:animate-none": !reduceAnimation
-            }}
-          />
-        </button>
-      </div>
-    {/if}
-    <p
-      class={{
-          "mt-2": true,
-          "opacity-70": redirectDetails.replyMs > 0,
-          "opacity-0": redirectDetails.replyMs <= 0,
-          "text-primary": redirectDetails.retries === 0,
-          "text-destructive": redirectDetails.retries !== 0 && redirectDetails.isError,
-          "text-amber-600": redirectDetails.retries !== 0 && !redirectDetails.isError
-      }}
-    >
-      {redirectDetails.replyMs} ms
-    </p>
-  </div>
+      <Button
+        title={m.loaderCheckAgainIfServerStarted()}
+        class="mt-5"
+        onclick={() => window.location.replace(window.location.href)}
+      >
+        {m.loaderCheckAgain()}
+      </Button>
+      <p class="mt-5 font-mono text-xs tabular-nums text-muted-foreground">
+        {redirectDetails.displayUrl}
+      </p>
+    </div>
+  {/if}
 </main>
 
 <style>
 img {
     image-rendering: high-quality;
 }
-@keyframes glow {
-    0%,
-    100% {
-        filter: drop-shadow(0 0 4vh var(--glow));
+.stage {
+    position: relative;
+    width: 184px;
+    height: 184px;
+    margin: 0 auto;
+}
+.stage img {
+    position: absolute;
+    inset: 32px;
+    width: 120px;
+    height: 120px;
+    object-fit: contain;
+}
+.tick {
+    transition: stroke 0.3s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+    .tick {
+        transition: none;
     }
-    50% {
-        filter: none;
-    }
 }
-.logo-glow-static {
-    padding: 3.5em; /* Prevent square box on webkit */
-    filter: drop-shadow(0 0 2vh var(--glow));
-}
-.logo-glow-static.error {
-    filter: drop-shadow(0 0 4vh var(--glow-error));
-}
-.logo-glow-static:hover,
-.logo-glow:hover {
-    transform: scale(1.02);
-}
-.logo-glow {
-    padding: 3.5em; /* Prevent square box on webkit */
-    animation: glow 2s ease-in-out infinite;
-    transition: filter 1s ease-in-out, transform 0.3s ease-in-out;
-    will-change: filter, transform;
-}
-.logo-glow.error {
-    animation: 0.5s ease-in-out;
-    filter: drop-shadow(0 0 4vh var(--glow-error));
+.reduce-motion .tick {
+    transition: none;
 }
 </style>

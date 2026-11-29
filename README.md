@@ -92,15 +92,15 @@ This project is made possible by the following open-source projects:
     <picture>
       <source
         media="(prefers-color-scheme: dark)"
-        srcset="https://raw.githubusercontent.com/memospot/memospot/main/assets/powered_by_memos_dark.webp"
+        srcset="https://raw.githubusercontent.com/memospot/memospot/main/assets/memos_lockup_dark.svg"
       />
       <source
         media="(prefers-color-scheme: light)"
-        srcset="https://raw.githubusercontent.com/memospot/memospot/main/assets/powered_by_memos.webp"
+        srcset="https://raw.githubusercontent.com/memospot/memospot/main/assets/memos_lockup.svg"
       />
       <img height="128"
-        alt="powered by memos"
-        src="https://raw.githubusercontent.com/memospot/memospot/main/assets/powered_by_memos.webp"
+        alt="memos lockup"
+        src="https://raw.githubusercontent.com/memospot/memospot/main/assets/memos_lockup.svg"
       />
     </picture>
   </a>

@@ -63,7 +63,7 @@ bg-primary-darker: 177 74.8% 20.2%;
             "Segoe UI Symbol",
             color-emoji;
         --font-sans: var(--font-sans-default);
-        --background: 48 33.4% 97.1%;
+        --background: 31.8 45.9% 92.7%;
         --foreground: 47.9 35.7% 10.4%;
 
         --muted: 44 29.4% 90%;
@@ -93,7 +93,6 @@ bg-primary-darker: 177 74.8% 20.2%;
         --ring: 210 45.4% 34.5%;
 
         --glow: #305880;
-        --glow-error: #991b1b; /* theme(colors.red.800) */
 
         --radius: 0.4rem;
 
@@ -182,7 +181,6 @@ bg-primary-darker: 177 74.8% 20.2%;
         --ring: 216 12.2% 83.9%;
 
         --glow: #22d3ee; /* theme(colors.cyan.400) */
-        --glow-error: #dc2626; /* theme(colors.red.600) */
     }
 }
 
