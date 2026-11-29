@@ -24,6 +24,8 @@ Security: in case of vulnerabilities.
 
 ### Fixed
 
+- The loading screen now hands off to Memos without flashing the default
+  light theme before the locally saved dark or paper theme is restored.
 - (Linux) Pasting an image from the clipboard into the editor now
   works under X11 when the server uses HTTPS or runs on your own machine.
   Images over 10 MiB are skipped, and plain-HTTP remote servers stay

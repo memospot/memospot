@@ -1,13 +1,29 @@
 //! Webview windows.
 //!
 //! Single home for "how a window is built": the [`Window`] label enum plus
-//! the builders that open settings and main-clone windows. Menu, command,
-//! and shortcut dispatch all call in here instead of carrying their own
-//! builder copies.
+//! the builders that create main, settings, and main-clone windows. Menu,
+//! command, and shortcut dispatch all call in here instead of carrying their
+//! own builder copies.
 
 use std::convert::AsRef;
 use std::fmt;
 use strum::{AsRefStr, EnumString, IntoStaticStr};
+
+const CANVAS_INIT_SCRIPT: &str = include_str!("polyfills/canvas_theme.js");
+
+/// Build the document-start script that applies the saved Memos theme before
+/// its app stylesheet and scripts run.
+///
+/// The script is limited to the configured Memos origin and the top frame. Its
+/// injected style is removed once the page finishes loading, after which Memos
+/// keeps ownership of later theme changes.
+pub fn canvas_init_script(memos_url: &str) -> String {
+    let origin = url::Url::parse(memos_url)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    let origin = serde_json::to_string(&origin).unwrap_or_else(|_| "\"\"".to_string());
+    CANVAS_INIT_SCRIPT.replacen("\"__MEMOSPOT_MEMOS_ORIGIN__\"", &origin, 1)
+}
 
 #[derive(AsRefStr, EnumString, IntoStaticStr)]
 pub enum Window {
@@ -31,9 +47,25 @@ impl fmt::Display for Window {
 
 use crate::menu::MainMenu;
 use crate::route::Route;
+use crate::runtime_config::AppState;
 use log::{debug, error};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
+
+/// Build the configured main window with the canvas initialization script.
+///
+/// The main window config uses `create = false`, so this is the single place
+/// that constructs it.
+pub fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let Some(config) = app.config().app.windows.first().cloned() else {
+        return Ok(());
+    };
+    let memos_url = app.state::<AppState>().runtime.active_server.url.clone();
+    WebviewWindowBuilder::from_config(app, &config)?
+        .initialization_script(canvas_init_script(&memos_url))
+        .build()?;
+    Ok(())
+}
 
 /// Open the settings window, focusing it if already open.
 ///
@@ -86,6 +118,7 @@ pub fn open_settings_window<R: Runtime>(app: AppHandle<R>) {
 /// Clones carry UUID labels by design, so every call opens new.
 /// Fire-and-forget: build failures are logged at this seam.
 pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
+    let memos_url_ = app.state::<AppState>().runtime.active_server.url.clone();
     tauri::async_runtime::spawn(async move {
         let empty_menu = match crate::menu::build_empty(&app) {
             Ok(menu) => menu,
@@ -108,6 +141,7 @@ pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
         .title(title)
         .auto_resize()
         .disable_drag_drop_handler()
+        .initialization_script(canvas_init_script(&memos_url_))
         .visible(cfg!(debug_assertions))
         .focused(true)
         .menu(empty_menu);
@@ -128,5 +162,31 @@ fn build_window<R: Runtime>(builder: WebviewWindowBuilder<R, AppHandle<R>>, what
         .build()
     {
         error!("failed to open {what} window: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canvas_init_script;
+
+    #[test]
+    fn canvas_init_script_replaces_origin_placeholder_once() {
+        // GIVEN a Memos URL
+        let script = canvas_init_script("https://memos.example.com/path");
+
+        // WHEN the script is rendered THEN the placeholder is gone
+        assert!(!script.contains("__MEMOSPOT_MEMOS_ORIGIN__"));
+
+        // AND the quoted origin appears exactly once
+        assert_eq!(script.matches("\"https://memos.example.com\"").count(), 1);
+    }
+
+    #[test]
+    fn canvas_init_script_fails_closed_on_invalid_url() {
+        // GIVEN an invalid URL
+        let script = canvas_init_script("not a url");
+
+        // WHEN rendered THEN the origin is empty and cannot match a page
+        assert!(script.contains("const memosOrigin = \"\";"));
     }
 }
