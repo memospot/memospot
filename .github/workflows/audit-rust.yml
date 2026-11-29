@@ -7,10 +7,10 @@ on:
       - "**/audit-rust.yml"
       - "**/Cargo.lock"
   push:
+    branches: ["main"]
     paths:
       - "**/audit-rust.yml"
       - "**/Cargo.lock"
-    tags-ignore: ["*"]
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
