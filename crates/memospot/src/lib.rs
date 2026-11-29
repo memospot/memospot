@@ -32,7 +32,7 @@ use crate::runtime_config::apply_debug_overrides;
 use crate::runtime_config::{
     ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
 };
-use crate::window::{Window, build_main_window};
+use crate::window::{Window, build_main_window, main_window_position};
 use dialog::*;
 use i18n::*;
 use log::{debug, info, warn};
@@ -166,27 +166,30 @@ pub fn run() {
         format!("Memospot - {url}")
     };
 
-    let window_config = &mut tauri_ctx.config_mut().app.windows;
-    if !window_config.is_empty() {
-        window_config[0] = WindowConfig {
-            title: main_title,
-            url: tauri::WebviewUrl::App(Route::Loader.into()),
-            user_agent: Some(runtime.active_server.user_agent.clone()),
-            // Created in setup so the canvas initialization script can run
-            // before the first paint of every page, including Memos.
-            create: false,
-            // Stop Tauri from handling drag-and-drop events and pass them to the webview.
-            drag_drop_enabled: false,
-            incognito: cfg!(debug_assertions),
-            // Prevent theme flashing on release builds.
-            // The frontend code calls getCurrentWebviewWindow().show() after configuring the theme.
-            visible: cfg!(debug_assertions),
-            // Doesn't work as it relies on injecting a polyfill, and we are redirecting to the server.
-            // The zoom hotkeys are handled via menu accelerators instead.
-            zoom_hotkeys_enabled: false,
-            ..Default::default()
-        }
-        .restore_window_state(&current_config);
+    let windows = &mut tauri_ctx.config_mut().app.windows;
+    let main_config = WindowConfig {
+        label: Window::Main.to_string(),
+        title: main_title,
+        url: tauri::WebviewUrl::App(Route::Loader.into()),
+        user_agent: Some(runtime.active_server.user_agent.clone()),
+        // Created in setup so the canvas initialization script can run
+        // before the first paint of every page, including Memos.
+        create: false,
+        // Stop Tauri from handling drag-and-drop events and pass them to the webview.
+        drag_drop_enabled: false,
+        incognito: cfg!(debug_assertions),
+        // Prevent theme flashing on release builds.
+        // The frontend code calls getCurrentWebviewWindow().show() after configuring the theme.
+        visible: cfg!(debug_assertions),
+        // Doesn't work as it relies on injecting a polyfill, and we are redirecting to the server.
+        // The zoom hotkeys are handled via menu accelerators instead.
+        zoom_hotkeys_enabled: false,
+        ..Default::default()
+    }
+    .restore_window_state(&current_config);
+    match main_window_position(windows.as_slice()) {
+        Some(position) => windows[position] = main_config,
+        None => windows.push(main_config),
     }
 
     let maximized = current_config.memospot.window.maximized.unwrap_or_default();
@@ -233,7 +236,7 @@ pub fn run() {
     let config_store = app_state.config.clone();
     let memos_url_setup = app_state.runtime.active_server.url.clone();
     let memos_version = app_state.memos_version.clone();
-    let Ok(tauri_app) = tauri::Builder::default()
+    let tauri_app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             app.get_webview_window(Window::Main.into())
@@ -302,7 +305,8 @@ pub fn run() {
         .setup(move |app| {
             let app_handle = app.handle();
 
-            build_main_window(app_handle)?;
+            build_main_window(app_handle)
+                .unwrap_or_else(|error| panic_dialog!("failed to build main window: {}", error));
 
             // Remove the updater plugin to use custom logic.
             app_handle.remove_plugin("tauri-plugin-updater");
@@ -335,9 +339,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri_ctx)
-    else {
-        panic_dialog!("failed to build Tauri application");
-    };
+        .unwrap_or_else(|error| panic_dialog!("failed to build Tauri application: {}", error));
 
     tauri_app.run(handle_run_events);
 }

@@ -4,7 +4,7 @@ mod configuration_state_tests {
     use crate::runtime_config::{
         ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
     };
-    use crate::window::Window;
+    use crate::window::{Window, build_main_window};
     use config::Config;
     use i18n_embed::LanguageLoader;
     use serde_json::{Value, json};
@@ -242,6 +242,24 @@ mod configuration_state_tests {
     #[test]
     fn set_config_rejects_cloned_main_window() {
         assert_config_update_rejected("3f0c9a2e-7b1d-4c8a-9e2f-1a2b3c4d5e6f");
+    }
+
+    #[test]
+    fn build_main_window_fails_without_main_entry() {
+        // GIVEN a mock app whose config lists no windows
+        let dir = TempDir::new().expect("tempdir");
+        let config_file = dir.path().join("memospot.yaml");
+        let config = Config::default();
+        let store = ConfigStore::new(config.clone(), config, config_file);
+        let app = build_app(store);
+
+        // WHEN the main window is built THEN a descriptive error names `main`
+        let error =
+            build_main_window(app.handle()).expect_err("missing main config should fail");
+        assert!(
+            error.to_string().contains(Window::Main.as_str()),
+            "error should name the missing main window: {error}"
+        );
     }
 }
 

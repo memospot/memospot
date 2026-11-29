@@ -50,18 +50,32 @@ use crate::route::Route;
 use crate::runtime_config::AppState;
 use log::{debug, error};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri_utils::config::WindowConfig;
 use uuid::Uuid;
+
+/// Position of the main window in a Tauri window-config list.
+///
+/// Looked up by [`Window::Main`] label so config ordering never matters.
+pub(crate) fn main_window_position(windows: &[WindowConfig]) -> Option<usize> {
+    windows
+        .iter()
+        .position(|config| config.label == Window::Main.as_str())
+}
 
 /// Build the configured main window with the canvas initialization script.
 ///
-/// The main window config uses `create = false`, so this is the single place
-/// that constructs it.
+/// Resolves the main window by [`Window::Main`] label instead of assuming it
+/// is the first entry. The main window config uses `create = false`, so this
+/// is the single place that constructs it. Returns a descriptive error when
+/// no `main` entry exists instead of running windowless; the missing entry is
+/// a packaging error.
 pub fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let Some(config) = app.config().app.windows.first().cloned() else {
-        return Ok(());
+    let Some(position) = main_window_position(&app.config().app.windows) else {
+        return Err(anyhow::anyhow!("main window config with label `main` not found").into());
     };
+    let config = &app.config().app.windows[position];
     let memos_url = app.state::<AppState>().runtime.active_server.url.clone();
-    WebviewWindowBuilder::from_config(app, &config)?
+    WebviewWindowBuilder::from_config(app, config)?
         .initialization_script(canvas_init_script(&memos_url))
         .build()?;
     Ok(())
@@ -167,7 +181,51 @@ fn build_window<R: Runtime>(builder: WebviewWindowBuilder<R, AppHandle<R>>, what
 
 #[cfg(test)]
 mod tests {
-    use super::canvas_init_script;
+    use super::{Window, canvas_init_script, main_window_position};
+    use tauri_utils::config::WindowConfig;
+
+    fn window_config(label: &str) -> WindowConfig {
+        WindowConfig {
+            label: label.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn main_window_position_finds_labeled_entry_first() {
+        // GIVEN a window list with the main entry first
+        let windows = vec![
+            window_config(Window::Main.as_str()),
+            window_config(Window::Settings.as_str()),
+        ];
+
+        // WHEN the main position is resolved THEN it points at the labeled entry
+        assert_eq!(main_window_position(&windows), Some(0));
+    }
+
+    #[test]
+    fn main_window_position_finds_labeled_entry_out_of_order() {
+        // GIVEN a window list with the main entry after another entry
+        let windows = vec![
+            window_config(Window::Settings.as_str()),
+            window_config(Window::Main.as_str()),
+        ];
+
+        // WHEN the main position is resolved THEN ordering never matters
+        assert_eq!(main_window_position(&windows), Some(1));
+    }
+
+    #[test]
+    fn main_window_position_returns_none_without_main_label() {
+        // GIVEN a window list with no main entry
+        let windows = vec![window_config(Window::Settings.as_str())];
+
+        // WHEN the main position is resolved THEN it reports the missing entry
+        assert_eq!(main_window_position(&windows), None);
+
+        // AND an empty list reports the same missing entry
+        assert_eq!(main_window_position(&[]), None);
+    }
 
     #[test]
     fn canvas_init_script_replaces_origin_placeholder_once() {
