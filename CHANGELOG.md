@@ -22,6 +22,15 @@ Security: in case of vulnerabilities.
 
 ## [Unreleased]
 
+### Added
+
+- The loading error screen now offers Settings and Restart actions.
+
+### Changed
+
+- The loading screen has a simpler progress indicator and a clearer
+  error layout.
+
 ### Fixed
 
 - The loading screen now hands off to Memos without flashing the default
@@ -30,6 +39,9 @@ Security: in case of vulnerabilities.
   works under X11 when the server uses HTTPS or runs on your own machine.
   Images over 10 MiB are skipped, and plain-HTTP remote servers stay
   unsupported.
+- Settings search now finds options in sections you have not opened yet.
+- Version detection now works with Memos 26.10.0+ servers that expose
+  only the new instance endpoint.
 
 ### Security
 
