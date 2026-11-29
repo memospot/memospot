@@ -6,7 +6,9 @@ use crate::utils::absolute_path;
 use anyhow::{Result, anyhow};
 use config::{Config, Memos};
 use homedir::HomeDirExt;
-use log::{debug, error, info, warn};
+#[cfg(unix)]
+use log::info;
+use log::{debug, error, warn};
 use std::collections::HashMap;
 use std::fs;
 
