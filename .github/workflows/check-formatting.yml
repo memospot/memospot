@@ -10,13 +10,13 @@ on:
       - "**/*.{json,jsonc,toml,yml,yaml}"
       - "!**/gen/schemas/*.json"
   push:
+    branches: ["main"]
     paths:
       - "**/check-formatting.yml"
       - "**/*.{css,html,md}"
       - "**/*.{rs,svelte,ts}"
       - "**/*.{json,jsonc,toml,yml,yaml}"
       - "!**/gen/schemas/*.json"
-    tags-ignore: ["*"]
   workflow_dispatch:
 
 concurrency:

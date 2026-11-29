@@ -12,6 +12,7 @@ on:
       - "**/*.ts"
       - ".github/actions/merge-clippy-sarif/**"
   push:
+    branches: ["main"]
     paths:
       - "**/check-typescript.yml"
       - "**/bun.lock"
@@ -20,7 +21,6 @@ on:
       - "**/*.svelte"
       - "**/*.ts"
       - ".github/actions/merge-clippy-sarif/**"
-    tags-ignore: ["*"]
   workflow_dispatch:
 
 concurrency:

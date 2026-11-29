@@ -5,7 +5,7 @@
  * Usage:
  *   bun run ./.github/actions/merge-clippy-sarif/merge-clippy-sarif.ts \
  *     --artifact-dir clippy-sarif \
- *     --expected "x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-msvc" \
+ *     --expected "x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-pc-windows-msvc" \
  *     --output clippy-results.sarif \
  *     --missing-file missing-platforms.txt
  *

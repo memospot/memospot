@@ -10,6 +10,7 @@ on:
       - "installer/**"
       - ".github/actions/merge-clippy-sarif/**"
   push:
+    branches: ["main"]
     paths:
       - "**/check-rust.yml"
       - "**/Cargo.lock"
@@ -17,7 +18,6 @@ on:
       - "**/*.rs"
       - "installer/**"
       - ".github/actions/merge-clippy-sarif/**"
-    tags-ignore: ["*"]
   workflow_dispatch:
 
 concurrency:
@@ -93,7 +93,6 @@ jobs:
       matrix:
         platform:
           - { runner: macos-15, rust_target: aarch64-apple-darwin }
-          - { runner: macos-15-intel, rust_target: x86_64-apple-darwin }
           - { runner: ubuntu-22.04, rust_target: x86_64-unknown-linux-gnu }
           - { runner: windows-2022, rust_target: x86_64-pc-windows-msvc }
 
@@ -138,7 +137,7 @@ jobs:
         with:
           prefix-key: cargo
           shared-key: ${{ matrix.platform.runner }}-${{ runner.arch }}${{ runner.os == 'Linux' && format('-glibc{0}', env.GLIBC_VERSION) || '' }}
-          key: ${{ matrix.platform.rust_target }}-${{ hashFiles('**/Cargo.lock') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # /Rust
 
       # Clippy with SARIF output
@@ -211,7 +210,7 @@ jobs:
         with:
           artifact-dir: clippy-sarif
           # Keep the expected targets in sync with strategy.matrix.platform above.
-          expected: "x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-msvc"
+          expected: "x86_64-unknown-linux-gnu,aarch64-apple-darwin,x86_64-pc-windows-msvc"
           output: clippy-results.sarif
           missing-file: missing-platforms.txt
 
