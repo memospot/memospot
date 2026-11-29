@@ -16,6 +16,7 @@ The system SHALL run the Memos frontend within a native desktop window.
 - **THEN** the app shows a loading screen
 - **AND** loads the runtime Memos URL once the server is ready (see memos-server-management)
 - **AND** in release builds the window becomes visible only after theme and locale initialization
+- **AND** when the Memos theme is saved on the device, the Memos page paints with it before first paint, so the handoff from the loading screen does not flash the default light canvas
 
 ### Requirement: Custom User Agent
 

@@ -32,7 +32,7 @@ use crate::runtime_config::apply_debug_overrides;
 use crate::runtime_config::{
     ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
 };
-use crate::window::Window;
+use crate::window::{Window, build_main_window};
 use dialog::*;
 use i18n::*;
 use log::{debug, info, warn};
@@ -172,6 +172,9 @@ pub fn run() {
             title: main_title,
             url: tauri::WebviewUrl::App(Route::Loader.into()),
             user_agent: Some(runtime.active_server.user_agent.clone()),
+            // Created in setup so the canvas initialization script can run
+            // before the first paint of every page, including Memos.
+            create: false,
             // Stop Tauri from handling drag-and-drop events and pass them to the webview.
             drag_drop_enabled: false,
             incognito: cfg!(debug_assertions),
@@ -298,6 +301,8 @@ pub fn run() {
         })
         .setup(move |app| {
             let app_handle = app.handle();
+
+            build_main_window(app_handle)?;
 
             // Remove the updater plugin to use custom logic.
             app_handle.remove_plugin("tauri-plugin-updater");
