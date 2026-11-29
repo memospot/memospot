@@ -13,8 +13,8 @@ let { children } = $props();
 
 onMount(async () => {
     // Initialize theme
-    let initialAppTheme = ((await getAppTheme()) ??
-        localStorage.getItem(modeStorageKey.current) ??
+    let initialAppTheme = ((await getAppTheme()) ||
+        localStorage.getItem(modeStorageKey.current) ||
         "system") as Theme;
 
     if (initialAppTheme === "system") {

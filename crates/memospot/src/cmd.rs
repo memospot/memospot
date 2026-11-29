@@ -63,7 +63,7 @@ pub async fn get_memos_url(state: State<'_, AppState>) -> Result<String, String>
 }
 
 #[command]
-pub async fn get_theme(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn get_theme(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let config = state.config.snapshot();
     Ok(config
         .current
@@ -71,7 +71,7 @@ pub async fn get_theme(state: State<'_, AppState>) -> Result<String, String> {
         .window
         .theme
         .clone()
-        .unwrap_or_default())
+        .filter(|s| !s.is_empty()))
 }
 
 #[command]

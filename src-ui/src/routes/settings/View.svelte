@@ -57,8 +57,8 @@ const section = $state(
                 centered: cfg.memospot.window.center ?? false,
                 locale: (cfg.memospot.window.locale ?? "system") as Locale,
                 reduce_animation: cfg.memospot.window.reduce_animation ?? false,
-                theme: (cfg.memospot.window.theme ??
-                    localStorage.getItem(modeStorageKey.current) ??
+                theme: (cfg.memospot.window.theme ||
+                    localStorage.getItem(modeStorageKey.current) ||
                     "system") as Theme
             }),
             mapFromInput: (input: ViewInput, cfg: Config) => {

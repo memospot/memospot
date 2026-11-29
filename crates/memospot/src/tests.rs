@@ -153,6 +153,49 @@ mod configuration_state_tests {
         assert!(app.menu().is_none());
     }
 
+    fn theme_app(theme: Option<&str>) -> App<MockRuntime> {
+        // GIVEN a config with the requested theme value
+        let mut config = Config::default();
+        config.memospot.window.theme = theme.map(str::to_string);
+        let store = ConfigStore::new(config.clone(), config, PathBuf::from("memospot.yaml"));
+        mock_builder()
+            .manage(app_state(&store))
+            .build(mock_context(noop_assets()))
+            .expect("mock app should build")
+    }
+
+    #[tokio::test]
+    async fn get_theme_maps_missing_and_empty_to_none() {
+        // GIVEN configs covering the unset, legacy-empty, and valid boundaries
+        // WHEN get_theme is invoked THEN absence normalizes to None for IPC null.
+        assert_eq!(
+            cmd::get_theme(theme_app(None).state::<AppState>())
+                .await
+                .expect("get_theme should succeed"),
+            None
+        );
+        // AND legacy empty strings fall through to the frontend fallback.
+        assert_eq!(
+            cmd::get_theme(theme_app(Some("")).state::<AppState>())
+                .await
+                .expect("get_theme should succeed"),
+            None
+        );
+        // AND valid themes pass through unchanged.
+        assert_eq!(
+            cmd::get_theme(theme_app(Some("dark")).state::<AppState>())
+                .await
+                .expect("get_theme should succeed"),
+            Some("dark".to_string())
+        );
+        assert_eq!(
+            cmd::get_theme(theme_app(Some("system")).state::<AppState>())
+                .await
+                .expect("get_theme should succeed"),
+            Some("system".to_string())
+        );
+    }
+
     fn settings_patch(value: &str) -> Value {
         json!([{
             "op": "replace",
