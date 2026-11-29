@@ -46,8 +46,8 @@ export async function pingMemos(memosUrl: string, timeoutMillis = 1000): Promise
     })) as boolean;
 }
 
-export async function getAppTheme(): Promise<string> {
-    return (await invoke("get_theme")) as string;
+export async function getAppTheme(): Promise<string | null> {
+    return (await invoke("get_theme")) as string | null;
 }
 
 export async function getReduceAnimationStatus(): Promise<boolean> {
