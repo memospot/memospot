@@ -261,6 +261,7 @@ pub fn run() {
             cmd::reset_zoom,
             cmd::toggle_menu_bar,
             cmd::open_settings,
+            cmd::restart_app,
             #[cfg(target_os = "linux")]
             paste_image::request_paste_image,
         ])
