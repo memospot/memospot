@@ -5,6 +5,8 @@
   "loaderConnected": "Verbunden.",
   "loaderErrRemoteServerNotReachable": "Überprüfen Sie Ihre Einstellungen und stellen Sie sicher, dass Memos unter der angegebenen URL erreichbar sind.",
   "loaderNoResponse": "Der Server hat nicht rechtzeitig geantwortet.",
+  "loaderRestart": "Neustart",
+  "loaderSettings": "Einstellungen",
   "loaderSomethingWentWrong": "Etwas ist schief gelaufen",
   "loaderTryRestartingMemospot": "Versuche Memospot neu zu starten.",
   "loaderWaitingForServer": "Warte auf den Server…",

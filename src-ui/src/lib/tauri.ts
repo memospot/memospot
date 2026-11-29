@@ -118,3 +118,17 @@ export async function setAppConfig(JSONPatch: Operation[]): Promise<ConfigUpdate
 export async function pathExists(path: string): Promise<boolean> {
     return (await invoke("path_exists", { path: path })) as boolean;
 }
+
+/**
+ * Open the settings window.
+ */
+export async function openSettings(): Promise<void> {
+    await invoke("open_settings");
+}
+
+/**
+ * Restart the application in place.
+ */
+export async function restartApp(): Promise<void> {
+    await invoke("restart_app");
+}

@@ -5,6 +5,8 @@
   "loaderConnected": "接続しました。",
   "loaderErrRemoteServerNotReachable": "設定を確認し、指定されたURLでメモがアクセス可能であることを確認してください。",
   "loaderNoResponse": "サーバーは時間内に応答しませんでした。",
+  "loaderRestart": "再起動",
+  "loaderSettings": "設定",
   "loaderSomethingWentWrong": "何か問題が発生しました",
   "loaderTryRestartingMemospot": "Memospot を再起動してみてください。",
   "loaderWaitingForServer": "サーバーを待っています…",

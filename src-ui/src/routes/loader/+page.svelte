@@ -5,7 +5,7 @@ import { onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
-import { getEnv, getMemosURL, pingMemos } from "#lib/tauri";
+import { getEnv, getMemosURL, openSettings, pingMemos, restartApp } from "#lib/tauri";
 
 const CONFIG = {
     MAX_RETRIES: 10,
@@ -152,13 +152,28 @@ onMount(async () => {
           {@html m.loaderErrRemoteServerNotReachable()}
         {/if}
       </p>
-      <Button
-        title={m.loaderCheckAgainIfServerStarted()}
-        class="mt-5"
-        onclick={() => window.location.replace(window.location.href)}
-      >
-        {m.loaderCheckAgain()}
-      </Button>
+      <div class="mt-5 flex flex-wrap justify-center gap-2">
+        <Button
+          title={m.loaderCheckAgainIfServerStarted()}
+          onclick={() => window.location.replace(window.location.href)}
+        >
+          {m.loaderCheckAgain()}
+        </Button>
+        <Button
+          onclick={() => {
+              openSettings().catch((error) => console.warn("Failed to open settings:", error));
+          }}
+        >
+          {m.loaderSettings()}
+        </Button>
+        <Button
+          onclick={() => {
+              restartApp().catch((error) => console.warn("Failed to restart:", error));
+          }}
+        >
+          {m.loaderRestart()}
+        </Button>
+      </div>
       <p class="mt-5 font-mono text-xs tabular-nums text-muted-foreground">
         {redirectDetails.displayUrl}
       </p>

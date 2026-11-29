@@ -5,6 +5,8 @@
   "loaderConnected": "Подключено.",
   "loaderErrRemoteServerNotReachable": "Проверьте настройки и убедитесь, что Memos доступен по указанному URL.",
   "loaderNoResponse": "Сервер не ответил вовремя.",
+  "loaderRestart": "Перезапуск",
+  "loaderSettings": "Настройки",
   "loaderSomethingWentWrong": "Что-то пошло не так",
   "loaderTryRestartingMemospot": "Попробуйте перезапустить Memospot.",
   "loaderWaitingForServer": "Ожидание сервера…",

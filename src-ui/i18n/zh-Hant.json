@@ -5,6 +5,8 @@
   "loaderConnected": "已連接。",
   "loaderErrRemoteServerNotReachable": "請檢查您的設定，確保 Memos 可在提供的 URL 上存取。",
   "loaderNoResponse": "伺服器未及時回應。",
+  "loaderRestart": "重新啟動",
+  "loaderSettings": "設定",
   "loaderSomethingWentWrong": "出了點問題",
   "loaderTryRestartingMemospot": "嘗試重新啟動 Memospot。",
   "loaderWaitingForServer": "正在等待伺服器…",

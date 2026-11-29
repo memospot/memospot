@@ -256,3 +256,9 @@ pub fn toggle_menu_bar<R: Runtime>(app: AppHandle<R>) {
 pub fn open_settings<R: Runtime>(app: AppHandle<R>) {
     crate::window::open_settings_window(app);
 }
+
+/// Restart the application in place.
+#[command]
+pub fn restart_app<R: Runtime>(app: AppHandle<R>) {
+    app.request_restart();
+}
