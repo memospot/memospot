@@ -26,6 +26,7 @@ When sources disagree: specs for intent, code/config for current behavior, this 
 
 - Do NOT run builds directly. If a build is needed, instruct the user briefly on how to do it.
 - Deliver code changes only after `just gate` succeeds. When changing markdown files (docs or specs), run `dprint check` instead of defaulting to `just gate`; if flagged, run `dprint fmt` and re-check.
+- Only when the current task requires reading, viewing, creating, or editing `CHANGELOG.md`, first load the `changelog` skill: call the skill tool with `id: changelog`, then follow that skill. Otherwise do not load the skill and do not open `CHANGELOG.md`. If the required skill cannot be loaded, report that once and leave `CHANGELOG.md` alone.
 - Do NOT add general product or user-facing documentation to the docs/ folder — `docs/` holds only redirects to the separate `memospot.github.io` repository plus `docs/CODING_STANDARDS.md`, `docs/SECURITY.md`, and future `docs/GLOSSARY.md`/`docs/adr/` when created per the Specs gate.
 - When running long commands (e.g. `just test`) be patient and never kill them via PID. Rust lock contention can slow execution — this is expected.
 - Tests and features must support Linux, macOS, and Windows unless the feature is explicitly OS-specific.
