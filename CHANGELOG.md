@@ -46,6 +46,9 @@ Security: in case of vulnerabilities.
 - Settings search now finds options in sections you have not opened yet.
 - Version detection now works with Memos 26.10.0+ servers that expose
   only the new instance endpoint.
+- (Linux) Dropping a file onto the editor now attaches it instead of
+  inserting its path, and dropping a file elsewhere no longer replaces the
+  app with the file.
 
 ### Security
 

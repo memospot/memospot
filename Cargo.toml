@@ -32,6 +32,7 @@ itertools = "0.15.0"
 json-patch = "4.2.0"
 log = { version = "0.4.33", default-features = false }
 log4rs = { version = "1.4.0" }
+mime_guess = "2.0.5"
 # Newer versions of `native-dialog` were causing issues with some dialogues
 # not displaying on KDE and other platforms, so the version is pinned.
 native-dialog = { version = "0.6.4", default-features = false }
