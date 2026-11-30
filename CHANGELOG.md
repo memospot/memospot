@@ -33,6 +33,10 @@ Security: in case of vulnerabilities.
 
 ### Fixed
 
+- A remote server URL without `http://` or `https://` no longer crashes the
+  app at startup. Memospot now shows a recoverable error with access to
+  Settings and Restart, and the settings screen rejects malformed URLs before
+  saving.
 - The loading screen now hands off to Memos without flashing the default
   light theme before the locally saved dark or paper theme is restored.
 - (Linux) Pasting an image from the clipboard into the editor now

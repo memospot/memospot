@@ -12,6 +12,7 @@ mod menu;
 mod paste_image;
 #[cfg(target_os = "linux")]
 mod paste_image_gtk;
+mod remote;
 mod route;
 mod runtime_config;
 mod sqlite;
@@ -26,6 +27,7 @@ mod window_state;
 mod zip;
 
 use crate::event::handle_run_events;
+use crate::remote::ServerTarget;
 use crate::route::Route;
 #[cfg(debug_assertions)]
 use crate::runtime_config::apply_debug_overrides;
@@ -93,12 +95,16 @@ pub fn run() {
 
     let memos_data = init::memos_data(&effective_memos, &memospot_data);
     let memos_db_file = init::database(&effective_memos, &memos_data);
-    let memos_url = memos_api::get_url(&current_config, effective_port);
-    let is_managed_server =
-        memos_url.starts_with(&format!("http://localhost:{}", effective_port));
+    let server_target = remote::resolve_server_target(&current_config, effective_port);
+    if server_target.is_invalid() {
+        warn!(
+            "invalid remote server URL: {}. Memospot will start in recovery mode",
+            server_target.display()
+        );
+    }
 
     info!("Memos data directory: {}", memos_data.to_string_lossy());
-    info!("Memos URL: {}", memos_url);
+    info!("Memos URL: {}", server_target.display());
 
     info!("Starting Memospot.");
     info!("Memospot data path: {}", memospot_data.to_string_lossy());
@@ -142,28 +148,32 @@ pub fn run() {
             memospot_data,
         },
         active_server: ActiveServer {
-            url: memos_url,
+            target: server_target,
             user_agent,
-            managed: is_managed_server,
         },
         memos: effective_memos,
     };
 
-    let main_title = if runtime.active_server.managed {
-        #[cfg(debug_assertions)]
-        let title = "Memospot - DEBUG";
-        #[cfg(not(debug_assertions))]
-        let title = "Memospot";
-        title.to_string()
-    } else {
-        let url = runtime
-            .active_server
-            .url
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .trim_end_matches("/");
-        info!("running in client mode for `{url}`. Memos server will not be started");
-        format!("Memospot - {url}")
+    let main_title = match &runtime.active_server.target {
+        ServerTarget::Managed { .. } => {
+            #[cfg(debug_assertions)]
+            let title = "Memospot - DEBUG";
+            #[cfg(not(debug_assertions))]
+            let title = "Memospot";
+            title.to_string()
+        }
+        ServerTarget::Remote { url } => {
+            let url = url
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches("/");
+            info!("running in client mode for `{url}`. Memos server will not be started");
+            format!("Memospot - {url}")
+        }
+        ServerTarget::Invalid { display, .. } => {
+            info!("running in recovery mode for invalid server target `{display}`");
+            "Memospot".to_string()
+        }
     };
 
     let windows = &mut tauri_ctx.config_mut().app.windows;
@@ -203,7 +213,7 @@ pub fn run() {
         paste: crate::runtime_config::PasteImageState::default(),
     };
 
-    if app_state.runtime.active_server.managed {
+    if app_state.runtime.active_server.target.is_managed() {
         let runtime = app_state.runtime.clone();
         let current = app_state.config.snapshot().current;
         async_runtime::spawn(async move {
@@ -218,23 +228,30 @@ pub fn run() {
     // This is used to keep the behavior consistent across platforms.
     #[cfg(target_os = "macos")]
     {
-        let invalid_url_error = fl!(
-            "error-invalid-server-url",
-            url = app_state.runtime.active_server.url.clone()
-        );
-        let parsed_url = url::Url::parse(&app_state.runtime.active_server.url)
-            .expect_dialog(&invalid_url_error);
-        let domain = parsed_url
-            .host()
-            .expect_dialog(invalid_url_error)
-            .to_string();
-
-        debug!("macOS exception domain: {domain}");
-        tauri_ctx.config_mut().bundle.macos.exception_domain = Some(domain);
+        if let Some(url) = app_state.runtime.active_server.target.url() {
+            match url::Url::parse(url) {
+                Ok(parsed_url) => match parsed_url.host() {
+                    Some(domain) => {
+                        let domain = domain.to_string();
+                        debug!("macOS exception domain: {domain}");
+                        tauri_ctx.config_mut().bundle.macos.exception_domain = Some(domain);
+                    }
+                    None => warn!("macOS exception domain: target URL has no host"),
+                },
+                Err(error) => {
+                    warn!("macOS exception domain: failed to parse target URL: {error}");
+                }
+            }
+        }
     }
 
     let config_store = app_state.config.clone();
-    let memos_url_setup = app_state.runtime.active_server.url.clone();
+    let readiness_url = app_state
+        .runtime
+        .active_server
+        .target
+        .url()
+        .and_then(|url| url::Url::parse(url).ok());
     let memos_version = app_state.memos_version.clone();
     let tauri_app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -250,7 +267,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
-            cmd::get_memos_url,
+            cmd::get_server_state,
             cmd::get_theme,
             cmd::get_reduce_animation_status,
             cmd::get_locale_preference,
@@ -321,15 +338,17 @@ pub fn run() {
 
             // Single owner of the version handoff: poll once, store the
             // version, and update the menu immediately on delivery.
-            // Skipped when the server never becomes ready.
-            let version_handle = app_handle.clone();
-            async_runtime::spawn(async move {
-                if let Some(version) = memos_api::wait_api_ready(&memos_url_setup).await {
-                    *memos_version.write().expect("version lock poisoned") =
-                        Some(version.clone());
-                    menu::update_memos_version_entry(&version_handle, &version);
-                }
-            });
+            // Skipped for invalid targets and when the server never becomes ready.
+            if let Some(readiness_url) = readiness_url {
+                let version_handle = app_handle.clone();
+                async_runtime::spawn(async move {
+                    if let Some(version) = memos_api::wait_api_ready(&readiness_url).await {
+                        *memos_version.write().expect("version lock poisoned") =
+                            Some(version.clone());
+                        menu::update_memos_version_entry(&version_handle, &version);
+                    }
+                });
+            }
 
             if should_run_updater {
                 debug!("starting updater");

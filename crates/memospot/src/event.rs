@@ -206,7 +206,12 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) -> Res
             let url = main_window
                 .url()
                 .map(|url| url.to_string())
-                .unwrap_or_else(|_| state.runtime.active_server.url.clone());
+                .ok()
+                .or_else(|| state.runtime.active_server.target.url().map(str::to_string));
+            let Some(url) = url else {
+                error!("no URL available to open in browser");
+                return Ok(());
+            };
             app.opener().open_url(url, None::<&str>)?;
         }
         MainMenu::AppUpdate => {

@@ -5,6 +5,7 @@
 //!
 //! The TypeScript/JavaScript API is defined in `src-ui/src/lib/tauri.ts`.
 
+use crate::remote::{ServerTarget, parse_remote_url};
 use crate::runtime_config::{AppState, ConfigUpdateResult};
 use crate::window::Window;
 use crate::{i18n, memos_api, menu};
@@ -58,8 +59,8 @@ fn apply_locale<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
 }
 
 #[command]
-pub async fn get_memos_url(state: State<'_, AppState>) -> Result<String, String> {
-    Ok(state.runtime.active_server.url.clone())
+pub async fn get_server_state(state: State<'_, AppState>) -> Result<ServerTarget, String> {
+    Ok(state.runtime.active_server.target.clone())
 }
 
 #[command]
@@ -136,8 +137,9 @@ pub async fn ping_memos(
     memos_url: &str,
     timeout_millis: u64,
 ) -> Result<bool, String> {
+    let url = parse_remote_url(memos_url).map_err(|error| error.kind.as_code().to_string())?;
     let user_agent = state.runtime.active_server.user_agent.clone();
-    memos_api::ping_api(memos_url, timeout_millis, &user_agent).await
+    Ok(memos_api::ping_api(&url, timeout_millis, &user_agent).await)
 }
 
 #[command]
@@ -184,7 +186,16 @@ pub async fn set_config<R: Runtime>(
         );
     }
 
-    debug!("applying configuration patch: {patch:?}");
+    let patch_paths: Vec<&str> = patch
+        .as_array()
+        .map(|operations| {
+            operations
+                .iter()
+                .filter_map(|operation| operation.get("path").and_then(|path| path.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    debug!("applying configuration patch paths: {patch_paths:?}");
 
     let deserialized_patch: Patch = match serde_json::from_value(patch) {
         Ok(p) => p,

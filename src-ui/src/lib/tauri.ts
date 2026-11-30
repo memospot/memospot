@@ -9,6 +9,7 @@ import { open as TauriOpen } from "@tauri-apps/plugin-shell";
 import type { Operation } from "fast-json-patch";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
+import type { ServerTarget } from "./types/gen/ServerTarget";
 
 const browserError = new Error("Not running in Tauri!");
 const TAURI = typeof window !== "undefined" && isTauri();
@@ -27,11 +28,10 @@ export async function open(url: string): Promise<void> {
 }
 
 /**
- * Get Memos URL.
+ * Get the resolved server state.
  */
-export async function getMemosURL(): Promise<string> {
-    // if (!TAURI) return Promise.resolve("/");
-    return (await invoke("get_memos_url")) as string;
+export async function getServerState(): Promise<ServerTarget> {
+    return (await invoke("get_server_state")) as ServerTarget;
 }
 
 /**

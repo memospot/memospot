@@ -258,15 +258,17 @@ gen-bindings:
     check_files=(
         "crates/config"
         "crates/memospot/src/runtime_config.rs"
+        "crates/memospot/src/runtime_config"
+        "crates/memospot/src/remote.rs"
     )
     for file in "${check_files[@]}"; do
-        if git diff --quiet --exit-code HEAD -- "$file" 2>/dev/null; then
+        status=0
+        changes="$(git status --porcelain -- "$file" 2>/dev/null)" || status=$?
+        if [ "$status" -eq 0 ] && [ -z "$changes" ]; then
             continue
-        else
-            status=$?
         fi
-        if [ "$status" -eq 1 ]; then
-            echo -e "{{YELLOW}}${file} was modified since last commit, regenerating TypeScript bindings…{{NORMAL}}"
+        if [ "$status" -eq 0 ]; then
+            echo -e "{{YELLOW}}${file} was modified or is untracked, regenerating TypeScript bindings…{{NORMAL}}"
         elif [ "$status" -eq 128 ]; then
             echo -e "{{YELLOW}}Git metadata is unavailable for ${file}; regenerating TypeScript bindings…{{NORMAL}}"
         else

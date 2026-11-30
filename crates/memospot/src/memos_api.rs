@@ -1,31 +1,6 @@
-use crate::fl;
-use anyhow::{Result, anyhow};
-use config::Config;
-use dialog::error_dialog;
-use log::{info, warn};
+use log::{debug, info, warn};
 use tauri_plugin_http::reqwest;
-
-/// Memos URL.
-///
-/// It's ensured to end with a slash.
-///
-/// If remote server is enabled, return the configured URL.
-/// Otherwise, return the default Memos address for the spawned server,
-/// using the effective port resolved at startup.
-pub fn get_url(config: &Config, effective_port: u16) -> String {
-    let remote = &config.memospot.remote;
-    let url = remote.url.as_deref().unwrap_or_default();
-
-    if remote.enabled != Some(true) || url.is_empty() {
-        return format!("http://localhost:{}/", effective_port);
-    }
-
-    if !url.starts_with("http") {
-        error_dialog!(fl!("error-invalid-server-url", url = url));
-    }
-
-    format!("{}/", url.trim_end_matches('/'))
-}
+use url::Url;
 
 /// Query Memos version via API.
 ///
@@ -33,7 +8,7 @@ pub fn get_url(config: &Config, effective_port: u16) -> String {
 ///     - 26.10.0+ (api/instance/profile)
 ///     - v0.23.0+ (/api/v1/workspace)
 ///     - v0.26.0+ (/api/v1/instance)
-pub async fn query_version(memos_url: &str) -> Result<String, anyhow::Error> {
+pub async fn query_version(memos_url: &Url) -> Result<String, anyhow::Error> {
     const TIMEOUT_MS: u64 = 1_000;
     const ENDPOINTS: [&str; 3] = [
         "api/instance/profile",
@@ -41,14 +16,13 @@ pub async fn query_version(memos_url: &str) -> Result<String, anyhow::Error> {
         "api/v1/workspace/profile",
     ];
 
-    let mut last_error = anyhow!("failed to query server version via API");
+    let mut last_error = anyhow::anyhow!("failed to query server version via API");
 
     for endpoint in ENDPOINTS {
-        let endpoint = format!("{memos_url}{endpoint}");
-        let url = match reqwest::Url::parse(&endpoint) {
+        let url = match memos_url.join(endpoint) {
             Ok(url) => url,
             Err(e) => {
-                return Err(anyhow!("failed to parse server URL: {}", e));
+                return Err(anyhow::anyhow!("failed to build server URL: {}", e));
             }
         };
         let client = reqwest::Client::new();
@@ -63,7 +37,7 @@ pub async fn query_version(memos_url: &str) -> Result<String, anyhow::Error> {
             Ok(response) => {
                 if !response.status().is_success() {
                     let code = response.status();
-                    last_error = anyhow!("server responded with status code {code}");
+                    last_error = anyhow::anyhow!("server responded with status code {code}");
                     continue;
                 }
                 let json = response
@@ -89,7 +63,7 @@ pub async fn query_version(memos_url: &str) -> Result<String, anyhow::Error> {
 ///
 /// Returns the queried server version, or [`None`] if the server never
 /// became ready within the timeout.
-pub async fn wait_api_ready(memos_url: &str) -> Option<String> {
+pub async fn wait_api_ready(memos_url: &Url) -> Option<String> {
     const INTERVAL_MS: u64 = 100;
     const TIMEOUT_MS: u128 = 15_000;
 
@@ -127,15 +101,15 @@ pub async fn wait_api_ready(memos_url: &str) -> Option<String> {
 }
 
 /// Ping the Memos API to check if it is ready.
-pub async fn ping_api(
-    memos_url: &str,
-    timeout_millis: u64,
-    user_agent: &str,
-) -> Result<bool, String> {
-    let url = memos_url.trim_end_matches('/');
-    let endpoint = format!("{url}/healthz");
+///
+/// A valid URL that cannot be reached returns `false`; this function never
+/// panics on URL input because the URL is already parsed.
+pub async fn ping_api(memos_url: &Url, timeout_millis: u64, user_agent: &str) -> bool {
+    let Ok(url) = memos_url.join("healthz") else {
+        debug!("failed to build healthz URL from {memos_url}");
+        return false;
+    };
 
-    let url = reqwest::Url::parse(&endpoint).unwrap();
     let client = reqwest::Client::new();
     if let Ok(response) = client
         .get(url)
@@ -151,8 +125,8 @@ pub async fn ping_api(
         && let Ok(body) = response.text().await
         && body.starts_with("Service ready.")
     {
-        return Ok(true);
+        return true;
     }
 
-    Ok(false)
+    false
 }

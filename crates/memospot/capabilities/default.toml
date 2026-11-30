@@ -43,7 +43,7 @@ permissions = [
     { identifier = "fs:scope", allow = ["$RESOURCE/*"] },
     "http:default",
     "process:default",
-    "allow-get-memos-url",
+    "allow-get-server-state",
     "allow-get-theme",
     "allow-get-reduce-animation-status",
     "allow-get-locale-preference",
@@ -60,4 +60,5 @@ permissions = [
     "allow-reset-zoom",
     "allow-toggle-menu-bar",
     "allow-open-settings",
+    "allow-restart-app",
 ]

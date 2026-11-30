@@ -8,9 +8,9 @@
 # capabilities/default.toml.
 
 [[permission]]
-identifier = "allow-get-memos-url"
-description = "Enables the get_memos_url command."
-commands.allow = ["get_memos_url"]
+identifier = "allow-get-server-state"
+description = "Enables the get_server_state command."
+commands.allow = ["get_server_state"]
 
 [[permission]]
 identifier = "allow-get-theme"
@@ -91,6 +91,11 @@ commands.allow = ["toggle_menu_bar"]
 identifier = "allow-open-settings"
 description = "Enables the open_settings command."
 commands.allow = ["open_settings"]
+
+[[permission]]
+identifier = "allow-restart-app"
+description = "Enables the restart_app command."
+commands.allow = ["restart_app"]
 
 [[permission]]
 identifier = "allow-request-paste-image"

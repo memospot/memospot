@@ -5,6 +5,8 @@ import { Setting, SettingToggle } from "#lib/components/ui/setting/index";
 import { Switch } from "#lib/components/ui/switch/index";
 import { envFromKV, envToKV } from "#lib/environmentVariables";
 import { m } from "#lib/i18n";
+import { normalizeRemoteSettings, remoteSettingsIsValid } from "#lib/remoteSettings";
+import { normalizeRemoteUrl } from "#lib/remoteUrl";
 import { createSettingsSection } from "#lib/settingsSection";
 import {
     keywordsFromLocale,
@@ -67,7 +69,13 @@ const section = $state(
                 cfg.memospot.log.enabled = input.loggingEnabled;
                 cfg.memospot.env.enabled = input.envVarsEnabled;
                 cfg.memospot.env.vars = envToKV(input.envVars);
-            }
+            },
+            normalize: (input: MemospotInput, baseline: Readonly<MemospotInput>) =>
+                normalizeRemoteSettings(input, baseline),
+            validate: (input: MemospotInput, baseline: Readonly<MemospotInput>) =>
+                remoteSettingsIsValid(input, baseline)
+                    ? {}
+                    : { remoteURL: m.settingsMemospotErrInvalidServerFormat() }
         }
     })
 );
@@ -82,39 +90,21 @@ async function updateEnvVars(_: Event) {
 }
 
 async function updateRemoteServerUrl(_: Event) {
-    let inputURL = section.input.remoteURL.trim();
-
-    if (inputURL.length > 0) {
-        if (!inputURL.startsWith("http://") && !inputURL.startsWith("https://")) {
-            inputURL = inputURL.replace(":/", "").replaceAll("/", "");
-            inputURL = `https://${inputURL}`;
-        }
-        if (!inputURL.endsWith("/")) {
-            inputURL += "/";
-        }
-        try {
-            const url = new URL(inputURL);
-            if (url.protocol !== "http:" && url.protocol !== "https:") {
-                throw new Error();
-            }
-        } catch {
-            toast.error(m.settingsMemospotErrInvalidServer(), {
-                duration: 5000
-            });
-            section.input.remoteURL = section.baselineInput.remoteURL as string;
-            return;
-        }
-    }
-
-    if (inputURL && !(await pingMemos(inputURL))) {
-        toast.error(m.settingsMemospotErrInvalidServer(), {
+    const result = normalizeRemoteUrl(section.input.remoteURL);
+    if (!result.ok) {
+        toast.error(m.settingsMemospotErrInvalidServerFormat(), {
             duration: 5000
         });
         section.input.remoteURL = section.baselineInput.remoteURL as string;
         return;
     }
 
-    section.input.remoteURL = inputURL;
+    section.input.remoteURL = result.url;
+    if (result.url && !(await pingMemos(result.url).catch(() => false))) {
+        toast.warning(m.settingsMemospotWarnServerUnreachable(), {
+            duration: 5000
+        });
+    }
 }
 
 async function handleSave(): Promise<boolean> {

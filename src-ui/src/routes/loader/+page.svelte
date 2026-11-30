@@ -5,7 +5,9 @@ import { onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
-import { getEnv, getMemosURL, openSettings, pingMemos, restartApp } from "#lib/tauri";
+import { getEnv, getServerState, openSettings, pingMemos, restartApp } from "#lib/tauri";
+import type { RemoteUrlErrorKind } from "#lib/types/gen/RemoteUrlErrorKind";
+import { classifyServerTarget } from "./loaderState";
 
 const CONFIG = {
     MAX_RETRIES: 10,
@@ -34,9 +36,28 @@ let redirectDetails = $state({
     isError: false,
     isConnected: false,
     isLocalhost: false,
+    isInvalidUrl: false,
     displayUrl: "",
+    invalidReason: "invalid" as RemoteUrlErrorKind,
     retries: 0
 });
+
+function invalidReasonText(reason: RemoteUrlErrorKind): string {
+    switch (reason) {
+        case "missingScheme":
+            return m.loaderInvalidServerUrlMissingScheme();
+        case "unsupportedScheme":
+            return m.loaderInvalidServerUrlUnsupportedScheme();
+        case "missingHost":
+            return m.loaderInvalidServerUrlMissingHost();
+        case "credentialsNotAllowed":
+            return m.loaderInvalidServerUrlCredentials();
+        case "queryOrFragmentNotAllowed":
+            return m.loaderInvalidServerUrlQueryOrFragment();
+        default:
+            return m.loaderInvalidServerUrlGeneric();
+    }
+}
 
 async function redirectWhenReady() {
     const debugNoRedirect =
@@ -47,10 +68,26 @@ async function redirectWhenReady() {
         10
     );
 
-    const memosUrl = await getMemosURL().then((url) =>
-        url.endsWith("/") ? url.slice(0, -1) : url
-    );
-    redirectDetails.isLocalhost = memosUrl.startsWith("http://localhost");
+    const target = await getServerState()
+        .then(classifyServerTarget)
+        .catch((error) => {
+            console.error("Failed to read server state:", error);
+            return null;
+        });
+    if (!target) {
+        redirectDetails.isError = true;
+        return redirectDetails;
+    }
+    if (target.kind === "invalid") {
+        redirectDetails.isError = true;
+        redirectDetails.isInvalidUrl = true;
+        redirectDetails.displayUrl = target.display;
+        redirectDetails.invalidReason = target.reason;
+        return redirectDetails;
+    }
+
+    const memosUrl = target.url.endsWith("/") ? target.url.slice(0, -1) : target.url;
+    redirectDetails.isLocalhost = target.isLocalhost;
     redirectDetails.displayUrl =
         memosUrl.replace("http://", "").replace("https://", "") || "_URL_";
 
@@ -59,7 +96,7 @@ async function redirectWhenReady() {
         redirectDetails.retries < CONFIG.MAX_RETRIES;
         redirectDetails.retries++
     ) {
-        if (!debugNoRedirect && (await pingMemos(memosUrl))) {
+        if (!debugNoRedirect && (await pingMemos(memosUrl).catch(() => false))) {
             redirectDetails.isConnected = true;
             if (debugDelayRedirectSecs) {
                 await new Promise((resolve) => {
@@ -85,7 +122,12 @@ async function redirectWhenReady() {
 }
 
 onMount(async () => {
-    redirectDetails = await redirectWhenReady();
+    try {
+        redirectDetails = await redirectWhenReady();
+    } catch (error) {
+        console.error("Failed to prepare the loader:", error);
+        redirectDetails.isError = true;
+    }
 });
 </script>
 
@@ -142,23 +184,32 @@ onMount(async () => {
   {:else}
     <div class="w-full max-w-md rounded-2xl border bg-card px-8 py-9 text-center shadow-xl">
       <h1 id="status" class="text-xl font-semibold tracking-tight" aria-live="polite">
-        {m.loaderSomethingWentWrong()}
+        {
+          redirectDetails.isInvalidUrl ? m.loaderInvalidServerUrl() : m.loaderSomethingWentWrong()
+        }
       </h1>
       <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
-        {m.loaderNoResponse()}
-        {#if redirectDetails.isLocalhost}
-          {m.loaderTryRestartingMemospot()}
+        {#if redirectDetails.isInvalidUrl}
+          {invalidReasonText(redirectDetails.invalidReason)}
+          {m.loaderInvalidServerUrlHint()}
         {:else}
-          {@html m.loaderErrRemoteServerNotReachable()}
+          {m.loaderNoResponse()}
+          {#if redirectDetails.isLocalhost}
+            {m.loaderTryRestartingMemospot()}
+          {:else}
+            {@html m.loaderErrRemoteServerNotReachable()}
+          {/if}
         {/if}
       </p>
       <div class="mt-5 flex flex-wrap justify-center gap-2">
-        <Button
-          title={m.loaderCheckAgainIfServerStarted()}
-          onclick={() => window.location.replace(window.location.href)}
-        >
-          {m.loaderCheckAgain()}
-        </Button>
+        {#if !redirectDetails.isInvalidUrl}
+          <Button
+            title={m.loaderCheckAgainIfServerStarted()}
+            onclick={() => window.location.replace(window.location.href)}
+          >
+            {m.loaderCheckAgain()}
+          </Button>
+        {/if}
         <Button
           onclick={() => {
               openSettings().catch((error) => console.warn("Failed to open settings:", error));

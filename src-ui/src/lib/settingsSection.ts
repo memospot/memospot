@@ -32,8 +32,13 @@ export type FieldMapping<TInput extends Record<string, unknown>> = {
     mapToInput: (config: Config) => TInput;
     /** Writes editable input back into a `Config` clone for patching/persistence. */
     mapFromInput: (input: TInput, config: Config) => void;
-    /** Optional gate that runs before `save()`. Return a field-keyed error message to reject the field. */
-    validate?: (input: TInput) => Partial<Record<keyof TInput, string>>;
+    /** Optional preparation that runs before validation and diffing. Return the input to persist. */
+    normalize?: (input: TInput, baseline: Readonly<TInput>) => TInput;
+    /** Optional gate that runs after normalization. Return a field-keyed error message to reject the field. */
+    validate?: (
+        input: TInput,
+        baseline: Readonly<TInput>
+    ) => Partial<Record<keyof TInput, string>>;
     /** Fields whose lifecycle is owned by a live command (e.g. `locale` via `set_locale`). Excluded from the patch and from the pending check. */
     live?: (keyof TInput)[];
 };
@@ -183,8 +188,14 @@ export function createSettingsSection<TInput extends Record<string, unknown>>(op
     const doSaveInner = async (self: Internal<TInput>) => {
         if (!self._initialized) return false;
 
+        const inputAtSave = jsonpatch.deepClone(self.input) as TInput;
+        const preparedInput = options.mapping.normalize
+            ? options.mapping.normalize(self.input, self.baselineInput)
+            : self.input;
+        const prepared = jsonpatch.deepClone(preparedInput) as TInput;
+
         if (options.mapping.validate) {
-            const errors = options.mapping.validate(self.input);
+            const errors = options.mapping.validate(prepared, self.baselineInput);
             const keys = Object.keys(errors) as (keyof TInput)[];
             if (keys.length > 0) {
                 const messages = keys
@@ -195,7 +206,7 @@ export function createSettingsSection<TInput extends Record<string, unknown>>(op
         }
 
         const working = jsonpatch.deepClone(self._baselineConfigSnapshot) as Config;
-        options.mapping.mapFromInput(self.input, working);
+        options.mapping.mapFromInput(prepared, working);
 
         let configForPatch: Config = working;
         if (liveSet.size > 0) {
@@ -242,9 +253,14 @@ export function createSettingsSection<TInput extends Record<string, unknown>>(op
         }
 
         const result = await patchConfig(self._baselineConfigSnapshot, configForPatch);
-        if (result === false) return false;
+
         self._baselineConfigSnapshot = jsonpatch.deepClone(configForPatch) as Config;
-        self.baselineInput = jsonpatch.deepClone(self.input) as TInput;
+        self.baselineInput = jsonpatch.deepClone(prepared) as TInput;
+        if (jsonpatch.compare(inputAtSave, self.input).length === 0) {
+            self.input = prepared;
+        }
+
+        if (result === false) return false;
         return result;
     };
 

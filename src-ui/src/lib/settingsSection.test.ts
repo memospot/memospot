@@ -73,7 +73,11 @@ const { createSettingsSection } = await import("./settingsSection");
 
 function makeSection(opts?: {
     live?: (keyof Input)[];
-    validate?: (input: Input) => Partial<Record<keyof Input, string>>;
+    normalize?: (input: Input, baseline: Readonly<Input>) => Input;
+    validate?: (
+        input: Input,
+        baseline: Readonly<Input>
+    ) => Partial<Record<keyof Input, string>>;
 }) {
     return createSettingsSection<Input>({
         mapping: {
@@ -86,6 +90,7 @@ function makeSection(opts?: {
                 cfg.memospot.window.theme = input.theme;
                 cfg.memospot.window.locale = input.locale;
             },
+            normalize: opts?.normalize,
             validate: opts?.validate,
             live: opts?.live
         }
@@ -213,6 +218,76 @@ describe("settingsSection — init and pending", () => {
         expect(result2).toEqual({ restart_required: false });
         const patch = mockedSetAppConfig.mock.calls[0][0] as Operation[];
         expect(patch.some((op) => op.path.includes("locale"))).toBe(false);
+    });
+
+    it("normalize runs before validation and direct save persists the prepared value", async () => {
+        // GIVEN a section that appends a trailing slash during preparation
+        const section = makeSection({
+            normalize: (input) => ({
+                ...input,
+                theme: input.theme.endsWith("/") ? input.theme : `${input.theme}/`
+            })
+        });
+        await section.init();
+
+        // WHEN the user edits the value and saves directly
+        section.input.theme = "dark";
+        const result = await section.save();
+
+        // THEN the prepared value is persisted and reflected in both states
+        expect(result).toEqual({ restart_required: false });
+        const patch = mockedSetAppConfig.mock.calls[0][0] as Operation[];
+        expect(
+            patch.some(
+                (op) => op.path.endsWith("/theme") && "value" in op && op.value === "dark/"
+            )
+        ).toBe(true);
+        expect(section.input.theme).toBe("dark/");
+        expect(section.baselineInput.theme).toBe("dark/");
+        expect(section.hasPendingChanges).toBe(false);
+    });
+
+    it("normalize-to-baseline no-op clears pending without a write", async () => {
+        // GIVEN a baseline value and an input that normalizes back to it
+        const section = makeSection({
+            normalize: (input) => ({ ...input, theme: "light" })
+        });
+        await section.init();
+        section.input.theme = "dark";
+
+        // WHEN saved THEN no patch is written and pending clears
+        const result = await section.save();
+
+        expect(result).toBe(false);
+        expect(mockedSetAppConfig).not.toHaveBeenCalled();
+        expect(section.input.theme).toBe("light");
+        expect(section.baselineInput.theme).toBe("light");
+        expect(section.hasPendingChanges).toBe(false);
+    });
+
+    it("edits made during persistence stay pending against the advanced baseline", async () => {
+        // GIVEN a deferred persistence call
+        let resolveWrite: ((value: ConfigUpdateResult) => void) | undefined;
+        mockedSetAppConfig.mockImplementation(
+            () =>
+                new Promise<ConfigUpdateResult>((resolve) => {
+                    resolveWrite = resolve;
+                })
+        );
+        const section = makeSection();
+        await section.init();
+        section.input.theme = "dark";
+
+        // WHEN the user edits during the await
+        const saving = section.save();
+        section.input.theme = "light";
+        resolveWrite?.({ restart_required: false });
+        await saving;
+
+        // THEN the newer edit remains pending against the saved baseline
+        expect(section.baselineInput.theme).toBe("dark");
+        expect(section.input.theme).toBe("light");
+        expect(section.hasPendingChanges).toBe(true);
     });
 
     it("commitLive advances baseline so field stays non-pending and excluded", async () => {
