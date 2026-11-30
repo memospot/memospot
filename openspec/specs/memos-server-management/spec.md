@@ -36,18 +36,33 @@ The system SHALL ensure no orphaned Memos processes remain running from previous
 
 ### Requirement: Check API Readiness
 
-The system SHALL probe API readiness during startup and before loader redirect.
+For a valid resolved target, the system SHALL probe API readiness during startup and before loader redirect. Server target resolution is owned by desktop-client.
 
 #### Scenario: Background readiness probe
 
-- **WHEN** Memospot starts
+- **WHEN** Memospot starts with a valid server target
 - **THEN** it polls the Memos version endpoints in the background and stores the reported version when available
 
 #### Scenario: Loader redirect gate
 
-- **WHEN** the loader page is waiting to redirect to the runtime URL
+- **WHEN** the loader page is waiting to redirect to a valid runtime URL
 - **THEN** it retries API ping checks against `/healthz`
 - **AND** redirects only after a successful ping or shows an error state after retries are exhausted
+
+#### Scenario: Invalid server target
+
+- **WHEN** the resolved server target is invalid
+- **THEN** the loader shows the invalid-URL state immediately without retries
+- **AND** displays a safe redacted value or placeholder and a localized reason
+- **AND** offers Settings and Restart
+- **AND** no version is delivered
+
+#### Scenario: Malformed ping input
+
+- **WHEN** a ping is requested with a malformed URL
+- **THEN** it returns an error
+- **AND** performs no request
+- **AND** the application remains running
 
 ### Requirement: Default to Latest Version
 

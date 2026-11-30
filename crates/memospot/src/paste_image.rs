@@ -408,7 +408,7 @@ pub(crate) async fn request_paste_image<R: Runtime>(
         ),
     };
     let input = gate_request(
-        &state.runtime.active_server.url,
+        state.runtime.active_server.target.url().unwrap_or_default(),
         &webview_url,
         header,
         paste_at_ms,
@@ -1006,9 +1006,10 @@ mod tests {
                     memospot_data: PathBuf::new(),
                 },
                 active_server: ActiveServer {
-                    url: "http://localhost:5230/".into(),
+                    target: crate::remote::ServerTarget::Managed {
+                        url: "http://localhost:5230/".into(),
+                    },
                     user_agent: "test".into(),
-                    managed: true,
                 },
                 memos: Config::default().memos,
             },

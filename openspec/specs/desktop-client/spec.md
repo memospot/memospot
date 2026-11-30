@@ -16,32 +16,41 @@ The system SHALL resolve the runtime Memos URL from configuration and determine 
 - **THEN** Memospot uses `http://localhost:<port>/` as its runtime URL, where `<port>` is the configured Memos port or a free port chosen when the configured port is busy
 - **AND** starts the managed local Memos server (see memos-server-management)
 
-#### Scenario: Remote server enabled with URL
+#### Scenario: Remote server enabled with a valid URL
 
-- **WHEN** `memospot.remote.enabled` is `true` and `memospot.remote.url` is non-empty
-- **THEN** Memospot uses that remote URL as its runtime URL
+- **WHEN** `memospot.remote.enabled` is `true` and `memospot.remote.url` is a valid `http` or `https` URL
+- **THEN** Memospot uses that normalized remote URL as its runtime URL
 - **AND** treats the app as client mode unless the resolved URL matches the managed localhost pattern
 
-### Requirement: Runtime Remote URL Handling
+#### Scenario: Remote server enabled with an invalid URL
 
-The system SHALL apply minimal runtime validation and normalization to the configured remote URL.
+- **WHEN** `memospot.remote.enabled` is `true` and `memospot.remote.url` is non-empty but not a valid `http` or `https` URL
+- **THEN** Memospot does not start the managed local server
+- **AND** does not use the configured value as its runtime URL
+- **AND** starts in a recoverable invalid-configuration state (see memos-server-management)
 
-#### Scenario: Invalid URL provided
+#### Scenario: Remote URL points at the managed local server
 
-- **WHEN** a configured remote URL does not start with `http`
-- **THEN** Memospot shows an invalid URL error dialog
-- **AND** still returns the configured URL with a trailing slash as the runtime URL
+- **WHEN** the configured remote URL resolves to the managed localhost address
+- **THEN** Memospot treats it as the managed local server
 
 ### Requirement: Settings UI Remote URL Validation
 
 The settings UI SHALL normalize and validate a remote URL before persisting it.
 
-#### Scenario: User enters remote URL in settings
+#### Scenario: User enters a remote URL in settings
 
 - **WHEN** the user edits the remote URL in settings
-- **THEN** the UI ensures the URL uses `http` or `https` and ends with `/`
-- **AND** pings the server before applying the change
-- **AND** restores the previous value and shows an error toast when validation fails
+- **THEN** an empty value means the managed server
+- **AND** a non-empty value requires an explicit `http://` or `https://` authority and a trailing `/`
+- **AND** validates the URL synchronously on save, even if the field was not blurred
+- **AND** checks reachability on blur or Enter and reports an unreachable server without blocking a syntactically valid save
+- **AND** rejects an invalid value, restores the previous value, and shows an error
+
+#### Scenario: Enabling remote mode with an invalid URL
+
+- **WHEN** a settings change enables remote mode with an invalid URL
+- **THEN** the change is rejected and the saved configuration is unchanged
 
 ### Requirement: Zoom In Hotkey
 

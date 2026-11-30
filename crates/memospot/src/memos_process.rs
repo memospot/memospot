@@ -20,6 +20,7 @@ use tauri::async_runtime;
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
 use tokio::io::AsyncWriteExt;
+use url::Url;
 
 /// Cleanup orphaned Memos processes.
 ///
@@ -39,9 +40,12 @@ pub fn find_and_kill_orphaned(memos: &Memos, memospot_data: &Path) {
         debug!("unclean shutdown detected");
         let prev_port = memos.port.unwrap_or_default();
         let prev_url = format!("http://localhost:{}/", prev_port);
+        let Ok(prev_url) = Url::parse(&prev_url) else {
+            return;
+        };
 
         async_runtime::block_on(async {
-            if Ok(true) == ping_api(&prev_url, 2_000, "").await {
+            if ping_api(&prev_url, 2_000, "").await {
                 warn!("detected orphaned Memos server (PID: {pid}). Attempting to terminate…");
                 kill_pid(pid).await;
 
@@ -262,7 +266,7 @@ pub async fn spawn(runtime: &RuntimeContext, config: &Config) -> Result<(), anyh
 
 /// Shutdown the Memos server and checkpoint the database.
 pub async fn shutdown(runtime: &RuntimeContext) {
-    if !runtime.active_server.managed {
+    if !runtime.active_server.target.is_managed() {
         debug!("server is not managed by Memospot. No need to cleanup before exit");
         return;
     }
@@ -401,7 +405,15 @@ pub fn prepare_env(runtime: &RuntimeContext) -> HashMap<String, String> {
         ("data", memos_data.to_string()),
         // Metrics were removed from Memos v0.20+.
         ("metric", "false".to_string()),
-        ("instance_url", runtime.active_server.url.to_string()),
+        (
+            "instance_url",
+            runtime
+                .active_server
+                .target
+                .url()
+                .unwrap_or_default()
+                .to_string(),
+        ),
         // These were added in v0.22.4 and then removed. Sane defaults are hardcoded to prevent user lock-out.
         ("public", "false".to_string()),
         ("password_auth", "true".to_string()),

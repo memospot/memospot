@@ -20,6 +20,19 @@ A valid settings change SHALL be written to `memospot.yaml` before the UI report
 - **WHEN** a change cannot be parsed or produces an invalid configuration
 - **THEN** it is rejected, the saved configuration is unchanged, and the file is not rewritten
 
+#### Scenario: Dormant invalid remote URL
+
+- **WHEN** a settings change leaves `memospot.remote.url` and `memospot.remote.enabled` unchanged while the stored remote URL is invalid
+- **THEN** the change is accepted and persisted
+- **AND** the stored remote URL is not altered
+
+#### Scenario: Disabling remote with an invalid stored URL
+
+- **WHEN** the user disables remote mode while the stored remote URL is invalid
+- **THEN** the change is accepted and persisted
+
+Remote URL validity is owned by desktop-client.
+
 #### Scenario: Write fails
 
 - **WHEN** a valid change cannot be written to the file

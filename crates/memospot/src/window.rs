@@ -17,8 +17,9 @@ const CANVAS_INIT_SCRIPT: &str = include_str!("polyfills/canvas_theme.js");
 /// The script is limited to the configured Memos origin and the top frame. Its
 /// injected style is removed once the page finishes loading, after which Memos
 /// keeps ownership of later theme changes.
-pub fn canvas_init_script(memos_url: &str) -> String {
-    let origin = url::Url::parse(memos_url)
+pub fn canvas_init_script(memos_url: Option<&str>) -> String {
+    let origin = memos_url
+        .and_then(|url| url::Url::parse(url).ok())
         .map(|url| url.origin().ascii_serialization())
         .unwrap_or_default();
     let origin = serde_json::to_string(&origin).unwrap_or_else(|_| "\"\"".to_string());
@@ -74,9 +75,15 @@ pub fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         return Err(anyhow::anyhow!("main window config with label `main` not found").into());
     };
     let config = &app.config().app.windows[position];
-    let memos_url = app.state::<AppState>().runtime.active_server.url.clone();
+    let memos_url_ = app
+        .state::<AppState>()
+        .runtime
+        .active_server
+        .target
+        .url()
+        .map(str::to_string);
     WebviewWindowBuilder::from_config(app, config)?
-        .initialization_script(canvas_init_script(&memos_url))
+        .initialization_script(canvas_init_script(memos_url_.as_deref()))
         .build()?;
     Ok(())
 }
@@ -132,7 +139,13 @@ pub fn open_settings_window<R: Runtime>(app: AppHandle<R>) {
 /// Clones carry UUID labels by design, so every call opens new.
 /// Fire-and-forget: build failures are logged at this seam.
 pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
-    let memos_url_ = app.state::<AppState>().runtime.active_server.url.clone();
+    let memos_url_ = app
+        .state::<AppState>()
+        .runtime
+        .active_server
+        .target
+        .url()
+        .map(str::to_string);
     tauri::async_runtime::spawn(async move {
         let empty_menu = match crate::menu::build_empty(&app) {
             Ok(menu) => menu,
@@ -155,7 +168,7 @@ pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
         .title(title)
         .auto_resize()
         .disable_drag_drop_handler()
-        .initialization_script(canvas_init_script(&memos_url_))
+        .initialization_script(canvas_init_script(memos_url_.as_deref()))
         .visible(cfg!(debug_assertions))
         .focused(true)
         .menu(empty_menu);
@@ -230,7 +243,7 @@ mod tests {
     #[test]
     fn canvas_init_script_replaces_origin_placeholder_once() {
         // GIVEN a Memos URL
-        let script = canvas_init_script("https://memos.example.com/path");
+        let script = canvas_init_script(Some("https://memos.example.com/path"));
 
         // WHEN the script is rendered THEN the placeholder is gone
         assert!(!script.contains("__MEMOSPOT_MEMOS_ORIGIN__"));
@@ -242,7 +255,7 @@ mod tests {
     #[test]
     fn canvas_init_script_fails_closed_on_invalid_url() {
         // GIVEN an invalid URL
-        let script = canvas_init_script("not a url");
+        let script = canvas_init_script(Some("not a url"));
 
         // WHEN rendered THEN the origin is empty and cannot match a page
         assert!(script.contains("const memosOrigin = \"\";"));

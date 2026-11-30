@@ -31,9 +31,10 @@ mod configuration_state_tests {
                 memospot_data: PathBuf::new(),
             },
             active_server: ActiveServer {
-                url: "http://localhost:5230/".into(),
+                target: crate::remote::ServerTarget::Managed {
+                    url: "http://localhost:5230/".into(),
+                },
                 user_agent: "test".into(),
-                managed: true,
             },
             memos: config::Memos::default(),
         }
@@ -59,7 +60,11 @@ mod configuration_state_tests {
 
     fn build_app(store: ConfigStore) -> App<MockRuntime> {
         mock_builder()
-            .invoke_handler(tauri::generate_handler![cmd::set_config])
+            .invoke_handler(tauri::generate_handler![
+                cmd::set_config,
+                cmd::ping_memos,
+                cmd::get_server_state
+            ])
             .manage(app_state(&store))
             .build(mock_context(noop_assets()))
             .expect("mock app should build")
@@ -84,22 +89,72 @@ mod configuration_state_tests {
         url.parse().expect("local URL should parse")
     }
 
-    fn invoke_set_config(
+    fn invoke_command(
         webview: &WebviewWindow<MockRuntime>,
-        patch: Value,
+        command: &str,
+        body: Value,
     ) -> Result<InvokeResponseBody, Value> {
         get_ipc_response(
             webview,
             InvokeRequest {
-                cmd: "set_config".into(),
+                cmd: command.into(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
                 url: local_request_url(),
-                body: InvokeBody::Json(json!({ "patch": patch })),
+                body: InvokeBody::Json(body),
                 headers: Default::default(),
                 invoke_key: INVOKE_KEY.to_string(),
             },
         )
+    }
+
+    fn invoke_set_config(
+        webview: &WebviewWindow<MockRuntime>,
+        patch: Value,
+    ) -> Result<InvokeResponseBody, Value> {
+        invoke_command(webview, "set_config", json!({ "patch": patch }))
+    }
+
+    #[test]
+    fn ping_memos_rejects_malformed_url_without_panicking() {
+        // GIVEN a mock app with the ping command registered
+        let dir = TempDir::new().expect("tempdir");
+        let config = Config::default();
+        let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
+        let app = build_app(store);
+        let webview = create_webview(&app, Window::Main.as_str());
+
+        // WHEN ping_memos receives a URL without a scheme
+        let error = invoke_command(
+            &webview,
+            "ping_memos",
+            json!({ "memosUrl": "192.168.1.5:5230", "timeoutMillis": 1000 }),
+        )
+        .expect_err("malformed URL should be rejected");
+
+        // THEN the stable kind is returned without making a request
+        assert_eq!(error, json!("missingScheme"));
+    }
+
+    #[test]
+    fn get_server_state_returns_the_startup_target() {
+        // GIVEN a mock app with the state command registered
+        let dir = TempDir::new().expect("tempdir");
+        let config = Config::default();
+        let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
+        let app = build_app(store);
+        let webview = create_webview(&app, Window::Main.as_str());
+
+        // WHEN the server state is requested
+        let response = invoke_command(&webview, "get_server_state", json!({}))
+            .expect("server state should be available");
+
+        // THEN the managed startup target is returned
+        let target: Value = response.deserialize().expect("target should deserialize");
+        assert_eq!(
+            target,
+            json!({ "kind": "managed", "url": "http://localhost:5230/" })
+        );
     }
 
     /// The live locale path: persistence and localization reload,
@@ -362,7 +417,7 @@ mod i18n_tests {
 }
 
 mod memos_tests {
-    use crate::memos_api::query_version;
+    use crate::memos_api::{ping_api, query_version};
 
     /// The readiness probe fails fast against a refused connection.
     ///
@@ -374,13 +429,22 @@ mod memos_tests {
     async fn query_version_fails_against_refused_connection() {
         // GIVEN a port nothing listens on, so the probe is refused
         // immediately instead of timing out.
-        let url = "http://127.0.0.1:1/";
+        let url = url::Url::parse("http://127.0.0.1:1/").expect("test URL");
 
         // WHEN the version is queried THEN the probe reports failure.
-        let result = query_version(url).await;
+        let result = query_version(&url).await;
 
         // THEN the handoff precondition holds: no version to deliver.
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn ping_api_returns_false_against_refused_connection() {
+        // GIVEN a port nothing listens on
+        let url = url::Url::parse("http://127.0.0.1:1/").expect("test URL");
+
+        // WHEN the API is pinged THEN it reports not ready without panicking
+        assert!(!ping_api(&url, 1_000, "").await);
     }
 }
 
