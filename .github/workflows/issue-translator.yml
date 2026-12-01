@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: audit
 
-      - uses: usthe/issues-translate-action@b41f55ddc81d7d54bd542a4f289fe28ec081898e
+      - uses: usthe/issues-translate-action@af53517fed9ee52907193239fb88ddf72f51a07d
         with:
           # Decide whether to modify the issue title
           # The robot account @Issues-translate-bot must have modification permissions.
