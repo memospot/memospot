@@ -89,6 +89,7 @@ winreg = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { workspace = true } # Reads clipboard images that WebKitGTK withholds from paste events.
+mime_guess = { workspace = true } # Types files dropped on the webview.
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = { workspace = true }

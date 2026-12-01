@@ -1,4 +1,6 @@
 mod cmd;
+#[cfg(target_os = "linux")]
+mod drop_files;
 mod event;
 mod i18n;
 mod init;
@@ -185,8 +187,9 @@ pub fn run() {
         // Created in setup so the canvas initialization script can run
         // before the first paint of every page, including Memos.
         create: false,
-        // Stop Tauri from handling drag-and-drop events and pass them to the webview.
-        drag_drop_enabled: false,
+        // Pass drag-and-drop events to the webview, except on Linux: WebKitGTK
+        // withholds dropped files from the page, so they are forwarded natively.
+        drag_drop_enabled: cfg!(target_os = "linux"),
         incognito: cfg!(debug_assertions),
         // Prevent theme flashing on release builds.
         // The frontend code calls getCurrentWebviewWindow().show() after configuring the theme.
@@ -300,6 +303,8 @@ pub fn run() {
 
                 #[cfg(target_os = "linux")]
                 crate::paste_image::inject_polyfill(webview);
+                #[cfg(target_os = "linux")]
+                webview.eval(crate::drop_files::POLYFILL).ok();
 
                 let inject_reduce_animation_polyfill = config_store
                     .snapshot()

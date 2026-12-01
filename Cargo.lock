@@ -3500,6 +3500,7 @@ dependencies = [
  "memospot",
  "memospot-build-internals",
  "migration",
+ "mime_guess",
  "path-clean",
  "portpicker",
  "rust-embed",

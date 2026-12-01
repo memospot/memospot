@@ -314,6 +314,13 @@ where
         app.state::<AppState>().paste.remove(&label);
     }
 
+    #[cfg(target_os = "linux")]
+    if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = &event
+        && let Some(window) = app.get_webview_window(&label)
+    {
+        crate::drop_files::forward(window, paths.clone());
+    }
+
     let Ok(window) = Window::from_str(&label) else {
         // Main window duplicates use UUID as label, and
         // they don't need to be handled individually.

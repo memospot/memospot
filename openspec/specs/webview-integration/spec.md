@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Host the Memos frontend in the native desktop window, including startup loading, user agent, page-load behavior, window state, single-instance handling, the Linux clipboard image-paste path, and remote app-command denial.
+Host the Memos frontend in the native desktop window, including startup loading, user agent, page-load behavior, window state, single-instance handling, the Linux clipboard image-paste path, the Linux file-drop path, and remote app-command denial.
 
 ## Requirements
 
@@ -430,3 +430,34 @@ Images larger than 10 MiB (10,485,760 bytes of image data as returned by the cli
 
 - **WHEN** the fallback decoded image exceeds 67,108,864 decoded pixel bytes
 - **THEN** no clipboard image is attached
+
+### Requirement: File Drop (Linux)
+
+On Linux, files dropped from other applications onto a Memos page SHALL reach the page as files at the drop point, as on other platforms. A file drop SHALL never insert the file path as text or navigate the window away from Memos.
+
+#### Scenario: Image dropped on the editor attaches
+
+- **WHEN** an image file is dropped on the editor
+- **THEN** the editor receives the image as a file at the drop point
+- **AND** no file path is inserted as text
+
+#### Scenario: Drop outside the editor keeps the page
+
+- **WHEN** a file is dropped anywhere outside the editor
+- **THEN** the window stays on the Memos page
+
+#### Scenario: Dropped link stays text
+
+- **WHEN** a link dragged from another application is dropped on the editor
+- **THEN** the editor receives the link as text
+
+#### Scenario: Unreadable entries are skipped
+
+- **WHEN** a drop includes a directory, a missing file, or a file over 64 MiB
+- **THEN** that entry is skipped with a warning in the log
+- **AND** the remaining files are still delivered
+
+#### Scenario: Other platforms keep native behavior
+
+- **WHEN** a file is dropped on macOS or Windows
+- **THEN** native webview drop behavior is unchanged

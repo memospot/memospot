@@ -167,11 +167,13 @@ pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
         )
         .title(title)
         .auto_resize()
-        .disable_drag_drop_handler()
         .initialization_script(canvas_init_script(memos_url_.as_deref()))
         .visible(cfg!(debug_assertions))
         .focused(true)
         .menu(empty_menu);
+        // Linux keeps the native handler; see `drop_files`.
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.disable_drag_drop_handler();
 
         build_window(builder, "main clone");
     });
