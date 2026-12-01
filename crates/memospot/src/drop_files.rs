@@ -75,6 +75,7 @@ fn read(paths: &[PathBuf]) -> DroppedPayload {
 fn read_file(path: &Path) -> std::io::Result<Option<DroppedFile>> {
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
+        warn!("skipping dropped entry that is not a file");
         return Ok(None);
     }
     if meta.len() > FILE_BYTES_MAX {
