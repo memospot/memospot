@@ -46,7 +46,7 @@ jobs:
     runs-on: ${{ matrix.platform.runner }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: audit
 
@@ -75,7 +75,7 @@ jobs:
           xcode-version: "latest-stable"
 
       - name: Install Just
-        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -90,7 +90,7 @@ jobs:
 
       - name: Setup Cargo cache
         # zizmor: ignore[cache-poisoning] save-if is false below, so this workflow never writes the cache it restores
-        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: cargo
           shared-key: ${{ matrix.platform.runner }}-${{ runner.arch }}${{ runner.os == 'Linux' && format('-glibc{0}', env.GLIBC_VERSION) || '' }}
