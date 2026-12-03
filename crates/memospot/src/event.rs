@@ -25,6 +25,22 @@ const ZOOM_MIN: f64 = 0.2;
 const ZOOM_MAX: f64 = 5.0;
 pub(crate) const SHORTCUT_EVENT: &str = "memospot-shortcut";
 
+/// Release-notes URL for a Memospot version.
+///
+/// Stable versions link to their tag. Prereleases (including nightlies like
+/// `1.0.6-nightly.20261203.42`) publish no tag, and the stripped base is the
+/// next unreleased patch, so they link to the releases page instead of a 404.
+pub(crate) fn memospot_release_notes_url(version: &semver::Version) -> String {
+    if version.pre.is_empty() {
+        format!(
+            "https://github.com/memospot/memospot/releases/tag/v{}.{}.{}",
+            version.major, version.minor, version.patch
+        )
+    } else {
+        "https://github.com/memospot/memospot/releases".to_string()
+    }
+}
+
 /// Step the zoom level by `delta`, clamped to the allowed range.
 ///
 /// Pure policy shared by every zoom path; the [`f64`] level needs no
@@ -274,7 +290,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) -> Res
         }
         MainMenu::HelpMemospotReleaseNotes => {
             let version = app.package_info().version.clone();
-            let url = format!("https://github.com/memospot/memospot/releases/tag/v{version}",);
+            let url = memospot_release_notes_url(&version);
             open_link(url.as_str());
         }
         MainMenu::HelpMemospotReportIssue => {

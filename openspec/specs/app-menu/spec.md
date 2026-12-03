@@ -48,3 +48,8 @@ Each menu action SHALL perform its observable function: opening or focusing sett
 
 - **WHEN** the quit action is chosen
 - **THEN** the application exits
+
+#### Scenario: Release-notes action on prerelease
+
+- **WHEN** the release-notes action is chosen on a prerelease version
+- **THEN** the releases page opens in the browser instead of a version tag URL
