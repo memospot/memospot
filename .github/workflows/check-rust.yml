@@ -31,7 +31,6 @@ env:
   CACHE_KEY: NOT_SET
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GLIBC_VERSION: NOT_SET
   RUST_BACKTRACE: short
   RUSTFLAGS: -Copt-level=1 -Cstrip=symbols -Ccodegen-units=256
@@ -40,6 +39,7 @@ jobs:
   fmt:
     name: Check Rust code formatting
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -49,6 +49,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -62,6 +64,7 @@ jobs:
   machete:
     name: Check for unused dependencies
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     continue-on-error: true
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -71,6 +74,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -79,6 +84,8 @@ jobs:
 
       - name: Install cargo-machete
         uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tool: "cargo-machete@0.9.1"
 
@@ -88,6 +95,7 @@ jobs:
   lint-and-test:
     name: Rust lint and test
     permissions: { actions: read, contents: read }
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -105,6 +113,8 @@ jobs:
 
       - name: Checkout repository,
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: "Set env vars"
         shell: bash
@@ -115,7 +125,7 @@ jobs:
       # Platform deps
       - if: ${{ runner.os == 'Linux'  }}
         name: "[Linux] Setup Ubuntu for Tauri builds"
-        uses: ./.github/actions/setup-tauri-ubuntu
+        uses: $/.github/actions/setup-tauri-ubuntu
         with:
           ubuntu-runner: "${{ matrix.platform.runner }}"
 
@@ -144,6 +154,8 @@ jobs:
       - if: ${{ github.event_name == 'pull_request' }}
         name: "Install sarif-fmt and clippy-sarif"
         uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tool: >-
             clippy-sarif@0.8.0
@@ -182,6 +194,7 @@ jobs:
     # Fork and Dependabot PRs get a read-only token; skip the write-scoped local action there.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: read
@@ -192,11 +205,21 @@ jobs:
         with:
           egress-policy: audit
 
+      # Checkout the PR base so the workspace-relative (`./`) actions below
+      # run base code instead of PR-modified action code. The workflow YAML
+      # and its `run:` steps still come from the PR merge commit on a
+      # `pull_request` event; the `if:` gate above keeps fork and Dependabot
+      # PRs off the normal path, and a fork that rewrites this YAML still runs
+      # with a read-only token and no secrets. The downloaded SARIF artifacts
+      # are treated as untrusted data only.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
 
       - name: Setup Bun
-        uses: ./.github/actions/setup-bun
+        uses: ./.github/actions/setup-bun # zizmor: ignore[self-repository] workspace-relative on purpose: run the base.sha checkout's action, not the PR merge ref
 
       - name: "[PR] Download clippy SARIF artifacts"
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -206,7 +229,7 @@ jobs:
           merge-multiple: true
 
       - name: "[PR] Merge clippy SARIF artifacts"
-        uses: ./.github/actions/merge-clippy-sarif
+        uses: ./.github/actions/merge-clippy-sarif # zizmor: ignore[self-repository] workspace-relative on purpose: run the base.sha checkout's action, not the PR merge ref
         with:
           artifact-dir: clippy-sarif
           # Keep the expected targets in sync with strategy.matrix.platform above.

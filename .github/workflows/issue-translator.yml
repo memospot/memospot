@@ -1,19 +1,27 @@
 name: Issue Translator
 on:
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] no checkout or run steps; only the pinned translator action below executes
     types:
       - created
   issues:
     types:
       - opened
 
-permissions:
-  issues: write
-  pull-requests: write
+concurrency:
+  cancel-in-progress: false
+  group: issue-translator-${{ github.event.issue.number }}
+
+permissions: {}
 
 jobs:
   translate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No checkout and no run steps: untrusted issue text never reaches a
+    # shell, and the pinned action is the only code that runs.
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1

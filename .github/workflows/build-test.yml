@@ -26,7 +26,6 @@ env:
   CACHE_KEY: NOT_SET
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GLIBC_VERSION: NOT_SET
   MEMOS_VERSION: NOT_SET
   RUST_TARGET: NOT_SET
@@ -40,6 +39,7 @@ jobs:
   build-test:
     name: Build (Test)
     permissions: { contents: write }
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +59,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: "Set env vars"
         shell: bash
@@ -70,7 +72,7 @@ jobs:
       #> Platform deps
       - if: ${{ runner.os == 'Linux'  }}
         name: "[Linux] Setup Ubuntu for Tauri builds"
-        uses: ./.github/actions/setup-tauri-ubuntu
+        uses: $/.github/actions/setup-tauri-ubuntu
         with:
           ubuntu-runner: "${{ matrix.platform.runner }}"
 
@@ -83,6 +85,8 @@ jobs:
 
       - name: Install Just
         uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with: { tool: just@1.58.0 }
 
       #> Rust
@@ -93,7 +97,8 @@ jobs:
           targets: ${{ matrix.platform.rust_target }}
 
       - name: Setup Cargo cache
-        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # 2.9.2
+        # zizmor: ignore[cache-poisoning] save-if is false below, so this workflow never writes the cache it restores
+        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           prefix-key: cargo
           shared-key: ${{ matrix.platform.runner }}-${{ runner.arch }}${{ runner.os == 'Linux' && format('-glibc{0}', env.GLIBC_VERSION) }}
@@ -101,7 +106,7 @@ jobs:
       #/ Rust
 
       - name: Setup Bun
-        uses: ./.github/actions/setup-bun
+        uses: $/.github/actions/setup-bun
 
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
@@ -109,12 +114,19 @@ jobs:
       #> Memos
       # Allows to bundle a specific Memos version when running the workflow manually.
       - if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.memos-version != ''  }}
-        name: Set desired Memos version to ${{ inputs.memos-version }}
+        name: Set desired Memos version
         shell: bash
+        env:
+          MEMOS_VERSION_INPUT: ${{ inputs.memos-version }}
         run: |
-          echo "MEMOS_VERSION=${{ inputs.memos-version }}" >> $GITHUB_ENV
+          if [[ ! "$MEMOS_VERSION_INPUT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid memos-version input"
+            exit 1
+          fi
+          echo "MEMOS_VERSION=${MEMOS_VERSION_INPUT}" >> "$GITHUB_ENV"
 
       - name: Cache Memos builds
+        # zizmor: ignore[cache-poisoning] only prerelease-tag pushes and manual dispatch (write access) can write this cache; PR refs cannot
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: memos-${{ matrix.platform.runner }}-${{ matrix.platform.rust_target }}-${{ env.MEMOS_VERSION != 'latest' && env.MEMOS_VERSION || env.CACHE_KEY }}
@@ -124,12 +136,15 @@ jobs:
       # This is run before building the Tauri app so that the MEMOS_VERSION
       # is set by the download-memos script if it was not set via workflow inputs.
       - name: Download Memos
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just download-memos
       #/ Memos
 
       - name: Build Tauri App
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
