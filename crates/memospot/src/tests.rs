@@ -469,3 +469,37 @@ mod zoom_tests {
         assert_eq!(stepped_zoom(0.25, -ZOOM_STEP), 0.2);
     }
 }
+
+mod release_notes_tests {
+    use crate::event::memospot_release_notes_url;
+
+    fn version(value: &str) -> semver::Version {
+        value.parse().expect("test version should parse")
+    }
+
+    #[test]
+    fn stable_version_links_to_its_tag() {
+        // GIVEN a stable version WHEN the release-notes URL is built
+        // THEN it points at that version tag.
+        assert_eq!(
+            memospot_release_notes_url(&version("1.0.5")),
+            "https://github.com/memospot/memospot/releases/tag/v1.0.5"
+        );
+    }
+
+    #[test]
+    fn prerelease_version_links_to_releases_page() {
+        // GIVEN a nightly version with no published tag
+        // WHEN the release-notes URL is built
+        // THEN it points at the releases page instead of a 404 tag URL.
+        assert_eq!(
+            memospot_release_notes_url(&version("1.0.6-nightly.20261203.42")),
+            "https://github.com/memospot/memospot/releases"
+        );
+        // AND other prereleases behave the same.
+        assert_eq!(
+            memospot_release_notes_url(&version("1.0.6-beta.1")),
+            "https://github.com/memospot/memospot/releases"
+        );
+    }
+}
