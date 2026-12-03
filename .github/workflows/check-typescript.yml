@@ -35,6 +35,7 @@ jobs:
     name: TypeScript lint
     continue-on-error: true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -43,6 +44,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Biome
         uses: biomejs/setup-biome@4c91541eaada48f67d7dbd7833600ce162b68f51 # v2.7.1
@@ -61,6 +64,7 @@ jobs:
           - runner: windows-2022
 
     runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -69,19 +73,19 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Bun
-        uses: ./.github/actions/setup-bun
+        uses: $/.github/actions/setup-bun
 
       - name: Install dependencies with Bun
         shell: bash
         run: |
-          pushd ./build-scripts; bun install; popd
-          pushd ./src-ui; bun install; popd
+          pushd ./build-scripts; bun install --frozen-lockfile; popd
+          pushd ./src-ui; bun install --frozen-lockfile; popd
 
       - name: Run Bun tests
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           pushd ./build-scripts; bun test; popd

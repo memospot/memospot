@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { RELEASE_REPOSITORY } from "../bin/download-memos";
 import { getDefaultGithubHeaders, getLatestReleaseTag } from "../lib/github";
 
@@ -38,14 +38,25 @@ describe("getDefaultGithubHeaders", () => {
     });
 });
 
-test("test getLatestReleaseTag", async () => {
-    const tag = await getLatestReleaseTag(RELEASE_REPOSITORY);
+test("getLatestReleaseTag returns the latest release tag", async () => {
+    let tagName = "";
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+            new Response(JSON.stringify({ tag_name: tagName }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" }
+            })
+    );
 
-    console.warn(`Latest release tag: ${tag}`);
-
-    expect(tag).toBeDefined();
-    // GIVEN Memos moved from SemVer (`v0.26.2`) to CalVer (`26.11.1`)
-    // WHEN the latest release is fetched
-    // THEN both old `v`-prefixed and new unprefixed tags are accepted
-    expect(tag).toMatch(/^v?\d+\.\d+\.\d+(-\S+)?$/);
+    try {
+        // GIVEN Memos moved from SemVer (`v0.26.2`) to CalVer (`26.11.1`)
+        // WHEN the latest release is fetched
+        // THEN both old `v`-prefixed and new unprefixed tags are accepted
+        for (const tag of ["v0.26.2", "26.11.1"]) {
+            tagName = tag;
+            await expect(getLatestReleaseTag(RELEASE_REPOSITORY)).resolves.toBe(tag);
+        }
+    } finally {
+        fetchSpy.mockRestore();
+    }
 });
