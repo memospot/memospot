@@ -182,7 +182,6 @@ jobs:
           targets: ${{ matrix.platform.rust_target }}
 
       - name: Setup Cargo cache
-        # zizmor: ignore[cache-poisoning] save-if is false below, so this workflow never writes the cache it restores
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: cargo
@@ -224,7 +223,6 @@ jobs:
 
       #> Memos
       - name: Cache Memos builds
-        # zizmor: ignore[cache-poisoning] only scheduled and manual dispatch (write access) can write this cache; PR refs cannot
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: memos-${{ matrix.platform.runner }}-${{ matrix.platform.rust_target }}-${{ env.MEMOS_VERSION }}
