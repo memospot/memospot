@@ -1,15 +1,7 @@
 name: Build (Test)
 on:
-  push:
-    tags:
-      - "v*.*.*-*"
-    paths:
-      - "**/*.{json,rs,ts}"
-      - "**/*.{nsi,nsh,wxs}"
-      - "**/build-test.yml"
-      - "**/bun.lock"
-      - "**/Cargo.{lock,toml}"
-      - "**/Tauri.toml"
+  schedule:
+    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       memos-version:
@@ -23,7 +15,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 env:
-  CACHE_KEY: NOT_SET
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   GLIBC_VERSION: NOT_SET
@@ -36,21 +27,116 @@ permissions:
   contents: read
 
 jobs:
+  resolve:
+    name: Resolve nightly inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      nightly_version: ${{ steps.compute.outputs.nightly_version }}
+      memos_version: ${{ steps.compute.outputs.memos_version }}
+      matrix: ${{ steps.compute.outputs.matrix }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute nightly version and missing targets
+        id: compute
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MEMOS_INPUT: ${{ inputs.memos-version }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:7}"
+          commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d HEAD)"
+          cargo_version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+          latest_tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          base=""
+          if [[ -n "$latest_tag" ]]; then
+            norm="${latest_tag#v}"
+            norm="${norm%%-*}"
+            if [[ "$norm" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              IFS=. read -r major minor patch <<<"$norm"
+              next="${major}.${minor}.$((patch + 1))"
+              base="$(printf '%s\n%s\n' "$next" "$cargo_version" | sort -V | tail -n1)"
+            fi
+          fi
+          if [[ -z "$base" ]]; then
+            # Stable lookup failed or was unusable; bump above Cargo so the
+            # nightly still sorts above the tracked version.
+            IFS=. read -r major minor patch <<<"$cargo_version"
+            base="${major}.${minor}.$((patch + 1))"
+            echo "::warning::Stable release lookup failed or was unusable; basing nightly version on Cargo.toml ${cargo_version} instead."
+          fi
+          nightly="${base}-nightly.${commit_date}.${GITHUB_RUN_NUMBER}"
+          if [[ -n "${MEMOS_INPUT:-}" && "$MEMOS_INPUT" != "latest" && "$MEMOS_INPUT" != "NOT_SET" ]]; then
+            if [[ ! "$MEMOS_INPUT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid memos-version input"
+              exit 1
+            fi
+            memos_tag="$MEMOS_INPUT"
+          else
+            memos_tag="$(gh api repos/memospot/memos-builds/releases/latest --jq .tag_name)"
+            [[ -z "$memos_tag" ]] && echo "::error::Failed to resolve Memos version" && exit 1
+          fi
+          memos_sanitized="$(printf '%s' "$memos_tag" | sed 's/[^A-Za-z0-9._-]/-/g')"
+          targets=(
+            "macos-15 aarch64-apple-darwin"
+            "macos-15-intel x86_64-apple-darwin"
+            "ubuntu-22.04 x86_64-unknown-linux-gnu"
+            "windows-2022 x86_64-pc-windows-msvc"
+            "windows-2022 aarch64-pc-windows-msvc"
+          )
+          missing="[]"
+          for entry in "${targets[@]}"; do
+            runner="${entry%% *}"
+            target="${entry##* }"
+            name="memospot-${target}-${short_sha}-memos-${memos_sanitized}"
+            # Bind reuse to provenance as well as name: only artifacts from
+            # the same commit on the same branch count, so a forged
+            # same-name artifact from another ref can never suppress a build.
+            # (`gh api` has no jq `--arg` passthrough, so compare in awk;
+            # a filter miss yields count 0 and rebuilds instead of skipping.)
+            count="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${name}" --jq '.artifacts[] | select(.expired == false) | [.workflow_run.head_sha, .workflow_run.head_branch] | @tsv' | awk -F'\t' -v sha="$GITHUB_SHA" -v branch="$GITHUB_REF_NAME" '$1 == sha && $2 == branch {c++} END {print c+0}')"
+            if [[ "$count" -eq 0 ]]; then
+              missing="$(jq -c --arg runner "$runner" --arg target "$target" --arg artifact "$name" '. + [{runner: $runner, rust_target: $target, artifact: $artifact}]' <<<"$missing")"
+            else
+              echo "Artifact ${name} already exists; skipping ${target}."
+            fi
+          done
+          {
+            echo "nightly_version=${nightly}"
+            echo "memos_version=${memos_tag}"
+            echo "matrix=${missing}"
+          } >> "$GITHUB_OUTPUT"
+
   build-test:
-    name: Build (Test)
-    permissions: { contents: write }
+    name: Build (Test, ${{ matrix.platform.rust_target }})
+    needs: resolve
+    if: needs.resolve.outputs.matrix != '[]'
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - { runner: macos-15, rust_target: aarch64-apple-darwin }
-          - { runner: macos-15-intel, rust_target: x86_64-apple-darwin }
-          - { runner: ubuntu-22.04, rust_target: x86_64-unknown-linux-gnu }
-          - { runner: windows-2022, rust_target: x86_64-pc-windows-msvc }
-          - { runner: windows-2022, rust_target: aarch64-pc-windows-msvc }
+        platform: ${{ fromJson(needs.resolve.outputs.matrix) }}
 
     runs-on: ${{ matrix.platform.runner }}
+    env:
+      GIT_HASH: ${{ github.sha }}
+      MEMOS_VERSION: ${{ needs.resolve.outputs.memos_version }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -66,7 +152,6 @@ jobs:
         shell: bash
         run: |
           echo "RUST_TARGET=${{ matrix.platform.rust_target }}" >> $GITHUB_ENV
-          echo "CACHE_KEY=$(date +'%Y%m%d')" >> $GITHUB_ENV
           echo "GLIBC_VERSION=$(ldd --version | head -n 1 | awk '{print $NF}')" >> $GITHUB_ENV
 
       #> Platform deps
@@ -101,7 +186,7 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: cargo
-          shared-key: ${{ matrix.platform.runner }}-${{ runner.arch }}${{ runner.os == 'Linux' && format('-glibc{0}', env.GLIBC_VERSION) }}
+          shared-key: ${{ matrix.platform.runner }}-${{ runner.arch }}${{ runner.os == 'Linux' && format('-glibc{0}', env.GLIBC_VERSION) || '' }}
           save-if: "false"
       #/ Rust
 
@@ -111,30 +196,43 @@ jobs:
       - name: Install JS dependencies
         run: bun install --frozen-lockfile
 
-      #> Memos
-      # Allows to bundle a specific Memos version when running the workflow manually.
-      - if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.memos-version != ''  }}
-        name: Set desired Memos version
+      - name: Apply ephemeral nightly version
         shell: bash
         env:
-          MEMOS_VERSION_INPUT: ${{ inputs.memos-version }}
+          NIGHTLY_VERSION: ${{ needs.resolve.outputs.nightly_version }}
         run: |
-          if [[ ! "$MEMOS_VERSION_INPUT" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "::error::Invalid memos-version input"
-            exit 1
-          fi
-          echo "MEMOS_VERSION=${MEMOS_VERSION_INPUT}" >> "$GITHUB_ENV"
+          set -euo pipefail
+          PYTHON_BIN="$(command -v python3 || command -v python)"
+          "$PYTHON_BIN" - "$NIGHTLY_VERSION" <<'PY'
+          import json, re, sys
+          nightly = sys.argv[1]
+          for path in ("Cargo.toml", "crates/memospot/Cargo.toml"):
+              with open(path, newline="") as f:
+                  text = f.read()
+              text, n = re.subn(r'(?m)^version = ".*"', f'version = "{nightly}"', text, count=1)
+              assert n == 1, path
+              with open(path, "w", newline="\n") as f:
+                  f.write(text)
+          for path in ("package.json", "build-scripts/package.json", "src-ui/package.json"):
+              with open(path, newline="") as f:
+                  data = json.load(f)
+              data["version"] = nightly
+              with open(path, "w", newline="\n") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+          PY
 
+      #> Memos
       - name: Cache Memos builds
-        # zizmor: ignore[cache-poisoning] only prerelease-tag pushes and manual dispatch (write access) can write this cache; PR refs cannot
+        # zizmor: ignore[cache-poisoning] only scheduled and manual dispatch (write access) can write this cache; PR refs cannot
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: memos-${{ matrix.platform.runner }}-${{ matrix.platform.rust_target }}-${{ env.MEMOS_VERSION != 'latest' && env.MEMOS_VERSION || env.CACHE_KEY }}
+          key: memos-${{ matrix.platform.runner }}-${{ matrix.platform.rust_target }}-${{ env.MEMOS_VERSION }}
           restore-keys: memos-${{ matrix.platform.runner }}-${{ matrix.platform.rust_target }}
           path: ./server-dist
 
-      # This is run before building the Tauri app so that the MEMOS_VERSION
-      # is set by the download-memos script if it was not set via workflow inputs.
+      # MEMOS_VERSION is resolved once in the resolve job and passed to
+      # every build job, so the downloaded server matches the artifact key.
       - name: Download Memos
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -142,42 +240,25 @@ jobs:
       #/ Memos
 
       - name: Build Tauri App
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: v__VERSION__-pre
-          releaseName: "Memospot v__VERSION__-pre"
-          releaseBody: |
-            Bundled Memos version: **${{ env.MEMOS_VERSION }}**
-
-            [Installation & Safety notes](https://memospot.github.io/guides/installation/)
-
-            > [!WARNING]
-            > Things may break.
-            >
-            > This is an untested pre-release, built with bleeding-edge code.
-            > Back up your database before installing this version.
-
-            > [!NOTE]
-            > Version identifier is not guaranteed to be unique.
-            > Assets may be overwritten by automated builds.
-
-            See the assets section below to download the app.
-
-            **[Commit history](https://github.com/memospot/memospot/commits/${{ github.head_ref || github.ref_name }})**
-
-          releaseDraft: true
-          prerelease: true
-          args: --verbose --target ${{ matrix.platform.rust_target }}
-          uploadUpdaterJson: false
-          tauriScript: bun run tauri
+        run: |
+          args=(build --verbose --target ${{ matrix.platform.rust_target }})
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            # MSI rejects non-numeric prerelease versions; nightlies ship NSIS only.
+            args+=(--bundles nsis)
+          elif [[ "${{ runner.os }}" == "Linux" ]]; then
+            # RPM rejects hyphens in the version; nightlies ship deb and AppImage only.
+            args+=(--bundles deb,appimage)
+          fi
+          bun run tauri "${args[@]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: memospot-${{ matrix.platform.rust_target }}
+          name: ${{ matrix.platform.artifact }}
           path: |
             ${{ github.workspace }}/target/${{ matrix.platform.rust_target }}/release/bundle/dmg/*.dmg
             ${{ github.workspace }}/target/${{ matrix.platform.rust_target }}/release/bundle/deb/*.deb
@@ -185,3 +266,5 @@ jobs:
             ${{ github.workspace }}/target/${{ matrix.platform.rust_target }}/release/bundle/appimage/*.AppImage
             ${{ github.workspace }}/target/${{ matrix.platform.rust_target }}/release/bundle/msi/*.msi
             ${{ github.workspace }}/target/${{ matrix.platform.rust_target }}/release/bundle/nsis/*.exe
+          retention-days: 30
+          if-no-files-found: error
