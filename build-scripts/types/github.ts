@@ -33,6 +33,23 @@ export type GitHubAsset = {
     browser_download_url: string;
 };
 
+export type GitHubWorkflowRun = {
+    head_branch: string;
+    head_sha: string;
+};
+
+export type GitHubArtifact = {
+    id: number;
+    name: string;
+    expired: boolean;
+    workflow_run?: GitHubWorkflowRun;
+};
+
+export type GitHubArtifactList = {
+    total_count: number;
+    artifacts: GitHubArtifact[];
+};
+
 export type GitHubRelease = {
     url: string;
     assets_url: string;
