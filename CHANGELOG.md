@@ -22,12 +22,15 @@ Security: in case of vulnerabilities.
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-04
+
 ### Added
 
 - The loading error screen now offers Settings and Restart actions.
 
 ### Changed
 
+- (Memos) Bundled version: v26.11.3.
 - The loading screen has a simpler progress indicator and a clearer
   error layout.
 
@@ -359,7 +362,8 @@ Security: in case of vulnerabilities.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/memospot/memospot/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/memospot/memospot/compare/v1.0.6...HEAD
+[1.0.6]: https://github.com/memospot/memospot/releases/tag/v1.0.6
 [1.0.5]: https://github.com/memospot/memospot/releases/tag/v1.0.5
 [1.0.4]: https://github.com/memospot/memospot/releases/tag/v1.0.4
 [1.0.3]: https://github.com/memospot/memospot/releases/tag/v1.0.3
