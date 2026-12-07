@@ -1,4 +1,4 @@
-import type { SettingSearchEntry } from "#lib/settingsSearch";
+import type { SettingSearchEntry } from "./collect";
 
 export type SearchNavigationHighlightState = {
     highlightedElement: HTMLElement | null;

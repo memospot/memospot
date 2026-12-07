@@ -108,3 +108,35 @@ export function collectSettingsEntriesBySection(
 
     return grouped;
 }
+
+/**
+ * Merge freshly collected sections into a cached entry map.
+ *
+ * Returns the same object when nothing changed, so a reactive caller can skip
+ * the write. Sections that disappeared from the DOM are removed.
+ */
+export function mergeCollectedSections(
+    current: Record<string, SettingSearchEntry[]>,
+    root: ParentNode | undefined,
+    findSection: (id: string) => SettingsSectionLabel | undefined
+): Record<string, SettingSearchEntry[]> {
+    if (!root) return current;
+
+    const grouped = collectSettingsEntriesBySection(root, findSection);
+    let next = current;
+
+    for (const [sectionId, entries] of Object.entries(grouped)) {
+        const cached = next[sectionId];
+        if (cached && hasSameSearchTerms(cached, entries)) continue;
+        if (next === current) next = { ...current };
+        next[sectionId] = entries;
+    }
+
+    for (const sectionId of Object.keys(next)) {
+        if (sectionId in grouped) continue;
+        if (next === current) next = { ...current };
+        delete next[sectionId];
+    }
+
+    return next;
+}

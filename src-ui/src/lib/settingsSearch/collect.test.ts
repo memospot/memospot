@@ -2,8 +2,9 @@ import { describe, expect, it } from "bun:test";
 import {
     collectSettingsEntries,
     collectSettingsEntriesBySection,
-    hasSameSearchTerms
-} from "./settingsSearch";
+    hasSameSearchTerms,
+    mergeCollectedSections
+} from "./index";
 
 type RowSpec = {
     id?: string;
@@ -291,5 +292,29 @@ describe("collectSettingsEntriesBySection", () => {
 
         // THEN only the known section enters the index
         expect(Object.keys(grouped)).toEqual(["view"]);
+    });
+
+    it("merges collections without rewriting unchanged sections", () => {
+        // GIVEN a first collection from a single section
+        const viewRoot = rootWithSections([
+            sectionRoot("view", [rowElement({ id: "view-theme", label: "Theme" })])
+        ]);
+        const first = mergeCollectedSections({}, viewRoot, findSection);
+
+        // WHEN the same DOM is collected again
+        // THEN the cache is returned unchanged
+        expect(mergeCollectedSections(first, viewRoot, findSection)).toBe(first);
+
+        // AND when a section is added, only the cache shape changes
+        const bothRoot = rootWithSections([
+            sectionRoot("view", [rowElement({ id: "view-theme", label: "Theme" })]),
+            sectionRoot("memos", [rowElement({ id: "memos-mode", label: "Mode" })])
+        ]);
+        const both = mergeCollectedSections(first, bothRoot, findSection);
+        expect(Object.keys(both).toSorted()).toEqual(["memos", "view"]);
+
+        // AND when a section disappears, its entries are dropped
+        const backToView = mergeCollectedSections(both, viewRoot, findSection);
+        expect(Object.keys(backToView)).toEqual(["view"]);
     });
 });
