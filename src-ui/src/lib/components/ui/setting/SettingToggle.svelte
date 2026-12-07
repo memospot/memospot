@@ -5,7 +5,7 @@ import { Switch } from "#lib/components/ui/switch/index";
 import {
     normalizeSettingSearchKeywords,
     normalizeSettingSearchLabel
-} from "#lib/settingsSearchMetadata";
+} from "#lib/settingsSearch";
 
 export interface Props extends HTMLAttributes<HTMLDivElement> {
     name?: string;

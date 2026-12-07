@@ -8,9 +8,11 @@ import { Button } from "#lib/components/ui/button";
 import { Toaster } from "#lib/components/ui/sonner";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
-import type { SettingSearchEntry } from "#lib/settingsSearch";
-import { createSettingsSearchIndex } from "#lib/settingsSearchIndex.svelte";
-import { navigateToSearchResult } from "#lib/settingsSearchNavigation";
+import {
+    mergeCollectedSections,
+    navigateToSearchResult,
+    type SettingSearchEntry
+} from "#lib/settingsSearch";
 import type { OnSectionActionsChange, SectionActions } from "#lib/settingsUi.svelte";
 import Memos from "./Memos.svelte";
 import Memospot from "./Memospot.svelte";
@@ -35,12 +37,18 @@ let activeSection: string = $state(
 );
 let contentPane: HTMLElement | undefined = $state(undefined);
 let sectionActions: Record<string, SectionActions> = $state({});
+let entriesBySection: Record<string, SettingSearchEntry[]> = $state({});
 let highlightedElement: HTMLElement | null = null;
 let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 
-const searchIndex = createSettingsSearchIndex((id) => sections.find((s) => s.id === id));
+const allSearchEntries = $derived(Object.values(entriesBySection).flat());
 
-const allSearchEntries = $derived(searchIndex.allEntries);
+function collectAllSections(root: ParentNode | undefined) {
+    const next = mergeCollectedSections(entriesBySection, root, (id) =>
+        sections.find((section) => section.id === id)
+    );
+    if (next !== entriesBySection) entriesBySection = next;
+}
 
 const activeSectionActions = $derived(sectionActions[activeSection] ?? {});
 
@@ -75,7 +83,7 @@ async function updateSectionWithOptions(
         contentPane?.scrollTo({ top: 0, behavior: reduceAnimation ? "auto" : "smooth" });
     }
     await tick();
-    searchIndex.collectAllSections(contentPane);
+    collectAllSections(contentPane);
     if ((options.animate ?? true) && !reduceAnimation) await animateSectionTransition();
 }
 
@@ -117,16 +125,17 @@ async function handleSearchResultSelect(entry: SettingSearchEntry) {
 
 function setContentPane(node: HTMLElement) {
     // Runs inside the attach effect: keep everything untracked so the
-    // attach effect never subscribes to the state it writes. Collecting only
-    // writes on real change, so the pipeline settles instead of looping.
-    // Every section stays mounted under its own [data-section-root] wrapper,
-    // so one deferred pass after mount indexes all sections immediately.
+    // attach effect never subscribes to the state it writes. The merge
+    // returns the same cache object when nothing changed, so the pipeline
+    // settles instead of looping. Every section stays mounted under its own
+    // [data-section-root] wrapper, so one deferred pass after mount indexes
+    // all sections immediately.
     untrack(() => {
         contentPane = node;
         void tick().then(() => {
             untrack(() => {
                 if (contentPane === node) {
-                    searchIndex.collectAllSections(node);
+                    collectAllSections(node);
                 }
             });
         });

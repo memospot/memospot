@@ -1,8 +1,15 @@
 <script lang="ts">
-import Fuse from "fuse.js";
 import { onMount, tick } from "svelte";
 import MagnifyingGlass from "svelte-radix/MagnifyingGlass.svelte";
-import type { SettingSearchEntry } from "#lib/settingsSearch";
+import {
+    groupSettingsEntries,
+    initialSearchState,
+    rankSettingsEntries,
+    reduce,
+    type SearchAction,
+    type SettingSearchEntry,
+    showNoResults
+} from "#lib/settingsSearch";
 
 type Props = {
     entries: SettingSearchEntry[];
@@ -20,13 +27,21 @@ type NavigatorWithUserAgentData = Navigator & {
 
 let { entries, placeholder, clearLabel, noResultsLabel, onSelect }: Props = $props();
 
-let searchQuery = $state("");
-let highlightedResultIndex = $state(0);
-let isSearchDropdownOpen = $state(false);
+let searchState = $state({ ...initialSearchState });
 let shortcutLabel = $state("CTRL F");
 let searchFormElement: HTMLFormElement | undefined = $state(undefined);
 let searchInputElement: HTMLInputElement | undefined = $state(undefined);
 let searchDropdownElement: HTMLDivElement | undefined = $state(undefined);
+
+const results = $derived(rankSettingsEntries(entries, searchState.query));
+const groupedResults = $derived(groupSettingsEntries(results));
+const visibleResults = $derived(groupedResults.flatMap((group) => group.items));
+const noResults = $derived(showNoResults(searchState.query, groupedResults));
+
+function dispatch(action: SearchAction) {
+    const next = reduce(searchState, action);
+    if (next !== searchState) searchState = next;
+}
 
 onMount(() => {
     const platform =
@@ -36,58 +51,10 @@ onMount(() => {
     shortcutLabel = /mac/i.test(platform) ? "CMD F" : "CTRL F";
 });
 
-const fuzzyResults = $derived.by(() => {
-    const query = searchQuery.trim();
-    if (query.length === 0 || entries.length === 0) return [];
-
-    const fuse = new Fuse(entries, {
-        threshold: 0.35,
-        ignoreLocation: true,
-        keys: [
-            { name: "label", weight: 0.75 },
-            { name: "keywords", weight: 0.25 }
-        ]
-    });
-
-    return fuse.search(query, { limit: 25 }).map((result) => result.item);
-});
-
-const groupedFuzzyResults = $derived.by(() => {
-    const grouped: Array<{
-        sectionId: string;
-        sectionLabel: string;
-        items: SettingSearchEntry[];
-    }> = [];
-
-    for (const result of fuzzyResults) {
-        const group = grouped.find((candidate) => candidate.sectionId === result.sectionId);
-        if (!group) {
-            grouped.push({
-                sectionId: result.sectionId,
-                sectionLabel: result.sectionLabel,
-                items: [result]
-            });
-            continue;
-        }
-
-        if (group.items.length < 5) {
-            group.items.push(result);
-        }
-    }
-
-    return grouped;
-});
-
-const flatFuzzyResults = $derived(groupedFuzzyResults.flatMap((group) => group.items));
-
-const showNoResults = $derived(
-    searchQuery.trim().length > 0 && groupedFuzzyResults.length === 0
-);
-
 function focusSearchInput() {
     searchInputElement?.focus();
     searchInputElement?.select();
-    isSearchDropdownOpen = searchQuery.trim().length > 0;
+    dispatch({ type: "focus" });
 }
 
 function setSearchInput(node: HTMLInputElement) {
@@ -104,6 +71,15 @@ function setSearchForm(node: HTMLFormElement) {
     return () => {
         if (searchFormElement === node) {
             searchFormElement = undefined;
+        }
+    };
+}
+
+function setSearchDropdown(node: HTMLDivElement) {
+    searchDropdownElement = node;
+    return () => {
+        if (searchDropdownElement === node) {
+            searchDropdownElement = undefined;
         }
     };
 }
@@ -131,55 +107,55 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 function handleDropdownKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
         searchInputElement?.focus();
-        isSearchDropdownOpen = false;
+        dispatch({ type: "close" });
         return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
         return;
     }
-    if (flatFuzzyResults.length === 0) {
+    if (visibleResults.length === 0) {
         return;
     }
     event.preventDefault();
     const focusedKey = (event.currentTarget as HTMLElement | null)?.dataset?.searchResultKey;
-    const focusedIndex = flatFuzzyResults.findIndex(
+    const focusedIndex = visibleResults.findIndex(
         (candidate) => getResultKey(candidate) === focusedKey
     );
     if (focusedIndex >= 0) {
-        highlightedResultIndex = focusedIndex;
+        dispatch({ type: "setActive", index: focusedIndex });
     }
     searchInputElement?.focus();
-    highlightedResultIndex =
-        event.key === "ArrowDown"
-            ? (highlightedResultIndex + 1) % flatFuzzyResults.length
-            : (highlightedResultIndex - 1 + flatFuzzyResults.length) % flatFuzzyResults.length;
+    dispatch({
+        type: "move",
+        delta: event.key === "ArrowDown" ? 1 : -1,
+        count: visibleResults.length
+    });
     void scrollHighlightedResultIntoView();
 }
 
 function handleSearchKeydown(event: KeyboardEvent) {
-    if (!isSearchDropdownOpen && event.key !== "Escape") {
-        isSearchDropdownOpen = searchQuery.trim().length > 0;
+    if (!searchState.isOpen && event.key !== "Escape") {
+        dispatch({ type: "focus" });
     }
 
     if (event.key === "Escape") {
-        isSearchDropdownOpen = false;
+        dispatch({ type: "close" });
         return;
     }
 
-    if (flatFuzzyResults.length === 0) {
+    if (visibleResults.length === 0) {
         return;
     }
 
     if (event.key === "ArrowDown") {
         event.preventDefault();
-        highlightedResultIndex = (highlightedResultIndex + 1) % flatFuzzyResults.length;
+        dispatch({ type: "move", delta: 1, count: visibleResults.length });
         void scrollHighlightedResultIntoView();
     }
 
     if (event.key === "ArrowUp") {
         event.preventDefault();
-        highlightedResultIndex =
-            (highlightedResultIndex - 1 + flatFuzzyResults.length) % flatFuzzyResults.length;
+        dispatch({ type: "move", delta: -1, count: visibleResults.length });
         void scrollHighlightedResultIntoView();
     }
 }
@@ -189,29 +165,29 @@ function getResultKey(result: Pick<SettingSearchEntry, "sectionId" | "id">): str
 }
 
 function isHighlightedResult(result: SettingSearchEntry): boolean {
-    const activeResult = flatFuzzyResults[highlightedResultIndex];
+    const activeResult = visibleResults[searchState.activeIndex];
     if (!activeResult) return false;
     return getResultKey(activeResult) === getResultKey(result);
 }
 
 function handleResultHover(result: SettingSearchEntry) {
     const hoveredResultKey = getResultKey(result);
-    const nextIndex = flatFuzzyResults.findIndex(
+    const nextIndex = visibleResults.findIndex(
         (candidate) => getResultKey(candidate) === hoveredResultKey
     );
     if (nextIndex >= 0) {
-        highlightedResultIndex = nextIndex;
+        dispatch({ type: "setActive", index: nextIndex });
     }
 }
 
 async function scrollHighlightedResultIntoView() {
     await tick();
-    if (!isSearchDropdownOpen || !searchDropdownElement) return;
+    if (!searchState.isOpen || !searchDropdownElement) return;
 
     const resultButtons = searchDropdownElement.querySelectorAll<HTMLButtonElement>(
         "button[data-search-result='true']"
     );
-    const activeElement = resultButtons[highlightedResultIndex];
+    const activeElement = resultButtons[searchState.activeIndex];
     if (!activeElement) return;
 
     const viewTop = searchDropdownElement.scrollTop;
@@ -230,7 +206,7 @@ async function scrollHighlightedResultIntoView() {
 }
 
 async function selectResult(entry: SettingSearchEntry) {
-    isSearchDropdownOpen = false;
+    dispatch({ type: "select" });
     try {
         await onSelect(entry);
     } finally {
@@ -240,8 +216,8 @@ async function selectResult(entry: SettingSearchEntry) {
 
 async function handleSearchSubmit(event: SubmitEvent) {
     event.preventDefault();
-    if (flatFuzzyResults.length > 0) {
-        await selectResult(flatFuzzyResults[highlightedResultIndex] ?? flatFuzzyResults[0]);
+    if (visibleResults.length > 0) {
+        await selectResult(visibleResults[searchState.activeIndex] ?? visibleResults[0]);
     }
 }
 </script>
@@ -255,7 +231,7 @@ async function handleSearchSubmit(event: SubmitEvent) {
   onfocusout={(event) => {
       const nextTarget = event.relatedTarget as Node | null;
       if (!nextTarget || !event.currentTarget.contains(nextTarget)) {
-          isSearchDropdownOpen = false;
+          dispatch({ type: "close" });
       }
   }}
 >
@@ -267,30 +243,29 @@ async function handleSearchSubmit(event: SubmitEvent) {
     </span>
     <input
       type="search"
-      bind:value={searchQuery}
+      value={searchState.query}
+      oninput={(event) => {
+          dispatch({ type: "query", value: event.currentTarget.value });
+      }}
       {@attach setSearchInput}
       {placeholder}
       class="w-full appearance-none rounded-md border bg-input py-2 pl-10 pr-20 text-sm focus:outline-none md:min-w-72"
       aria-label={placeholder}
-      oninput={() => {
-          highlightedResultIndex = 0;
-      }}
       onfocus={() => {
-          isSearchDropdownOpen = searchQuery.trim().length > 0;
-          if (isSearchDropdownOpen) {
+          dispatch({ type: "focus" });
+          if (searchState.isOpen) {
               void scrollHighlightedResultIntoView();
           }
       }}
       onkeydown={handleSearchKeydown}
     />
-    {#if searchQuery.trim().length > 0}
+    {#if searchState.query.trim().length > 0}
       <button
         type="button"
         class="bg-input absolute right-2 top-1/2 -translate-y-1/2 rounded-md border px-3 py-1 text-xs hover:bg-secondary"
         onclick={() => {
-            searchQuery = "";
-            highlightedResultIndex = 0;
-            isSearchDropdownOpen = false;
+            dispatch({ type: "query", value: "" });
+            dispatch({ type: "close" });
         }}
       >
         {clearLabel}
@@ -304,13 +279,13 @@ async function handleSearchSubmit(event: SubmitEvent) {
     {/if}
   </div>
 
-  {#if isSearchDropdownOpen && searchQuery.trim().length > 0}
+  {#if searchState.isOpen && searchState.query.trim().length > 0}
     <div
-      bind:this={searchDropdownElement}
+      {@attach setSearchDropdown}
       class="absolute left-0 top-full z-30 mt-2 max-h-[60vh] w-full overflow-y-auto rounded-lg border bg-popover p-2 shadow-lg md:min-w-md"
     >
-      {#if groupedFuzzyResults.length > 0}
-        {#each groupedFuzzyResults as group (group.sectionId)}
+      {#if groupedResults.length > 0}
+        {#each groupedResults as group (group.sectionId)}
           <div class="mb-2 border-t border-border/60 pt-1 first:border-t-0 first:pt-0 last:mb-0">
             <p class="mb-1 mt-1 px-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground first:mt-0">
               {group.sectionLabel}
@@ -345,7 +320,7 @@ async function handleSearchSubmit(event: SubmitEvent) {
             </div>
           </div>
         {/each}
-      {:else if showNoResults}
+      {:else if noResults}
         <p class="px-2 py-2 text-sm text-muted-foreground">
           {noResultsLabel}
         </p>
