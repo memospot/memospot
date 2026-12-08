@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - { runner: macos-15, rust_target: aarch64-apple-darwin }
+          - { runner: macos-26, rust_target: aarch64-apple-darwin }
           - { runner: ubuntu-22.04, rust_target: x86_64-unknown-linux-gnu }
           - { runner: windows-2022, rust_target: x86_64-pc-windows-msvc }
 
@@ -132,7 +132,7 @@ jobs:
       - if: ${{ runner.os == 'macOS' }}
         name: "[macOS] Install platform dependencies"
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
-        with: { xcode-version: latest-stable }
+        with: { xcode-version: "26.x" }
       # /Platform deps
 
       # Rust
