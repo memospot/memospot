@@ -3,9 +3,9 @@
 /// Ensures data directories, configuration file, database files,
 /// Memos server port, and server binary location. Runs database migrations.
 use crate::fl;
+use crate::paths::PathResolver;
 use crate::runtime_config::RuntimePaths;
 use crate::sqlite;
-use crate::utils::*;
 use crate::zip;
 use config::{Config, Memos};
 use dialog::*;
@@ -21,7 +21,12 @@ use writable::PathExt;
 
 /// Ensure that data directory exists and is writable.
 pub fn data_path(app_name: &str) -> PathBuf {
-    let data_path = get_app_data_path(app_name);
+    let data_path = PathResolver::from_env()
+        .app_data(app_name)
+        .unwrap_or_else(|error| {
+            warn!("failed to resolve the application data directory: {error}");
+            PathBuf::from(format!(".{app_name}"))
+        });
     if !data_path.exists() {
         fs::create_dir_all(&data_path).expect_dialog(fl!(
             "panic-failed-to-create-data-directory",
@@ -53,7 +58,12 @@ pub fn memos_data(memos: &Memos, memospot_data: &Path) -> PathBuf {
     }
 
     let expanded_path = PathBuf::from(data_str).expand_home().unwrap_or_default();
-    let path = absolute_path(expanded_path).unwrap_or_else(|_| memospot_data.to_path_buf());
+    let path = PathResolver::from_env()
+        .absolute(expanded_path)
+        .unwrap_or_else(|error| {
+            warn!("failed to resolve the Memos data directory: {error}");
+            memospot_data.to_path_buf()
+        });
     if path.exists() && path.is_dir() {
         return path;
     }
@@ -87,7 +97,12 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
         default_path
     } else {
         let expanded_path = PathBuf::from(cfg_path).expand_home().unwrap_or_default();
-        absolute_path(expanded_path).unwrap_or(default_path)
+        PathResolver::from_env()
+            .absolute(expanded_path)
+            .unwrap_or_else(|error| {
+                warn!("failed to resolve the backup directory: {error}");
+                default_path
+            })
     };
 
     if !path.exists() {
@@ -331,7 +346,12 @@ pub fn find_memos(memos: &Memos, memospot_data: &Path, memospot_cwd: &Path) -> P
         let yaml_bin = binary_path.as_str().trim();
         if !yaml_bin.is_empty() {
             let expanded_path = Path::new(yaml_bin).expand_home().unwrap_or_default();
-            let path = absolute_path(expanded_path).unwrap_or_default();
+            let path = PathResolver::from_env()
+                .absolute(expanded_path)
+                .unwrap_or_else(|error| {
+                    warn!("failed to resolve the Memos binary path: {error}");
+                    PathBuf::new()
+                });
             if path.exists() && path.is_file() {
                 return path;
             }

@@ -1,8 +1,8 @@
 use crate::memos_api::ping_api;
 use crate::memos_log;
+use crate::paths::PathResolver;
 use crate::runtime_config::RuntimeContext;
 use crate::sqlite;
-use crate::utils::absolute_path;
 use anyhow::{Result, anyhow};
 use config::{Config, Memos};
 use homedir::HomeDirExt;
@@ -341,10 +341,13 @@ pub fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
     if let Some(working_dir) = &runtime.memos.working_dir
         && !working_dir.trim().is_empty()
     {
-        Path::new(working_dir)
-            .expand_home()
-            .map(|expanded| absolute_path(expanded).map(|absolute| search_paths.push(absolute)))
-            .ok();
+        match Path::new(working_dir).expand_home() {
+            Ok(expanded) => match PathResolver::from_env().absolute(expanded) {
+                Ok(absolute) => search_paths.push(absolute),
+                Err(error) => warn!("failed to resolve Memos working directory: {error}"),
+            },
+            Err(error) => warn!("failed to expand Memos working directory: {error}"),
+        }
     }
 
     let package_info = PackageInfo {

@@ -14,6 +14,7 @@ mod menu;
 mod paste_image;
 #[cfg(target_os = "linux")]
 mod paste_image_gtk;
+mod paths;
 mod remote;
 mod route;
 mod runtime_config;
@@ -21,7 +22,6 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 mod updater;
-mod utils;
 mod webview;
 mod window;
 mod window_ext;

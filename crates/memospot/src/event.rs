@@ -12,7 +12,7 @@ use crate::window_ext::WebviewWindowExt;
 use anyhow::{Error, Result, bail};
 use dialog::error_dialog;
 use log::info;
-use log::{debug, error};
+use log::{debug, error, warn};
 #[cfg(not(debug_assertions))]
 use tauri::Url;
 use tauri::WebviewWindow;
@@ -210,12 +210,13 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) -> Res
             )?;
         }
         MainMenu::AppBrowseDownloadsDirectory => {
-            app.opener().open_path(
-                crate::utils::get_downloads_dir()
-                    .to_string_lossy()
-                    .to_string(),
-                None::<&str>,
-            )?;
+            match crate::paths::PathResolver::from_env().downloads() {
+                Ok(downloads) => {
+                    app.opener()
+                        .open_path(downloads.to_string_lossy().to_string(), None::<&str>)?;
+                }
+                Err(error) => warn!("failed to resolve the downloads directory: {error}"),
+            }
         }
         MainMenu::AppOpenInBrowser => {
             let state = app.state::<AppState>();
