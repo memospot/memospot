@@ -57,7 +57,13 @@ pub fn memos_data(memos: &Memos, memospot_data: &Path) -> PathBuf {
         return memospot_data.to_path_buf();
     }
 
-    let expanded_path = PathBuf::from(data_str).expand_home().unwrap_or_default();
+    let expanded_path = match PathBuf::from(data_str).expand_home() {
+        Ok(path) => path,
+        Err(error) => {
+            warn!("failed to expand the Memos data directory: {error}");
+            return memospot_data.to_path_buf();
+        }
+    };
     let path = PathResolver::from_env()
         .absolute(expanded_path)
         .unwrap_or_else(|error| {
@@ -96,13 +102,18 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
     let path: PathBuf = if cfg_path.is_empty() || cfg_path == "." || cfg_path == folder_name {
         default_path
     } else {
-        let expanded_path = PathBuf::from(cfg_path).expand_home().unwrap_or_default();
-        PathResolver::from_env()
-            .absolute(expanded_path)
-            .unwrap_or_else(|error| {
-                warn!("failed to resolve the backup directory: {error}");
+        match PathBuf::from(cfg_path).expand_home() {
+            Ok(expanded_path) => PathResolver::from_env()
+                .absolute(expanded_path)
+                .unwrap_or_else(|error| {
+                    warn!("failed to resolve the backup directory: {error}");
+                    default_path
+                }),
+            Err(error) => {
+                warn!("failed to expand the backup directory: {error}");
                 default_path
-            })
+            }
+        }
     };
 
     if !path.exists() {
@@ -345,15 +356,19 @@ pub fn find_memos(memos: &Memos, memospot_data: &Path, memospot_cwd: &Path) -> P
     if let Some(binary_path) = &memos.binary_path {
         let yaml_bin = binary_path.as_str().trim();
         if !yaml_bin.is_empty() {
-            let expanded_path = Path::new(yaml_bin).expand_home().unwrap_or_default();
-            let path = PathResolver::from_env()
-                .absolute(expanded_path)
-                .unwrap_or_else(|error| {
-                    warn!("failed to resolve the Memos binary path: {error}");
-                    PathBuf::new()
-                });
-            if path.exists() && path.is_file() {
-                return path;
+            match Path::new(yaml_bin).expand_home() {
+                Ok(expanded_path) => {
+                    let path = PathResolver::from_env()
+                        .absolute(expanded_path)
+                        .unwrap_or_else(|error| {
+                            warn!("failed to resolve the Memos binary path: {error}");
+                            PathBuf::new()
+                        });
+                    if path.exists() && path.is_file() {
+                        return path;
+                    }
+                }
+                Err(error) => warn!("failed to expand the Memos binary path: {error}"),
             }
         }
     }
