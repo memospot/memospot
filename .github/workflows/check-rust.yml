@@ -119,8 +119,8 @@ jobs:
       - name: "Set env vars"
         shell: bash
         run: |
-          echo "CACHE_KEY=$(date +'%Y%m%d')" >> $GITHUB_ENV
-          echo "GLIBC_VERSION=$(ldd --version | head -n 1 | awk '{print $NF}')" >> $GITHUB_ENV
+          echo "CACHE_KEY=$(date +'%Y%m%d')" >> "$GITHUB_ENV"
+          echo "GLIBC_VERSION=$(ldd --version | head -n 1 | awk '{print $NF}')" >> "$GITHUB_ENV"
 
       # Platform deps
       - if: ${{ runner.os == 'Linux'  }}
