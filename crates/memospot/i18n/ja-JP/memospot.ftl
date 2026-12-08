@@ -53,6 +53,8 @@ panic-config-parse-error = 設定ファイルの解析中に致命的なエラ�
 panic-config-unable-to-backup = 現在の設定ファイルのバックアップに失敗しました
 panic-config-unable-to-create = 設定ファイルを作成できません
 panic-config-unable-to-reset = 設定ファイルをリセットできません
+panic-data-directory-is-a-file = データディレクトリはファイルとして存在します!
+    { $dir }
 panic-data-directory-is-not-writable = データディレクトリが書き込み可能ではありません!
     { $dir }
 panic-database-file-is-not-writable = データベースファイルが書き込み可能ではありません!

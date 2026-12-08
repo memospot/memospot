@@ -32,7 +32,7 @@ The system SHALL support user-mediated recovery when the config file cannot be p
 
 ### Requirement: Startup Directories Are Prepared
 
-The system SHALL ensure the Memospot data directory exists and is writable; a missing directory is created and a non-writable directory is reported.
+The system SHALL ensure the Memospot data directory exists as a writable directory; a missing directory is created, and a non-directory or non-writable directory is reported.
 
 #### Scenario: Data directory is missing
 
@@ -42,6 +42,11 @@ The system SHALL ensure the Memospot data directory exists and is writable; a mi
 #### Scenario: Data directory is not writable
 
 - **WHEN** the Memospot data directory is not writable
+- **THEN** startup reports the error
+
+#### Scenario: Data directory is a file
+
+- **WHEN** the Memospot data directory exists as a file
 - **THEN** startup reports the error
 
 ### Requirement: Optional Database Backup Before Migration
