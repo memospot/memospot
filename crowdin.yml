@@ -1,6 +1,10 @@
 preserve_hierarchy: false
 commit_message: "chore(i18n): update %language% via Crowdin [no ci]"
 append_commit_message: false
+pull_request_title: "chore(i18n): new Crowdin updates"
+pull_request_labels:
+  - "crowdin"
+  - "i18n"
 files:
   - source: /src-ui/i18n/en.json
     translation: /src-ui/i18n/%locale%.json
