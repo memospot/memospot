@@ -64,6 +64,9 @@ panic-config-parse-error = 解析配置文件時發生致命錯誤
 panic-config-unable-to-backup = 無法備份當前配置文件
 panic-config-unable-to-create = 無法創建配置文件
 panic-config-unable-to-reset = 無法重置配置文件
+panic-data-directory-is-a-file =
+    數據目錄存在為文件！
+    { $dir }
 panic-data-directory-is-not-writable =
     數據目錄不可寫入！
     { $dir }
