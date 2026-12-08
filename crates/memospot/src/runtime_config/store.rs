@@ -105,29 +105,7 @@ impl ConfigStore {
         &self,
         patch: &Patch,
     ) -> Result<ConfigUpdate, ConfigError> {
-        let _writer = self.writer.lock().await;
-
-        let current = self.snapshot().current;
-        let candidate = normalize_config(apply_patch(&current, patch)?);
-        validate_remote_transition(&current, &candidate).map_err(remote_config_error)?;
-        let restart_baseline = self
-            .restart_baseline
-            .read()
-            .expect("config lock poisoned")
-            .clone();
-        let restart_required = restart_baseline.restart_required(&candidate);
-        let locale_changed = current.memospot.window.locale != candidate.memospot.window.locale;
-
-        candidate
-            .save_to_file(&self.config_file)
-            .await
-            .map_err(|e| ConfigError::Persistence(e.to_string()))?;
-
-        *self.current.write().expect("config lock poisoned") = Arc::new(candidate);
-        Ok(ConfigUpdate {
-            result: ConfigUpdateResult { restart_required },
-            locale_changed,
-        })
+        self.commit(|current| apply_patch(current, patch)).await
     }
 
     /// Apply a typed, fully type-checked mutation to the configuration.
@@ -139,14 +117,30 @@ impl ConfigStore {
     where
         F: FnOnce(&mut Config) + Send,
     {
+        self.commit(|current| {
+            let mut candidate = (*current).clone();
+            update(&mut candidate);
+            Ok(candidate)
+        })
+        .await
+    }
+
+    /// Serialized commit of one candidate: normalize, validate, classify,
+    /// persist, then publish.
+    ///
+    /// `build` derives the candidate from the current configuration while the
+    /// writer lock is held, so no update can interleave between read and write.
+    /// Persistence happens before publication, so a failed write is never
+    /// reported as a successful update.
+    async fn commit(
+        &self,
+        build: impl FnOnce(&Config) -> Result<Config, ConfigError> + Send,
+    ) -> Result<ConfigUpdate, ConfigError> {
         let _writer = self.writer.lock().await;
 
         let current = self.snapshot().current;
-        let mut candidate = (*current).clone();
-        update(&mut candidate);
-        candidate = normalize_config(candidate);
+        let candidate = normalize_config(build(&current)?);
         validate_remote_transition(&current, &candidate).map_err(remote_config_error)?;
-
         let restart_baseline = self
             .restart_baseline
             .read()
@@ -229,28 +223,15 @@ fn remote_config_error(error: crate::remote::RemoteUrlError) -> ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_config::test_support::{default_store, patch, store_with};
     use serde_json::json;
     use tempfile::TempDir;
-
-    fn store_with(dir: &TempDir, current: Config, initial: Config) -> ConfigStore {
-        ConfigStore::new(current, initial, dir.path().join("memospot.yaml"))
-    }
-
-    fn default_store(dir: &TempDir) -> ConfigStore {
-        let config = Config::default();
-        store_with(dir, config.clone(), config)
-    }
 
     fn remote_store(dir: &TempDir, enabled: bool, url: &str) -> ConfigStore {
         let mut config = Config::default();
         config.memospot.remote.enabled = Some(enabled);
         config.memospot.remote.url = Some(url.to_string());
         store_with(dir, config.clone(), config)
-    }
-
-    fn patch(path: &str, value: serde_json::Value) -> Patch {
-        serde_json::from_value(json!([{ "op": "replace", "path": path, "value": value }]))
-            .expect("test patch should be valid")
     }
 
     #[tokio::test]
@@ -644,5 +625,150 @@ mod tests {
             .expect("patch should succeed");
 
         assert!(!result.result.restart_required);
+    }
+
+    /// One configuration change expressible through both commit entries.
+    #[derive(Clone, Copy)]
+    enum EntryScenario {
+        Theme,
+        Restart,
+        Locale,
+        InvalidRemote,
+        PersistenceFailure,
+    }
+
+    impl EntryScenario {
+        const ALL: [Self; 5] = [
+            Self::Theme,
+            Self::Restart,
+            Self::Locale,
+            Self::InvalidRemote,
+            Self::PersistenceFailure,
+        ];
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::Theme => "theme",
+                Self::Restart => "restart-required",
+                Self::Locale => "locale",
+                Self::InvalidRemote => "invalid remote",
+                Self::PersistenceFailure => "persistence failure",
+            }
+        }
+
+        fn store(self, dir: &TempDir) -> ConfigStore {
+            match self {
+                Self::InvalidRemote => remote_store(dir, true, "https://example.com/"),
+                Self::PersistenceFailure => ConfigStore::new(
+                    Config::default(),
+                    Config::default(),
+                    dir.path().to_path_buf(),
+                ),
+                _ => default_store(dir),
+            }
+        }
+
+        fn patch(self) -> Patch {
+            match self {
+                Self::Theme | Self::PersistenceFailure => {
+                    patch("/memospot/window/theme", json!("dark"))
+                }
+                Self::Restart => patch("/memos/port", json!(9999)),
+                Self::Locale => patch("/memospot/window/locale", json!("es")),
+                Self::InvalidRemote => patch("/memospot/remote/url", json!("not-a-url")),
+            }
+        }
+
+        fn apply(self, config: &mut Config) {
+            match self {
+                Self::Theme | Self::PersistenceFailure => {
+                    config.memospot.window.theme = Some("dark".into());
+                }
+                Self::Restart => config.memos.port = Some(9999),
+                Self::Locale => config.memospot.window.locale = Some("es".into()),
+                Self::InvalidRemote => config.memospot.remote.url = Some("not-a-url".into()),
+            }
+        }
+
+        /// Expected `(restart_required, locale_changed)` when the commit succeeds.
+        fn expected_classification(self) -> Option<(bool, bool)> {
+            match self {
+                Self::Theme => Some((false, false)),
+                Self::Restart => Some((true, false)),
+                Self::Locale => Some((false, true)),
+                Self::InvalidRemote | Self::PersistenceFailure => None,
+            }
+        }
+    }
+
+    fn error_kind(error: &ConfigError) -> &'static str {
+        match error {
+            ConfigError::InvalidPatch(_) => "invalid patch",
+            ConfigError::InvalidConfig(_) => "invalid config",
+            ConfigError::Persistence(_) => "persistence",
+        }
+    }
+
+    #[tokio::test]
+    async fn both_entries_share_one_commit_policy() {
+        for scenario in EntryScenario::ALL {
+            // GIVEN two stores in the same state, one per commit entry
+            let patch_dir = TempDir::new().expect("tempdir");
+            let typed_dir = TempDir::new().expect("tempdir");
+            let patched = scenario.store(&patch_dir);
+            let typed = scenario.store(&typed_dir);
+
+            // WHEN the same change goes through each entry
+            let patch_outcome = patched.apply_patch_and_persist(&scenario.patch()).await;
+            let typed_outcome = typed
+                .update_and_persist(|config| scenario.apply(config))
+                .await;
+
+            // THEN both entries agree on the outcome, memory, and disk
+            match (patch_outcome, typed_outcome) {
+                (Ok(patch_update), Ok(typed_update)) => {
+                    assert_eq!(patch_update, typed_update, "{}: update", scenario.name());
+                    if let Some((restart_required, locale_changed)) =
+                        scenario.expected_classification()
+                    {
+                        assert_eq!(
+                            (
+                                patch_update.result.restart_required,
+                                patch_update.locale_changed
+                            ),
+                            (restart_required, locale_changed),
+                            "{}: classification",
+                            scenario.name()
+                        );
+                    }
+                }
+                (Err(patch_error), Err(typed_error)) => {
+                    assert_eq!(
+                        error_kind(&patch_error),
+                        error_kind(&typed_error),
+                        "{}: error",
+                        scenario.name()
+                    );
+                }
+                (patch_outcome, typed_outcome) => panic!(
+                    "{}: entries diverged: patch={patch_outcome:?}, typed={typed_outcome:?}",
+                    scenario.name()
+                ),
+            }
+            assert_eq!(
+                patched.snapshot(),
+                typed.snapshot(),
+                "{}: memory",
+                scenario.name()
+            );
+            let patch_file = patch_dir.path().join("memospot.yaml");
+            let typed_file = typed_dir.path().join("memospot.yaml");
+            assert_eq!(
+                std::fs::read_to_string(&patch_file).ok(),
+                std::fs::read_to_string(&typed_file).ok(),
+                "{}: disk",
+                scenario.name()
+            );
+        }
     }
 }

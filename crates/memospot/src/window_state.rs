@@ -129,18 +129,10 @@ impl WindowStateQueue {
 mod tests {
     use super::*;
     use crate::runtime_config::ConfigStore;
+    use crate::runtime_config::test_support::{default_store, patch, store_with};
     use config::Config;
     use serde_json::json;
     use tempfile::TempDir;
-
-    fn store_with(dir: &TempDir, current: Config, initial: Config) -> ConfigStore {
-        ConfigStore::new(current, initial, dir.path().join("memospot.yaml"))
-    }
-
-    fn default_store(dir: &TempDir) -> ConfigStore {
-        let config = Config::default();
-        store_with(dir, config.clone(), config)
-    }
 
     fn queue_for(store: &ConfigStore) -> WindowStateQueue {
         WindowStateQueue::new(
@@ -153,11 +145,6 @@ mod tests {
                 .maximized
                 .unwrap_or_default(),
         )
-    }
-
-    fn patch(path: &str, value: serde_json::Value) -> json_patch::Patch {
-        serde_json::from_value(json!([{ "op": "replace", "path": path, "value": value }]))
-            .expect("test patch should be valid")
     }
 
     fn saved_window_state(store: &ConfigStore) -> WindowState {
