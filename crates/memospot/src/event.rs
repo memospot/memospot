@@ -5,6 +5,7 @@ use crate::cmd;
 use crate::memos_process;
 use crate::menu;
 use crate::menu::MainMenu;
+use crate::paths::PathResolver;
 use crate::runtime_config::AppState;
 use crate::updater;
 use crate::window::Window;
@@ -209,15 +210,13 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) -> Res
                 None::<&str>,
             )?;
         }
-        MainMenu::AppBrowseDownloadsDirectory => {
-            match crate::paths::PathResolver::from_env().downloads() {
-                Ok(downloads) => {
-                    app.opener()
-                        .open_path(downloads.to_string_lossy().to_string(), None::<&str>)?;
-                }
-                Err(error) => warn!("failed to resolve the downloads directory: {error}"),
+        MainMenu::AppBrowseDownloadsDirectory => match PathResolver::from_env().downloads() {
+            Ok(downloads) => {
+                app.opener()
+                    .open_path(downloads.to_string_lossy().to_string(), None::<&str>)?;
             }
-        }
+            Err(error) => warn!("failed to resolve the downloads directory: {error}"),
+        },
         MainMenu::AppOpenInBrowser => {
             let state = app.state::<AppState>();
             let url = main_window

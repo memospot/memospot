@@ -137,6 +137,7 @@ impl<E: PathEnv> PathResolver<E> {
         let xdg_base = self
             .env
             .var("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.trim().is_empty() && Path::new(dir).is_absolute())
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|home| home.join(".config")));
         if let Some(base) = xdg_base {
@@ -157,7 +158,12 @@ impl<E: PathEnv> PathResolver<E> {
             && let Some(app_data) = self
                 .env
                 .var("LOCALAPPDATA")
-                .or_else(|| self.env.var("APPDATA"))
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    self.env
+                        .var("APPDATA")
+                        .filter(|value| !value.trim().is_empty())
+                })
         {
             let app_data = PathBuf::from(app_data);
             if app_data.ends_with("Roaming") {
@@ -209,13 +215,15 @@ impl<E: PathEnv> PathResolver<E> {
     }
 }
 
-fn windows_downloads<E: PathEnv>(env: &E, home: Option<&Path>) -> Option<PathBuf> {
-    const DOWNLOADS_GUID: &str = "{374DE290-123F-4565-9164-39C4925E467B}";
-    const SHELL_FOLDERS: &str =
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
-    const USER_SHELL_FOLDERS: &str =
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+/// Downloads known-folder GUID under the Explorer Shell Folders keys.
+const DOWNLOADS_GUID: &str = "{374DE290-123F-4565-9164-39C4925E467B}";
+/// Explorer key holding the resolved known folders.
+const SHELL_FOLDERS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
+/// Explorer key holding known folders with unexpanded environment variables.
+const USER_SHELL_FOLDERS: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
 
+fn windows_downloads<E: PathEnv>(env: &E, home: Option<&Path>) -> Option<PathBuf> {
     if let Some(value) = env.registry_string(USER_SHELL_FOLDERS, DOWNLOADS_GUID)
         && let Some(expanded) = expand_windows_env(value.trim(), |name| env.var(name))
         && !expanded.trim().is_empty()
@@ -357,7 +365,7 @@ mod tests {
                 existing: HashSet::new(),
                 files: HashMap::new(),
                 cwd: None,
-                platform: host_platform(),
+                platform: SystemPathEnv.platform(),
                 registry: HashMap::new(),
             }
         }
@@ -403,18 +411,6 @@ mod tests {
         }
     }
 
-    fn host_platform() -> Platform {
-        if cfg!(target_os = "windows") {
-            Platform::Windows
-        } else if cfg!(target_os = "linux") {
-            Platform::Linux
-        } else if cfg!(target_os = "macos") {
-            Platform::MacOs
-        } else {
-            Platform::Other
-        }
-    }
-
     impl PathEnv for FakePathEnv {
         fn home(&self) -> Option<PathBuf> {
             self.home.clone()
@@ -451,12 +447,6 @@ mod tests {
         PathResolver::new(env)
     }
 
-    const DOWNLOADS_GUID: &str = "{374DE290-123F-4565-9164-39C4925E467B}";
-    const SHELL_FOLDERS: &str =
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
-    const USER_SHELL_FOLDERS: &str =
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
-
     #[test]
     fn app_data_reports_a_missing_home_directory() {
         // GIVEN an environment without a home directory or other source
@@ -484,9 +474,10 @@ mod tests {
     #[test]
     fn app_data_prefers_existing_xdg_config_path() {
         // GIVEN an XDG config path that exists alongside a missing fallback
+        let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::with_home("/home/alice")
-            .var("XDG_CONFIG_HOME", "/etc/xdg")
-            .existing("/etc/xdg/memospot");
+            .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
+            .existing(xdg.join("memospot"));
 
         // WHEN resolving with the XDG input present
         // THEN the existing XDG path wins over the fallback
@@ -494,30 +485,32 @@ mod tests {
             resolver(env)
                 .app_data("memospot")
                 .expect("home is available"),
-            PathBuf::from("/etc/xdg/memospot")
+            xdg.join("memospot")
         );
     }
 
     #[test]
     fn app_data_uses_existing_xdg_path_without_a_home_directory() {
         // GIVEN an existing XDG config path and no resolvable home
+        let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::default()
-            .var("XDG_CONFIG_HOME", "/etc/xdg")
-            .existing("/etc/xdg/memospot");
+            .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
+            .existing(xdg.join("memospot"));
 
         // WHEN resolving
         // THEN the XDG source resolves without requiring home
         assert_eq!(
             resolver(env).app_data("memospot").expect("xdg resolves"),
-            PathBuf::from("/etc/xdg/memospot")
+            xdg.join("memospot")
         );
     }
 
     #[test]
     fn app_data_uses_fallback_when_only_it_exists() {
         // GIVEN a missing XDG path and an existing home fallback
+        let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::with_home("/home/alice")
-            .var("XDG_CONFIG_HOME", "/etc/xdg")
+            .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
             .existing("/home/alice/.memospot");
 
         // WHEN resolving with an XDG input that does not exist
@@ -589,6 +582,55 @@ mod tests {
                 .app_data("memospot")
                 .expect("home is available"),
             PathBuf::from("/home/alice/.memospot")
+        );
+    }
+
+    #[test]
+    fn app_data_ignores_blank_or_relative_xdg_config_home() {
+        // GIVEN invalid XDG values and the probe each would produce if used
+        for value in ["", "   ", "relative/config"] {
+            let env = FakePathEnv::with_home("/home/alice")
+                .var("XDG_CONFIG_HOME", value)
+                .existing(PathBuf::from(value).join("memospot"));
+
+            // WHEN resolving
+            // THEN the invalid value is ignored and the home fallback is returned
+            assert_eq!(
+                resolver(env)
+                    .app_data("memospot")
+                    .expect("home is available"),
+                PathBuf::from("/home/alice").join(".memospot")
+            );
+        }
+    }
+
+    #[test]
+    fn app_data_ignores_blank_windows_variables() {
+        // GIVEN blank Windows variables on a Windows platform
+        let env = FakePathEnv::with_home("/home/alice")
+            .platform(Platform::Windows)
+            .var("LOCALAPPDATA", "")
+            .var("APPDATA", "   ");
+
+        // WHEN resolving
+        // THEN neither blank value becomes a relative path
+        assert_eq!(
+            resolver(env)
+                .app_data("memospot")
+                .expect("home is available"),
+            PathBuf::from("/home/alice/.memospot")
+        );
+
+        // AND a blank LOCALAPPDATA does not shadow a valid APPDATA
+        let env = FakePathEnv::with_home("/home/alice")
+            .platform(Platform::Windows)
+            .var("LOCALAPPDATA", "")
+            .var("APPDATA", "/foo/Roaming");
+        assert_eq!(
+            resolver(env)
+                .app_data("memospot")
+                .expect("home is available"),
+            PathBuf::from("/foo/Local/memospot")
         );
     }
 
