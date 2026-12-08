@@ -39,8 +39,8 @@ const NUMBER_OF_VERSION_PARTS = 3;
 const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true });
 
 export const BUILD_TARGETS: readonly BuildTarget[] = [
-    { runner: "macos-15", rust_target: "aarch64-apple-darwin", bundles: "" },
-    { runner: "macos-15-intel", rust_target: "x86_64-apple-darwin", bundles: "" },
+    { runner: "macos-26", rust_target: "aarch64-apple-darwin", bundles: "" },
+    { runner: "macos-26-intel", rust_target: "x86_64-apple-darwin", bundles: "" },
     // RPM rejects hyphens in the version; nightlies ship deb and AppImage only.
     {
         runner: "ubuntu-22.04",

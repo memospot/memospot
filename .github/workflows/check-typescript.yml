@@ -60,7 +60,7 @@ jobs:
       matrix:
         platform:
           - runner: ubuntu-latest
-          - runner: macos-15
+          - runner: macos-26
           - runner: windows-2022
 
     runs-on: ${{ matrix.platform.runner }}
