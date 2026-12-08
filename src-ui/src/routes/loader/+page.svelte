@@ -1,5 +1,4 @@
 <script lang="ts">
-import { isTauri } from "@tauri-apps/api/core";
 import { mode } from "mode-watcher";
 import { onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
@@ -7,13 +6,21 @@ import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
 import { getEnv, getServerState, openSettings, pingMemos, restartApp } from "#lib/tauri";
 import type { RemoteUrlErrorKind } from "#lib/types/gen/RemoteUrlErrorKind";
-import { classifyServerTarget } from "./loaderState";
+import {
+    INITIAL_LOADER_STATE,
+    LOADER_MAX_RETRIES,
+    type LoaderPorts,
+    type LoaderState,
+    runLoaderFlow
+} from "./loaderFlow";
 
-const CONFIG = {
-    MAX_RETRIES: 10,
-    RETRY_DELAY_MS: 300,
-    EXPONENTIAL_BACKOFF: true,
-    DEBUG_NO_REDIRECT: isTauri() === false
+const loaderPorts: LoaderPorts = {
+    getEnv,
+    getServerState,
+    pingMemos,
+    sleep: (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
+    redirect: (url) => globalThis.location.replace(url),
+    logError: (message, error) => console.error(message, error)
 };
 
 const logo = {
@@ -32,15 +39,7 @@ $effect(() => {
 
 const reduceAnimation = readReduceAnimation();
 
-let redirectDetails = $state({
-    isError: false,
-    isConnected: false,
-    isLocalhost: false,
-    isInvalidUrl: false,
-    displayUrl: "",
-    invalidReason: "invalid" as RemoteUrlErrorKind,
-    retries: 0
-});
+let redirectDetails = $state<LoaderState>({ ...INITIAL_LOADER_STATE });
 
 function invalidReasonText(reason: RemoteUrlErrorKind): string {
     switch (reason) {
@@ -59,74 +58,16 @@ function invalidReasonText(reason: RemoteUrlErrorKind): string {
     }
 }
 
-async function redirectWhenReady() {
-    const debugNoRedirect =
-        CONFIG.DEBUG_NO_REDIRECT ||
-        ["true", "on", "1"].includes((await getEnv("MEMOSPOT_NO_REDIRECT")).toLowerCase());
-    const debugDelayRedirectSecs = Number.parseInt(
-        (await getEnv("MEMOSPOT_DELAY_REDIRECT_SECS")) ?? "0",
-        10
-    );
-
-    const target = await getServerState()
-        .then(classifyServerTarget)
-        .catch((error) => {
-            console.error("Failed to read server state:", error);
-            return null;
-        });
-    if (!target) {
-        redirectDetails.isError = true;
-        return redirectDetails;
-    }
-    if (target.kind === "invalid") {
-        redirectDetails.isError = true;
-        redirectDetails.isInvalidUrl = true;
-        redirectDetails.displayUrl = target.display;
-        redirectDetails.invalidReason = target.reason;
-        return redirectDetails;
-    }
-
-    const memosUrl = target.url.endsWith("/") ? target.url.slice(0, -1) : target.url;
-    redirectDetails.isLocalhost = target.isLocalhost;
-    redirectDetails.displayUrl =
-        memosUrl.replace("http://", "").replace("https://", "") || "_URL_";
-
-    for (
-        redirectDetails.retries = 0;
-        redirectDetails.retries < CONFIG.MAX_RETRIES;
-        redirectDetails.retries++
-    ) {
-        if (!debugNoRedirect && (await pingMemos(memosUrl).catch(() => false))) {
-            redirectDetails.isConnected = true;
-            if (debugDelayRedirectSecs) {
-                await new Promise((resolve) => {
-                    setTimeout(resolve, debugDelayRedirectSecs * 1000);
-                });
-            }
-
-            globalThis.location.replace(memosUrl);
-            return redirectDetails;
-        }
-        await new Promise((resolve) => {
-            setTimeout(
-                resolve,
-                CONFIG.RETRY_DELAY_MS *
-                    (CONFIG.EXPONENTIAL_BACKOFF ? redirectDetails.retries + 1 : 1)
-            );
-        });
-    }
-
-    redirectDetails.isError = true;
-
-    return redirectDetails;
-}
-
 onMount(async () => {
     try {
-        redirectDetails = await redirectWhenReady();
+        redirectDetails = await runLoaderFlow(loaderPorts, {
+            onStateChange: (state) => {
+                redirectDetails = state;
+            }
+        });
     } catch (error) {
         console.error("Failed to prepare the loader:", error);
-        redirectDetails.isError = true;
+        redirectDetails = { ...redirectDetails, isError: true };
     }
 });
 </script>
@@ -149,21 +90,21 @@ onMount(async () => {
         role="progressbar"
         aria-labelledby="status"
         aria-valuemin={0}
-        aria-valuemax={CONFIG.MAX_RETRIES}
+        aria-valuemax={LOADER_MAX_RETRIES}
         aria-valuenow={redirectDetails.isConnected
-        ? CONFIG.MAX_RETRIES
-        : Math.min(redirectDetails.retries, CONFIG.MAX_RETRIES)}
+        ? LOADER_MAX_RETRIES
+        : Math.min(redirectDetails.retries, LOADER_MAX_RETRIES)}
       >
         <svg width="184" height="184" viewBox="0 0 184 184" aria-hidden="true">
-          {#each Array(CONFIG.MAX_RETRIES) as _, tick}
+          {#each Array(LOADER_MAX_RETRIES) as _, tick}
             <line
               class={{
                   tick: true,
                   "stroke-[#d5d5da] dark:stroke-[#63636b]":
                       tick >=
-                      (redirectDetails.isConnected ? CONFIG.MAX_RETRIES : redirectDetails.retries),
+                      (redirectDetails.isConnected ? LOADER_MAX_RETRIES : redirectDetails.retries),
                   "stroke-[#2f251c] dark:stroke-[#eae5d8]":
-                      tick < (redirectDetails.isConnected ? CONFIG.MAX_RETRIES : redirectDetails.retries)
+                      tick < (redirectDetails.isConnected ? LOADER_MAX_RETRIES : redirectDetails.retries)
               }}
               x1="92"
               y1="16"
@@ -171,7 +112,7 @@ onMount(async () => {
               y2="4"
               stroke-width="2"
               stroke-linecap="round"
-              transform="rotate({tick * (360 / CONFIG.MAX_RETRIES)} 92 92)"
+              transform="rotate({tick * (360 / LOADER_MAX_RETRIES)} 92 92)"
             />
           {/each}
         </svg>
