@@ -58,9 +58,11 @@ jobs:
       - name: "Set env vars"
         shell: bash
         run: |
-          echo "RUST_TARGET=${{ matrix.platform.rust_target }}" >> $GITHUB_ENV
-          echo "CACHE_KEY=$(date +'%Y%m%d')" >> $GITHUB_ENV
-          echo "GLIBC_VERSION=$(ldd --version | head -n 1 | awk '{print $NF}')" >> $GITHUB_ENV
+          {
+            echo "RUST_TARGET=${{ matrix.platform.rust_target }}"
+            echo "CACHE_KEY=$(date +'%Y%m%d')"
+            echo "GLIBC_VERSION=$(ldd --version | head -n 1 | awk '{print $NF}')"
+          } >> "$GITHUB_ENV"
 
       - if: ${{ runner.os == 'Linux'  }}
         name: "[Linux] Setup Ubuntu for Tauri builds"
