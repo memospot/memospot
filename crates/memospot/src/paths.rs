@@ -99,7 +99,9 @@ impl PathEnv for SystemPathEnv {
                 Some(std::path::Component::Prefix(_))
             ) && !path.is_absolute();
             if prefix_only {
-                return std::path::absolute(path).ok();
+                return std::path::absolute(path)
+                    .ok()
+                    .filter(|path| path.is_absolute());
             }
             None
         }
@@ -141,6 +143,11 @@ pub(crate) enum PathError {
     /// An existing path that must be a directory is something else.
     #[error("`{}` is not a directory", .0.display())]
     NotADirectory(PathBuf),
+}
+
+/// Keep an environment value only when it is not blank.
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
 }
 
 /// Resolves user paths from an injected [`PathEnv`].
@@ -190,15 +197,9 @@ impl<E: PathEnv> PathResolver<E> {
             candidates.push(fallback.clone());
         }
         let windows_default = if self.env.platform() == Platform::Windows
-            && let Some(app_data) = self
-                .env
-                .var("LOCALAPPDATA")
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| {
-                    self.env
-                        .var("APPDATA")
-                        .filter(|value| !value.trim().is_empty())
-                }) {
+            && let Some(app_data) = non_blank(self.env.var("LOCALAPPDATA"))
+                .or_else(|| non_blank(self.env.var("APPDATA")))
+        {
             let app_data = PathBuf::from(app_data);
             Some(if app_data.ends_with("Roaming") {
                 app_data
@@ -300,9 +301,7 @@ fn windows_downloads<E: PathEnv>(env: &E, home: Option<&Path>) -> Option<PathBuf
     {
         return Some(PathBuf::from(value.trim()));
     }
-    if let Some(profile) = env.var("USERPROFILE")
-        && !profile.trim().is_empty()
-    {
+    if let Some(profile) = non_blank(env.var("USERPROFILE")) {
         return Some(PathBuf::from(profile).join("Downloads"));
     }
 

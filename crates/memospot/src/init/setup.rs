@@ -23,10 +23,8 @@ use writable::PathExt;
 pub fn data_path(app_name: &str) -> PathBuf {
     let data_path = match PathResolver::from_env().app_data(app_name) {
         Ok(path) => path,
-        Err(PathError::NotADirectory(path)) => panic_dialog!(fl!(
-            "panic-data-directory-is-a-file",
-            dir = path.to_string_lossy()
-        )),
+        // Reported by the directory check below, after resolution.
+        Err(PathError::NotADirectory(path)) => path,
         Err(error) => {
             warn!("failed to resolve the application data directory: {error}");
             PathBuf::from(format!(".{app_name}"))
@@ -37,7 +35,8 @@ pub fn data_path(app_name: &str) -> PathBuf {
             "panic-failed-to-create-data-directory",
             dir = data_path.to_string_lossy()
         ));
-    } else if !data_path.is_dir() {
+    }
+    if !data_path.is_dir() {
         panic_dialog!(fl!(
             "panic-data-directory-is-a-file",
             dir = data_path.to_string_lossy()
