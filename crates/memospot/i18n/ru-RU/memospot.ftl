@@ -64,6 +64,9 @@ panic-config-parse-error = Фатальная ошибка при разборе
 panic-config-unable-to-backup = Не удалось создать резервную копию текущего файла конфигурации
 panic-config-unable-to-create = Не удалось создать файл конфигурации
 panic-config-unable-to-reset = Не удалось сбросить файл конфигурации
+panic-data-directory-is-a-file =
+    Каталог данных существует как файл!
+    { $dir }
 panic-data-directory-is-not-writable =
     Каталог данных недоступен для записи!
     { $dir }
