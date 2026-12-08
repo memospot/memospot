@@ -20,11 +20,13 @@ export type SearchAction =
     | { type: "setActive"; index: number }
     | { type: "select" };
 
-export const initialSearchState: SearchState = {
-    query: "",
-    isOpen: false,
-    activeIndex: 0
-};
+export function createInitialSearchState(): SearchState {
+    return {
+        query: "",
+        isOpen: false,
+        activeIndex: 0
+    };
+}
 
 function wrap(index: number, count: number): number {
     return ((index % count) + count) % count;

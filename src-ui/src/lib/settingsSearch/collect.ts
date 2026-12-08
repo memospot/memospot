@@ -15,7 +15,7 @@ function parseKeywords(raw: string | undefined): string[] {
 }
 
 /** Index-aligned comparison: arrays must be in the same order and lengths equal, and keyword order is significant. */
-export function hasSameSearchTerms(
+function hasSameSearchTerms(
     current: SettingSearchEntry[],
     next: SettingSearchEntry[]
 ): boolean {
@@ -35,7 +35,7 @@ export function hasSameSearchTerms(
     );
 }
 
-export function collectSettingsEntries(
+function collectSettingsEntries(
     sectionId: string,
     sectionLabel: string,
     root: ParentNode
@@ -89,7 +89,7 @@ export type SettingsSectionLabel = {
  * to its section, and collects that container's rows only. Containers without
  * a known section are skipped so stray markup never enters the index.
  */
-export function collectSettingsEntriesBySection(
+function collectSettingsEntriesBySection(
     root: ParentNode,
     findSection: (id: string) => SettingsSectionLabel | undefined
 ): Record<string, SettingSearchEntry[]> {
