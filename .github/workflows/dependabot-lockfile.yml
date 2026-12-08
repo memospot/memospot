@@ -1,0 +1,64 @@
+name: Dependabot (lockfile)
+
+on:
+  merge_group:
+  pull_request:
+
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    name: Regenerate bun.lock
+    # Dependabot pushes to in-repo branches, so this job may write. Fork PRs can
+    # never match the head.repo guard, and Dependabot runs get a read-only token
+    # unless the job asks for more.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      # Check out the branch, not the merge ref, so the regenerated lockfile
+      # can be pushed back to the pull request.
+      - name: Checkout pull request branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.ref }}
+
+      - name: Setup Bun
+        uses: $/.github/actions/setup-bun
+
+      - name: Regenerate lockfile
+        run: bun install --lockfile-only --ignore-scripts
+
+      - name: Verify lockfile installs
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      # Pushes made with GITHUB_TOKEN do not trigger follow-up workflow runs;
+      # the merge queue validates the final state.
+      - name: Commit and push lockfile
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- bun.lock; then
+            echo "bun.lock is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bun.lock
+          git commit -m "chore(deps): regenerate bun.lock"
+          git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${GITHUB_HEAD_REF}"
