@@ -29,14 +29,24 @@ pub(crate) trait PathEnv {
     fn home(&self) -> Option<PathBuf>;
     /// Environment variable value by name.
     fn var(&self, name: &str) -> Option<String>;
-    /// Whether the path exists.
+    /// Whether the path exists, as a file or directory.
     fn exists(&self, path: &Path) -> bool;
+    /// Whether the path is an existing directory.
+    fn is_dir(&self, path: &Path) -> bool;
     /// Read a file as UTF-8, or `None` when it cannot be read.
     fn read_to_string(&self, path: &Path) -> Option<String>;
     /// Process working directory.
     fn current_dir(&self) -> Option<PathBuf>;
     /// Host platform family.
     fn platform(&self) -> Platform;
+    /// Place a Windows drive-relative path (`C:foo`, a prefix without a
+    /// root) against the per-drive working directory.
+    ///
+    /// Returns `None` when the path needs no such placement or the platform
+    /// has no drive prefixes. A returned path is absolute. Only the operating
+    /// system knows the working directory of a drive other than the process
+    /// one.
+    fn resolve_drive_relative(&self, path: &Path) -> Option<PathBuf>;
     /// String value from a Windows registry key, `None` off Windows.
     fn registry_string(&self, key: &str, name: &str) -> Option<String>;
 }
@@ -57,6 +67,10 @@ impl PathEnv for SystemPathEnv {
         path.exists()
     }
 
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
     fn read_to_string(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
@@ -74,6 +88,25 @@ impl PathEnv for SystemPathEnv {
             Platform::MacOs
         } else {
             Platform::Other
+        }
+    }
+
+    fn resolve_drive_relative(&self, path: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            let prefix_only = matches!(
+                path.components().next(),
+                Some(std::path::Component::Prefix(_))
+            ) && !path.is_absolute();
+            if prefix_only {
+                return std::path::absolute(path).ok();
+            }
+            None
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = path;
+            None
         }
     }
 
@@ -102,9 +135,12 @@ pub(crate) enum PathError {
     /// No source (home, environment, or registry) could produce the path.
     #[error("could not determine the user home directory")]
     HomeUnavailable,
-    /// A relative path was given but the working directory is unavailable.
-    #[error("could not determine the current working directory")]
+    /// A relative path was given but could not be resolved to an absolute one.
+    #[error("could not resolve a relative path to an absolute one")]
     CurrentDir,
+    /// An existing path that must be a directory is something else.
+    #[error("`{}` is not a directory", .0.display())]
+    NotADirectory(PathBuf),
 }
 
 /// Resolves user paths from an injected [`PathEnv`].
@@ -130,10 +166,17 @@ impl<E: PathEnv> PathResolver<E> {
     /// Probes an existing `XDG_CONFIG_HOME/{app_name}` first, then
     /// `~/.{app_name}`; otherwise uses the platform default
     /// (`%LOCALAPPDATA%\{app_name}` on Windows, `~/.{app_name}` elsewhere).
-    /// Sources that do not need the home directory are tried before it is
-    /// required.
+    /// A blank or relative `XDG_CONFIG_HOME` is ignored, and sources that do
+    /// not need the home directory are tried before it is required. The first
+    /// existing candidate wins; when it is not a directory the resolution
+    /// fails with [`PathError::NotADirectory`] instead of silently using
+    /// another location. The conventional fallback is returned when nothing
+    /// exists; the caller validates it before use.
     pub(crate) fn app_data(&self, app_name: &str) -> Result<PathBuf, PathError> {
         let home = self.env.home();
+        let fallback = home.as_ref().map(|home| home.join(format!(".{app_name}")));
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
         let xdg_base = self
             .env
             .var("XDG_CONFIG_HOME")
@@ -141,20 +184,12 @@ impl<E: PathEnv> PathResolver<E> {
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|home| home.join(".config")));
         if let Some(base) = xdg_base {
-            let xdg_config_path = base.join(app_name);
-            if self.env.exists(&xdg_config_path) {
-                return Ok(xdg_config_path);
-            }
+            candidates.push(base.join(app_name));
         }
-
-        let fallback = home.as_ref().map(|home| home.join(format!(".{app_name}")));
-        if let Some(fallback) = &fallback
-            && self.env.exists(fallback)
-        {
-            return Ok(fallback.clone());
+        if let Some(fallback) = &fallback {
+            candidates.push(fallback.clone());
         }
-
-        if self.env.platform() == Platform::Windows
+        let windows_default = if self.env.platform() == Platform::Windows
             && let Some(app_data) = self
                 .env
                 .var("LOCALAPPDATA")
@@ -163,19 +198,37 @@ impl<E: PathEnv> PathResolver<E> {
                     self.env
                         .var("APPDATA")
                         .filter(|value| !value.trim().is_empty())
-                })
-        {
+                }) {
             let app_data = PathBuf::from(app_data);
-            if app_data.ends_with("Roaming") {
-                return Ok(app_data
+            Some(if app_data.ends_with("Roaming") {
+                app_data
                     .parent()
                     .map(|parent| parent.join("Local").join(app_name))
-                    .unwrap_or_else(|| app_data.join(app_name)));
-            }
-            return Ok(app_data.join(app_name));
+                    .unwrap_or_else(|| app_data.join(app_name))
+            } else {
+                app_data.join(app_name)
+            })
+        } else {
+            None
+        };
+        if let Some(windows_default) = &windows_default {
+            candidates.push(windows_default.clone());
         }
 
-        fallback.ok_or(PathError::HomeUnavailable)
+        for candidate in &candidates {
+            if !self.env.exists(candidate) {
+                continue;
+            }
+            return if self.env.is_dir(candidate) {
+                Ok(candidate.clone())
+            } else {
+                Err(PathError::NotADirectory(candidate.clone()))
+            };
+        }
+
+        windows_default
+            .or(fallback)
+            .ok_or(PathError::HomeUnavailable)
     }
 
     /// Resolve the user's Downloads directory.
@@ -198,20 +251,32 @@ impl<E: PathEnv> PathResolver<E> {
         resolved.ok_or(PathError::HomeUnavailable)
     }
 
-    /// Make a path absolute and clean, resolving relative paths against the
-    /// working directory.
+    /// Make a path absolute and clean.
+    ///
+    /// Relative paths resolve against the working directory; a Windows
+    /// drive-relative path (`C:foo`) is placed by the adapter, since only the
+    /// operating system knows the per-drive working directory. Reports
+    /// [`PathError::CurrentDir`] when no absolute result can be produced.
     pub(crate) fn absolute(&self, path: impl AsRef<Path>) -> Result<PathBuf, PathError> {
         let path = path.as_ref();
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.env
-                .current_dir()
-                .ok_or(PathError::CurrentDir)?
-                .join(path)
-        };
+        if path.is_absolute() {
+            return Ok(path.clean());
+        }
+        if let Some(placed) = self.env.resolve_drive_relative(path) {
+            return if placed.is_absolute() {
+                Ok(placed.clean())
+            } else {
+                Err(PathError::CurrentDir)
+            };
+        }
 
-        Ok(absolute.clean())
+        let cwd = self.env.current_dir().ok_or(PathError::CurrentDir)?;
+        let resolved = cwd.join(path).clean();
+        if resolved.is_absolute() {
+            Ok(resolved)
+        } else {
+            Err(PathError::CurrentDir)
+        }
     }
 }
 
@@ -350,10 +415,11 @@ mod tests {
     struct FakePathEnv {
         home: Option<PathBuf>,
         vars: HashMap<String, String>,
-        existing: HashSet<PathBuf>,
+        dirs: HashSet<PathBuf>,
         files: HashMap<PathBuf, String>,
         cwd: Option<PathBuf>,
         platform: Platform,
+        drive_relative: HashMap<PathBuf, PathBuf>,
         registry: HashMap<(String, String), String>,
     }
 
@@ -362,10 +428,11 @@ mod tests {
             Self {
                 home: None,
                 vars: HashMap::new(),
-                existing: HashSet::new(),
+                dirs: HashSet::new(),
                 files: HashMap::new(),
                 cwd: None,
                 platform: SystemPathEnv.platform(),
+                drive_relative: HashMap::new(),
                 registry: HashMap::new(),
             }
         }
@@ -384,8 +451,8 @@ mod tests {
             self
         }
 
-        fn existing(mut self, path: impl Into<PathBuf>) -> Self {
-            self.existing.insert(path.into());
+        fn dir(mut self, path: impl Into<PathBuf>) -> Self {
+            self.dirs.insert(path.into());
             self
         }
 
@@ -394,13 +461,22 @@ mod tests {
             self
         }
 
-        fn cwd(mut self, path: &str) -> Self {
-            self.cwd = Some(PathBuf::from(path));
+        fn cwd(mut self, path: impl Into<PathBuf>) -> Self {
+            self.cwd = Some(path.into());
             self
         }
 
         fn platform(mut self, platform: Platform) -> Self {
             self.platform = platform;
+            self
+        }
+
+        fn drive_relative(
+            mut self,
+            path: impl Into<PathBuf>,
+            resolved: impl Into<PathBuf>,
+        ) -> Self {
+            self.drive_relative.insert(path.into(), resolved.into());
             self
         }
 
@@ -421,7 +497,11 @@ mod tests {
         }
 
         fn exists(&self, path: &Path) -> bool {
-            self.existing.contains(path)
+            self.dirs.contains(path) || self.files.contains_key(path)
+        }
+
+        fn is_dir(&self, path: &Path) -> bool {
+            self.dirs.contains(path)
         }
 
         fn read_to_string(&self, path: &Path) -> Option<String> {
@@ -434,6 +514,10 @@ mod tests {
 
         fn platform(&self) -> Platform {
             self.platform
+        }
+
+        fn resolve_drive_relative(&self, path: &Path) -> Option<PathBuf> {
+            self.drive_relative.get(path).cloned()
         }
 
         fn registry_string(&self, key: &str, name: &str) -> Option<String> {
@@ -477,7 +561,7 @@ mod tests {
         let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::with_home("/home/alice")
             .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
-            .existing(xdg.join("memospot"));
+            .dir(xdg.join("memospot"));
 
         // WHEN resolving with the XDG input present
         // THEN the existing XDG path wins over the fallback
@@ -495,7 +579,7 @@ mod tests {
         let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::default()
             .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
-            .existing(xdg.join("memospot"));
+            .dir(xdg.join("memospot"));
 
         // WHEN resolving
         // THEN the XDG source resolves without requiring home
@@ -511,7 +595,7 @@ mod tests {
         let xdg = std::env::current_dir().expect("test cwd").join("xdg");
         let env = FakePathEnv::with_home("/home/alice")
             .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
-            .existing("/home/alice/.memospot");
+            .dir("/home/alice/.memospot");
 
         // WHEN resolving with an XDG input that does not exist
         // THEN the fallback is returned
@@ -521,6 +605,39 @@ mod tests {
                 .expect("home is available"),
             PathBuf::from("/home/alice/.memospot")
         );
+    }
+
+    #[test]
+    fn app_data_reports_a_non_directory_at_the_xdg_path() {
+        // GIVEN a file, not a directory, where the XDG data directory would be
+        let xdg = std::env::current_dir().expect("test cwd").join("xdg");
+        let env = FakePathEnv::with_home("/home/alice")
+            .var("XDG_CONFIG_HOME", &xdg.to_string_lossy())
+            .file(xdg.join("memospot"), "not a directory");
+
+        // WHEN resolving
+        // THEN the existing non-directory is reported, not silently skipped
+        assert!(matches!(
+            resolver(env).app_data("memospot"),
+            Err(PathError::NotADirectory(path)) if path == xdg.join("memospot")
+        ));
+    }
+
+    #[test]
+    fn app_data_reports_a_non_directory_at_the_windows_path() {
+        // GIVEN a file where the Windows application data directory would be
+        let env = FakePathEnv::with_home("/home/alice")
+            .platform(Platform::Windows)
+            .var("LOCALAPPDATA", "/local")
+            .file("/local/memospot", "not a directory");
+
+        // WHEN resolving
+        // THEN it is reported exactly like an XDG non-directory
+        assert!(matches!(
+            resolver(env).app_data("memospot"),
+            Err(PathError::NotADirectory(path))
+                if path.as_path() == Path::new("/local/memospot")
+        ));
     }
 
     #[test]
@@ -591,7 +708,7 @@ mod tests {
         for value in ["", "   ", "relative/config"] {
             let env = FakePathEnv::with_home("/home/alice")
                 .var("XDG_CONFIG_HOME", value)
-                .existing(PathBuf::from(value).join("memospot"));
+                .dir(PathBuf::from(value).join("memospot"));
 
             // WHEN resolving
             // THEN the invalid value is ignored and the home fallback is returned
@@ -802,7 +919,8 @@ mod tests {
     #[test]
     fn absolute_resolves_relative_paths_against_the_injected_cwd() {
         // GIVEN a working directory
-        let env = FakePathEnv::with_home("/home/alice").cwd("/work/app");
+        let cwd = std::env::current_dir().expect("test cwd");
+        let env = FakePathEnv::with_home("/home/alice").cwd(cwd.clone());
 
         // WHEN resolving a relative path with redundant segments
         // THEN it is joined and cleaned
@@ -810,7 +928,7 @@ mod tests {
             resolver(env)
                 .absolute("data/../memos/./file.txt")
                 .expect("cwd is available"),
-            PathBuf::from("/work/app/memos/file.txt")
+            cwd.join("memos").join("file.txt")
         );
     }
 
@@ -828,6 +946,40 @@ mod tests {
                 .expect("absolute path needs no cwd"),
             base.join("memos")
         );
+    }
+
+    #[test]
+    fn absolute_uses_adapter_drive_relative_resolution() {
+        // GIVEN an adapter that can place a drive-relative path
+        let placed = std::env::current_dir().expect("test cwd").join("foo");
+        let env = FakePathEnv::with_home("/home/alice")
+            .cwd("/work/app")
+            .drive_relative(r"C:foo", placed.clone());
+
+        // WHEN resolving that path
+        // THEN the adapter's absolute result is used instead of joining the cwd
+        assert_eq!(
+            resolver(env).absolute(r"C:foo").expect("adapter resolves"),
+            placed
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn system_adapter_places_only_drive_relative_paths() {
+        // GIVEN the real adapter on Windows
+        let env = SystemPathEnv;
+
+        // WHEN a path carries a drive prefix without a root
+        // THEN it is placed absolutely
+        let placed = env
+            .resolve_drive_relative(Path::new(r"C:foo"))
+            .expect("drive-relative path resolves");
+        assert!(placed.is_absolute());
+
+        // AND plain relative or rooted paths are left to the resolver
+        assert_eq!(env.resolve_drive_relative(Path::new("foo")), None);
+        assert_eq!(env.resolve_drive_relative(Path::new(r"\foo")), None);
     }
 
     #[test]

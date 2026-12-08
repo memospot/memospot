@@ -54,6 +54,8 @@ panic-config-parse-error = Fatal error while parsing the configuration file
 panic-config-unable-to-backup = Failed to backup the current configuration file
 panic-config-unable-to-create = Unable to create configuration file
 panic-config-unable-to-reset = Unable to reset the configuration file
+panic-data-directory-is-a-file = Data directory exists as a file!
+    { $dir }
 panic-data-directory-is-not-writable = Data directory is not writable!
     { $dir }
 panic-database-file-is-not-writable = Database file is not writable!
