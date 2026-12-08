@@ -27,8 +27,6 @@ export type LoaderPorts = {
 };
 
 export type LoaderFlowOptions = {
-    /** Skip pings and redirects when the loader runs outside Tauri. */
-    debugNoRedirect?: boolean;
     /** Receives every state change so the page can render live progress. */
     onStateChange?: (state: LoaderState) => void;
 };
@@ -84,11 +82,9 @@ export async function runLoaderFlow(
         return state;
     };
 
-    const noRedirect =
-        (options.debugNoRedirect ?? false) ||
-        ["true", "on", "1"].includes(
-            (await ports.getEnv("MEMOSPOT_NO_REDIRECT")).toLowerCase()
-        );
+    const noRedirect = ["true", "on", "1"].includes(
+        (await ports.getEnv("MEMOSPOT_NO_REDIRECT")).toLowerCase()
+    );
     const delayRedirectSecs = Number.parseInt(
         (await ports.getEnv("MEMOSPOT_DELAY_REDIRECT_SECS")) ?? "0",
         10

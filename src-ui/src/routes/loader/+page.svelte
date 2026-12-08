@@ -1,5 +1,4 @@
 <script lang="ts">
-import { isTauri } from "@tauri-apps/api/core";
 import { mode } from "mode-watcher";
 import { onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
@@ -62,7 +61,6 @@ function invalidReasonText(reason: RemoteUrlErrorKind): string {
 onMount(async () => {
     try {
         redirectDetails = await runLoaderFlow(loaderPorts, {
-            debugNoRedirect: !isTauri(),
             onStateChange: (state) => {
                 redirectDetails = state;
             }

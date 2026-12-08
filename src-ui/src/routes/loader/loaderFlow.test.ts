@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import type { ServerTarget } from "../../lib/types/gen/ServerTarget";
 import {
     LOADER_MAX_RETRIES,
-    type LoaderFlowOptions,
     type LoaderPorts,
     type LoaderState,
     runLoaderFlow
@@ -76,10 +75,9 @@ function createFakes(options: FakeOptions = {}) {
 
     return {
         record,
-        run: (flowOptions: LoaderFlowOptions = {}) =>
+        run: () =>
             runLoaderFlow(ports, {
-                onStateChange: (state) => record.states.push(state),
-                ...flowOptions
+                onStateChange: (state) => record.states.push(state)
             })
     };
 }
@@ -227,26 +225,6 @@ describe("runLoaderFlow", () => {
         // THEN it burns the retry budget without pinging or redirecting
         expect(record.pingUrls).toEqual([]);
         expect(record.delays).toEqual(RETRY_DELAYS);
-        expect(record.redirects).toEqual([]);
-        expect(state).toEqual(
-            expectedState({
-                isError: true,
-                isLocalhost: true,
-                displayUrl: "localhost:5230",
-                retries: LOADER_MAX_RETRIES
-            })
-        );
-    });
-
-    it("skips pings and redirects when the debug option is set", async () => {
-        // GIVEN the page runs outside Tauri
-        const { record, run } = createFakes();
-
-        // WHEN the loader flow runs with debugNoRedirect
-        const state = await run({ debugNoRedirect: true });
-
-        // THEN it burns the retry budget without pinging or redirecting
-        expect(record.pingUrls).toEqual([]);
         expect(record.redirects).toEqual([]);
         expect(state).toEqual(
             expectedState({
