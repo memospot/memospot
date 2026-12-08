@@ -4,7 +4,7 @@ import type { HTMLAttributes } from "svelte/elements";
 import {
     normalizeSettingSearchKeywords,
     normalizeSettingSearchLabel
-} from "#lib/settingsSearch";
+} from "#lib/settingsSearch/metadata";
 
 export interface Props extends HTMLAttributes<HTMLDivElement> {
     name?: string;

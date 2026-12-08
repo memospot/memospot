@@ -2,8 +2,8 @@
 import { onMount, tick } from "svelte";
 import MagnifyingGlass from "svelte-radix/MagnifyingGlass.svelte";
 import {
+    createInitialSearchState,
     groupSettingsEntries,
-    initialSearchState,
     rankSettingsEntries,
     reduce,
     type SearchAction,
@@ -27,7 +27,7 @@ type NavigatorWithUserAgentData = Navigator & {
 
 let { entries, placeholder, clearLabel, noResultsLabel, onSelect }: Props = $props();
 
-let searchState = $state({ ...initialSearchState });
+let searchState = $state(createInitialSearchState());
 let shortcutLabel = $state("CTRL F");
 let searchFormElement: HTMLFormElement | undefined = $state(undefined);
 let searchInputElement: HTMLInputElement | undefined = $state(undefined);
@@ -57,32 +57,40 @@ function focusSearchInput() {
     dispatch({ type: "focus" });
 }
 
-function setSearchInput(node: HTMLInputElement) {
-    searchInputElement = node;
-    return () => {
-        if (searchInputElement === node) {
-            searchInputElement = undefined;
-        }
+function createElementAttach<ElementType>(
+    readCurrent: () => ElementType | undefined,
+    writeCurrent: (value: ElementType | undefined) => void
+) {
+    return (node: ElementType) => {
+        writeCurrent(node);
+        return () => {
+            if (readCurrent() === node) {
+                writeCurrent(undefined);
+            }
+        };
     };
 }
 
-function setSearchForm(node: HTMLFormElement) {
-    searchFormElement = node;
-    return () => {
-        if (searchFormElement === node) {
-            searchFormElement = undefined;
-        }
-    };
-}
+const setSearchInput = createElementAttach(
+    () => searchInputElement,
+    (value: HTMLInputElement | undefined) => {
+        searchInputElement = value;
+    }
+);
 
-function setSearchDropdown(node: HTMLDivElement) {
-    searchDropdownElement = node;
-    return () => {
-        if (searchDropdownElement === node) {
-            searchDropdownElement = undefined;
-        }
-    };
-}
+const setSearchForm = createElementAttach(
+    () => searchFormElement,
+    (value: HTMLFormElement | undefined) => {
+        searchFormElement = value;
+    }
+);
+
+const setSearchDropdown = createElementAttach(
+    () => searchDropdownElement,
+    (value: HTMLDivElement | undefined) => {
+        searchDropdownElement = value;
+    }
+);
 
 function blurFocusedSearchElement() {
     const activeElement = document.activeElement;

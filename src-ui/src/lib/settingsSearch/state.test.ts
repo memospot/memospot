@@ -1,7 +1,21 @@
 import { describe, expect, it } from "bun:test";
-import { initialSearchState, reduce } from "./index";
+import { createInitialSearchState, reduce } from "./index";
 
 describe("search state reducer", () => {
+    it("creates a fresh state on every call", () => {
+        // GIVEN two freshly created states
+        const first = createInitialSearchState();
+        const second = createInitialSearchState();
+
+        // WHEN compared THEN they hold the same values without sharing the object
+        expect(second).toEqual(first);
+        expect(second).not.toBe(first);
+
+        // AND when one is mutated THEN the other is unaffected
+        first.query = "theme";
+        expect(second.query).toBe("");
+    });
+
     it("resets the active index when the query changes", () => {
         // GIVEN a state with an active result
         const state = { query: "theme", isOpen: true, activeIndex: 3 };
@@ -15,8 +29,10 @@ describe("search state reducer", () => {
 
     it("opens only when the query has content", () => {
         // GIVEN a closed state with an empty query
+        const start = createInitialSearchState();
+
         // WHEN focused THEN it stays closed
-        expect(reduce(initialSearchState, { type: "focus" })).toEqual(initialSearchState);
+        expect(reduce(start, { type: "focus" })).toEqual(start);
 
         // AND with a non-empty query THEN focus opens it
         const typed = { query: " theme ", isOpen: false, activeIndex: 0 };
@@ -84,9 +100,8 @@ describe("search state reducer", () => {
         expect(reduce(open, { type: "setActive", index: 1 })).toBe(open);
         expect(reduce(closed, { type: "close" })).toBe(closed);
         expect(reduce(closed, { type: "select" })).toBe(closed);
-        expect(reduce(initialSearchState, { type: "query", value: "" })).toBe(
-            initialSearchState
-        );
+        const start = createInitialSearchState();
+        expect(reduce(start, { type: "query", value: "" })).toBe(start);
         expect(reduce(open, { type: "move", delta: 0, count: 3 })).toBe(open);
     });
 });
