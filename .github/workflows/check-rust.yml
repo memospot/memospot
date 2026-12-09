@@ -151,8 +151,12 @@ jobs:
       # /Rust
 
       # Clippy with SARIF output
-      - if: ${{ github.event_name == 'pull_request' }}
-        name: "Install sarif-fmt and clippy-sarif"
+      # Linux/macOS download prebuilt binaries via install-action (fast).
+      # Windows has no published binary in the parent repo, so a plain
+      # binstall falls back to a ~4 min cargo install from source. The
+      # cache-cargo-install-action steps below cache that source build.
+      - if: ${{ github.event_name == 'pull_request' && runner.os != 'Windows' }}
+        name: "Install sarif-fmt and clippy-sarif (prebuilt)"
         uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -160,6 +164,62 @@ jobs:
           tool: >-
             clippy-sarif@0.8.0
             sarif-fmt@0.8.0
+
+      # Cheap upstream-binary detector: probe with the compile strategy
+      # disabled, so binstall can only download, never build. Exit 0 means a
+      # prebuilt Windows binary now exists (installed by the probe itself, so
+      # the cached build for that tool is skipped); exit 94
+      # (NoFallbackToCargoInstall) means a source build would have happened,
+      # so keep the cached build. Any other exit falls back to the cache with
+      # a warning. Costs only metadata lookups (seconds), never a build.
+      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' }}
+        name: "Install cargo-binstall (prebuilt)"
+        uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tool: cargo-binstall
+
+      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' }}
+        id: binstall-probe
+        name: "Probe for upstream Windows binaries (no build)"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          probe() {
+            spec="$1"
+            output="$2"
+            set +e
+            cargo binstall --no-confirm --disable-strategies compile "$spec" >"$RUNNER_TEMP/binstall-$output.log" 2>&1
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ]; then
+              echo "::notice::Upstream now provides a prebuilt Windows binary for $spec; the cache-cargo-install-action workaround for it can be removed."
+              echo "$output=downloaded" >>"$GITHUB_OUTPUT"
+            elif [ "$code" -eq 94 ]; then
+              echo "No prebuilt Windows binary for $spec (binstall exit 94); using cached cargo install."
+              echo "$output=source" >>"$GITHUB_OUTPUT"
+            else
+              echo "::warning::binstall probe for $spec failed with exit $code; falling back to cached cargo install."
+              cat "$RUNNER_TEMP/binstall-$output.log"
+              echo "$output=source" >>"$GITHUB_OUTPUT"
+            fi
+          }
+          probe "clippy-sarif@0.8.0" clippy_sarif
+          probe "sarif-fmt@0.8.0" sarif_fmt
+
+      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && steps.binstall-probe.outputs.clippy_sarif != 'downloaded' }}
+        name: "Install clippy-sarif (cached cargo install)"
+        uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: clippy-sarif@0.8.0
+
+      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && steps.binstall-probe.outputs.sarif_fmt != 'downloaded' }}
+        name: "Install sarif-fmt (cached cargo install)"
+        uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: sarif-fmt@0.8.0
 
       # Clippy with SARIF output
       - if: ${{ github.event_name == 'pull_request' }}
