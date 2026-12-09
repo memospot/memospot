@@ -994,25 +994,30 @@ mod tests {
             .window
             .maximized
             .unwrap_or_default();
-        AppState {
-            runtime: RuntimeContext {
-                paths: RuntimePaths {
-                    memos_bin: PathBuf::new(),
-                    memos_data: PathBuf::new(),
-                    memos_db_file: PathBuf::new(),
-                    memospot_bin: PathBuf::new(),
-                    memospot_config_file: PathBuf::new(),
-                    memospot_cwd: PathBuf::new(),
-                    memospot_data: PathBuf::new(),
-                },
-                active_server: ActiveServer {
-                    target: crate::remote::ServerTarget::Managed {
-                        url: "http://localhost:5230/".into(),
-                    },
-                    user_agent: "test".into(),
-                },
-                memos: Config::default().memos,
+        let runtime = RuntimeContext {
+            paths: RuntimePaths {
+                memos_bin: PathBuf::new(),
+                memos_data: PathBuf::new(),
+                memos_db_file: PathBuf::new(),
+                memospot_bin: PathBuf::new(),
+                memospot_config_file: PathBuf::new(),
+                memospot_cwd: PathBuf::new(),
+                memospot_data: PathBuf::new(),
             },
+            active_server: ActiveServer {
+                target: crate::remote::ServerTarget::Managed {
+                    url: "http://localhost:5230/".into(),
+                },
+                user_agent: "test".into(),
+            },
+            memos: Config::default().memos,
+        };
+        AppState {
+            runtime: runtime.clone(),
+            managed_memos_server: crate::managed_server::ManagedMemosServer::system(
+                PathBuf::new(),
+            )
+            .bind(runtime),
             config: store.clone(),
             memos_version: Arc::new(RwLock::new(None)),
             zoom_level: Arc::new(RwLock::new(1.0)),

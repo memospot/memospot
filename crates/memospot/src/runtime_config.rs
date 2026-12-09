@@ -85,6 +85,11 @@ pub struct ConfigUpdateResult {
 pub struct AppState {
     /// Immutable runtime context derived at startup.
     pub runtime: RuntimeContext,
+    /// Managed Memos server lifecycle, bound to the startup runtime.
+    ///
+    /// Start runs once from the startup task; both exit paths stop
+    /// through this handle, which coalesces repeat stops.
+    pub managed_memos_server: crate::managed_server::BoundManagedMemosServer,
     /// Synchronized editable configuration store.
     pub config: ConfigStore,
     /// Memos server version once the readiness probe delivers it.

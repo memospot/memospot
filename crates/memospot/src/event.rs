@@ -2,7 +2,6 @@
 use std::str::FromStr;
 
 use crate::cmd;
-use crate::memos_process;
 use crate::menu;
 use crate::menu::MainMenu;
 use crate::paths::PathResolver;
@@ -148,6 +147,7 @@ fn on_exit_cleanup<R: Runtime>(app: &AppHandle<R>) {
     let config_store = state.config.clone();
     let window_states = state.window_states.clone();
     let config_file = state.runtime.paths.memospot_config_file.clone();
+    let managed_memos_server_ = state.managed_memos_server.clone();
     async_runtime::block_on(async move {
         // Drain queued window-state updates before persisting, so the
         // shutdown write sees the latest geometry.
@@ -161,9 +161,8 @@ fn on_exit_cleanup<R: Runtime>(app: &AppHandle<R>) {
         }
     });
 
-    let runtime = app.state::<AppState>().runtime.clone();
     async_runtime::block_on(async move {
-        memos_process::shutdown(&runtime).await;
+        managed_memos_server_.stop().await;
     });
 
     app.get_webview_window(Window::Main.into())
