@@ -1,5 +1,5 @@
+use crate::fl;
 use crate::runtime_config::AppState;
-use crate::{fl, memos_process};
 use chrono::DateTime;
 use config::Config;
 use log::{debug, error, info, warn};
@@ -98,14 +98,14 @@ pub fn manual_check<R: Runtime>(app: AppHandle<R>) {
 /// Check for updates and prompt the user to install them.
 async fn update<R: Runtime>(app: AppHandle<R>) -> tauri_plugin_updater::Result<bool> {
     debug!("auto-updater is starting");
-    let runtime = app.state::<AppState>().runtime.clone();
+    let managed_memos_server = app.state::<AppState>().managed_memos_server.clone();
     let updater = app
         .updater_builder()
         .on_before_exit(move || {
             info!("preparing to install update");
-            let runtime = runtime.clone();
+            let managed_memos_server_ = managed_memos_server.clone();
             async_runtime::block_on(async move {
-                memos_process::shutdown(&runtime).await;
+                managed_memos_server_.stop().await;
             });
         })
         .build()?

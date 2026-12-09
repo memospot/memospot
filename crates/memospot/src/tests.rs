@@ -48,8 +48,13 @@ mod configuration_state_tests {
             .window
             .maximized
             .unwrap_or_default();
+        let runtime = runtime_context();
         AppState {
-            runtime: runtime_context(),
+            runtime: runtime.clone(),
+            managed_memos_server: crate::managed_server::ManagedMemosServer::system(
+                PathBuf::new(),
+            )
+            .bind(runtime),
             config: store.clone(),
             memos_version: Arc::new(RwLock::new(None)),
             zoom_level: Arc::new(RwLock::new(1.0)),
@@ -501,5 +506,707 @@ mod release_notes_tests {
             memospot_release_notes_url(&version("1.0.6-beta.1")),
             "https://github.com/memospot/memospot/releases"
         );
+    }
+}
+
+mod managed_server_tests {
+    use crate::managed_server::{
+        BoundManagedMemosServer, ManagedMemosServer, PingPort, PortFuture, ProcessPort,
+        SpawnSpec,
+    };
+    use crate::remote::ServerTarget;
+    use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
+    use config::{Config, Memos};
+    use std::collections::{HashMap, VecDeque};
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+    use url::Url;
+
+    #[derive(Clone)]
+    struct CapturedSpawn {
+        program: String,
+        envs: HashMap<String, String>,
+        cwd: PathBuf,
+        stream_logs: bool,
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        journal: Mutex<Vec<String>>,
+        spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
+        specs: Mutex<Vec<CapturedSpawn>>,
+        pid_file_to_observe: Mutex<Option<PathBuf>>,
+        pid_existed_during_wait: Mutex<Option<bool>>,
+        spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
+        wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    }
+
+    impl FakeState {
+        fn journal(&self) -> Vec<String> {
+            self.journal.lock().expect("journal lock").clone()
+        }
+
+        fn record(&self, entry: String) {
+            self.journal.lock().expect("journal lock").push(entry);
+        }
+    }
+
+    struct FakeProcessPort {
+        state: Arc<FakeState>,
+    }
+
+    impl ProcessPort for FakeProcessPort {
+        fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<u32> {
+            self.state.record("spawn".into());
+            self.state
+                .specs
+                .lock()
+                .expect("specs lock")
+                .push(CapturedSpawn {
+                    program: spec.program.clone(),
+                    envs: spec.envs.clone(),
+                    cwd: spec.cwd.clone(),
+                    stream_logs: spec.stream_logs,
+                });
+            let spawn_gate = self
+                .state
+                .spawn_gate
+                .lock()
+                .expect("spawn gate lock")
+                .clone();
+            if let Some(gate) = spawn_gate {
+                gate.wait();
+            }
+            self.state
+                .spawn_results
+                .lock()
+                .expect("spawn results lock")
+                .pop_front()
+                .unwrap_or(Ok(4242))
+        }
+
+        fn kill_children(&self) {
+            self.state.record("kill_children".into());
+        }
+
+        fn kill_pid(&self, pid: u32) -> PortFuture<'_> {
+            self.state.record(format!("kill_pid:{pid}"));
+            Box::pin(async {})
+        }
+
+        fn wait_pid_exit(&self, pid: u32) -> PortFuture<'_> {
+            self.state.record(format!("wait_pid_exit:{pid}"));
+            if let Some(path) = self
+                .state
+                .pid_file_to_observe
+                .lock()
+                .expect("observe lock")
+                .clone()
+            {
+                *self
+                    .state
+                    .pid_existed_during_wait
+                    .lock()
+                    .expect("observed lock") = Some(path.exists());
+            }
+            let wait_gate = self.state.wait_gate.lock().expect("wait gate lock").clone();
+            Box::pin(async move {
+                if let Some(gate) = wait_gate {
+                    gate.wait().await;
+                }
+            })
+        }
+    }
+
+    struct FakePingPort {
+        state: Arc<FakeState>,
+        answer: bool,
+    }
+
+    impl PingPort for FakePingPort {
+        fn ping<'a>(
+            &'a self,
+            url: &'a Url,
+            timeout_millis: u64,
+            _user_agent: &'a str,
+        ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            self.state.record(format!("ping:{url}:{timeout_millis}"));
+            let answer = self.answer;
+            Box::pin(async move { answer })
+        }
+    }
+
+    struct Harness {
+        state: Arc<FakeState>,
+        data_dir: PathBuf,
+        pid_file: PathBuf,
+        working_dir: PathBuf,
+        memos_bin: PathBuf,
+    }
+
+    fn harness(dir: &TempDir) -> Harness {
+        let root = dir.path();
+        let data_dir = root.join("memospot-data");
+        let working_dir = root.join("working");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        std::fs::create_dir_all(working_dir.join("dist")).expect("working dir");
+        let memos_bin = root.join("memos-bin");
+        std::fs::write(&memos_bin, b"fake").expect("binary stub");
+        Harness {
+            state: Arc::default(),
+            pid_file: data_dir.join("memos.pid"),
+            data_dir,
+            working_dir,
+            memos_bin,
+        }
+    }
+
+    fn managed_target() -> ServerTarget {
+        ServerTarget::Managed {
+            url: "http://localhost:5230/".into(),
+        }
+    }
+
+    fn runtime_for(
+        dir: &TempDir,
+        harness_: &Harness,
+        target: ServerTarget,
+        memos: Memos,
+    ) -> RuntimeContext {
+        let root = dir.path();
+        RuntimeContext {
+            paths: RuntimePaths {
+                memos_bin: harness_.memos_bin.clone(),
+                memos_data: root.join("memos-data"),
+                memospot_data: harness_.data_dir.clone(),
+                memos_db_file: root.join("memos.db"),
+                memospot_bin: PathBuf::new(),
+                memospot_config_file: root.join("memospot.yaml"),
+                memospot_cwd: root.join("cwd"),
+            },
+            active_server: ActiveServer {
+                target,
+                user_agent: "test".into(),
+            },
+            memos,
+        }
+    }
+
+    fn unbound(harness_: &Harness, ping_answer: bool) -> ManagedMemosServer {
+        ManagedMemosServer::with_ports(
+            harness_.data_dir.clone(),
+            Arc::new(FakeProcessPort {
+                state: harness_.state.clone(),
+            }),
+            Arc::new(FakePingPort {
+                state: harness_.state.clone(),
+                answer: ping_answer,
+            }),
+        )
+    }
+
+    fn bound(
+        dir: &TempDir,
+        harness_: &Harness,
+        target: ServerTarget,
+        memos: Memos,
+        ping_answer: bool,
+    ) -> BoundManagedMemosServer {
+        ManagedMemosServer::with_ports(
+            harness_.data_dir.clone(),
+            Arc::new(FakeProcessPort {
+                state: harness_.state.clone(),
+            }),
+            Arc::new(FakePingPort {
+                state: harness_.state.clone(),
+                answer: ping_answer,
+            }),
+        )
+        .bind(runtime_for(dir, harness_, target, memos))
+    }
+
+    fn previous_memos() -> Memos {
+        Memos {
+            port: Some(5230),
+            ..Memos::default()
+        }
+    }
+
+    #[test]
+    fn recover_without_pid_file_never_pings() {
+        // GIVEN no PID file from a previous run
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let server = unbound(&harness_, true);
+
+        // WHEN recovery runs THEN nothing is probed or killed
+        server.recover_orphaned(&previous_memos());
+
+        assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn recover_ping_false_leaves_pid_file_and_skips_kill() {
+        // GIVEN a leftover PID file whose server no longer responds
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = unbound(&harness_, false);
+
+        // WHEN recovery runs THEN it pings once and kills nothing
+        server.recover_orphaned(&previous_memos());
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["ping:http://localhost:5230/:2000".to_string()]
+        );
+        // AND the PID file is left for the next start to overwrite
+        assert_eq!(
+            std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+            "4242"
+        );
+    }
+
+    #[test]
+    fn recover_ping_true_kills_recorded_pid() {
+        // GIVEN a leftover PID file whose server still responds
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = unbound(&harness_, true);
+
+        // WHEN recovery runs THEN it pings, then kills the recorded PID
+        server.recover_orphaned(&previous_memos());
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "ping:http://localhost:5230/:2000".to_string(),
+                "kill_pid:4242".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn start_records_spec_and_saves_pid() {
+        // GIVEN a managed runtime with a working dir and custom env vars
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let mut memos = Memos {
+            working_dir: Some(harness_.working_dir.to_string_lossy().into_owned()),
+            ..previous_memos()
+        };
+        memos.env.enabled = Some(true);
+        memos.env.vars = Some(HashMap::from([
+            ("CUSTOM_X".into(), "1".into()),
+            ("MEMOS_PORT".into(), "9999".into()),
+        ]));
+        let server = bound(&dir, &harness_, managed_target(), memos, false);
+        harness_
+            .state
+            .spawn_results
+            .lock()
+            .expect("spawn results lock")
+            .push_back(Ok(4242));
+
+        // WHEN start runs THEN it spawns once and saves the PID file
+        let result = server.start(&Config::default()).await;
+
+        assert!(result.is_ok());
+        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+        let specs = harness_.state.specs.lock().expect("specs lock").clone();
+        assert_eq!(specs.len(), 1);
+        let captured = &specs[0];
+        assert_eq!(
+            captured.program,
+            harness_.memos_bin.to_string_lossy().into_owned()
+        );
+        assert_eq!(captured.cwd, harness_.working_dir);
+        assert_eq!(
+            captured.envs.get("MEMOS_PORT").map(String::as_str),
+            Some("5230")
+        );
+        assert_eq!(captured.envs.get("CUSTOM_X").map(String::as_str), Some("1"));
+        assert!(!captured.stream_logs);
+        assert_eq!(
+            std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+            "4242"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_retries_after_failure_and_repairs_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // GIVEN a binary stub without the executable bit
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::set_permissions(&harness_.memos_bin, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod stub");
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        harness_
+            .state
+            .spawn_results
+            .lock()
+            .expect("spawn results lock")
+            .extend([Err(anyhow::anyhow!("boom")), Ok(4242)]);
+
+        // WHEN start runs THEN it repairs permissions and retries
+        let result = server.start(&Config::default()).await;
+
+        assert!(result.is_ok());
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["spawn".to_string(), "spawn".to_string()]
+        );
+        let mode = std::fs::metadata(&harness_.memos_bin)
+            .expect("binary stub metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        // AND the successful PID is saved
+        assert_eq!(
+            std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+            "4242"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_fails_after_two_attempts_without_pid_file() {
+        // GIVEN a spawn port that always fails
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        harness_
+            .state
+            .spawn_results
+            .lock()
+            .expect("spawn results lock")
+            .extend([
+                Err(anyhow::anyhow!("boom")),
+                Err(anyhow::anyhow!("boom again")),
+            ]);
+
+        // WHEN start runs THEN it gives up after the frozen two attempts
+        let result = server.start(&Config::default()).await;
+
+        assert!(result.is_err());
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["spawn".to_string(), "spawn".to_string()]
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test]
+    async fn start_unmanaged_is_noop() {
+        // GIVEN a remote target
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let server = bound(
+            &dir,
+            &harness_,
+            ServerTarget::Remote {
+                url: "https://example.com".into(),
+            },
+            previous_memos(),
+            false,
+        );
+
+        // WHEN start runs THEN nothing spawns
+        let result = server.start(&Config::default()).await;
+
+        assert!(result.is_ok());
+        assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn stop_runs_sequence_and_removes_pid() {
+        // GIVEN a PID file from a started server
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        *harness_
+            .state
+            .pid_file_to_observe
+            .lock()
+            .expect("observe lock") = Some(harness_.pid_file.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+        // WHEN stop runs THEN children die first, the PID file outlives
+        // the wait, and it is gone afterwards
+        server.stop().await;
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+        assert_eq!(
+            *harness_
+                .state
+                .pid_existed_during_wait
+                .lock()
+                .expect("observed lock"),
+            Some(true)
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test]
+    async fn stop_unmanaged_is_noop() {
+        // GIVEN a remote target with a stale PID file
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = bound(
+            &dir,
+            &harness_,
+            ServerTarget::Remote {
+                url: "https://example.com".into(),
+            },
+            previous_memos(),
+            false,
+        );
+
+        // WHEN stop runs THEN nothing is touched
+        server.stop().await;
+
+        assert_eq!(harness_.state.journal(), Vec::<String>::new());
+        assert!(harness_.pid_file.exists());
+    }
+
+    #[tokio::test]
+    async fn stop_before_start_cleans_stale_pid() {
+        // GIVEN a stale PID file and no start in this run
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+        // WHEN stop runs THEN the stale PID is still waited out and removed
+        server.stop().await;
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test]
+    async fn double_stop_runs_sequence_once() {
+        // GIVEN a PID file from a started server
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+        // WHEN stop runs twice THEN the sequence executes exactly once
+        server.stop().await;
+        server.stop().await;
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn start_after_stop_is_noop() {
+        // GIVEN a lifecycle that already stopped
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        server.stop().await;
+
+        // WHEN start runs THEN it quietly does nothing instead of
+        // respawning or surfacing an error during shutdown
+        let result = server.start(&Config::default()).await;
+
+        assert!(result.is_ok());
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn start_twice_spawns_once() {
+        // GIVEN a running managed server
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+        // WHEN start runs again THEN it is a no-op
+        assert!(server.start(&Config::default()).await.is_ok());
+        assert!(server.start(&Config::default()).await.is_ok());
+
+        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn stop_without_pid_file_skips_wait() {
+        // GIVEN no PID file, as after a failed start
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+        // WHEN stop runs THEN it kills children and does not wait on a PID
+        server.stop().await;
+
+        assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_stops_coalesce_to_one_sequence() {
+        // GIVEN a PID file and a gate holding the first stop inside its wait
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        *harness_.state.wait_gate.lock().expect("wait gate lock") = Some(gate.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_first = server.clone();
+        let first = tokio::spawn(async move {
+            server_first.stop().await;
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "wait_pid_exit:4242")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_second = server.clone();
+        let second = tokio::spawn(async move {
+            server_second.stop().await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // WHEN the gate releases THEN both stops finish after one sequence
+        gate.wait().await;
+        first.await.expect("first stop task");
+        second.await.expect("second stop task");
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_during_start_waits_then_stops_spawned_server() {
+        // GIVEN a spawn gate holding start inside the fake spawn
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *harness_.state.spawn_gate.lock().expect("spawn gate lock") = Some(gate.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_start = server.clone();
+        let start_handle = tokio::spawn(async move {
+            let config = Config::default();
+            server_start.start(&config).await
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "spawn")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_stop = server.clone();
+        let stop_handle = tokio::spawn(async move {
+            server_stop.stop().await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // THEN stop waits for the in-flight start instead of racing it
+        assert!(!stop_handle.is_finished());
+
+        // WHEN spawn is released THEN start finishes and stop runs after it
+        gate.wait();
+        let start_result = start_handle.await.expect("start task");
+        assert!(start_result.is_ok());
+        stop_handle.await.expect("stop task");
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "spawn".to_string(),
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string(),
+            ]
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_starts_spawn_once() {
+        // GIVEN a spawn gate holding the first start inside the fake spawn
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *harness_.state.spawn_gate.lock().expect("spawn gate lock") = Some(gate.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_first = server.clone();
+        let first = tokio::spawn(async move {
+            let config = Config::default();
+            server_first.start(&config).await
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "spawn")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_second = server.clone();
+        let second = tokio::spawn(async move {
+            let config = Config::default();
+            server_second.start(&config).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // WHEN spawn is released THEN both starts succeed after one spawn
+        gate.wait();
+        let first_result = first.await.expect("first start task");
+        let second_result = second.await.expect("second start task");
+
+        assert!(first_result.is_ok());
+        assert!(second_result.is_ok());
+        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
     }
 }

@@ -15,6 +15,12 @@ When running in standalone mode (no remote server configured), the system SHALL 
 - **WHEN** Memospot is launched
 - **THEN** it starts the Memos binary with appropriate environment variables and working directory
 
+#### Scenario: Shutdown requested before spawn completes
+
+- **WHEN** shutdown begins while the server spawn is in flight
+- **THEN** shutdown waits for startup to finish, then stops the server
+- **AND** no managed server is left running after shutdown
+
 ### Requirement: Graceful Server Shutdown
 
 The system SHALL stop managed Memos processes during app shutdown.
@@ -24,6 +30,12 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **WHEN** Memospot exits
 - **THEN** it terminates child processes for the managed Memos server
 - **AND** checkpoints SQLite WAL state and removes the PID file when possible
+
+#### Scenario: Repeated shutdown requests
+
+- **WHEN** shutdown is triggered more than once, concurrently or in sequence
+- **THEN** the stop sequence runs exactly once
+- **AND** later requests return after the first run finishes
 
 ### Requirement: Kill Orphaned Processes
 

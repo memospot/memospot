@@ -6,9 +6,9 @@ mod i18n;
 mod init;
 #[cfg(test)]
 mod installer_invariants;
+mod managed_server;
 mod memos_api;
 mod memos_log;
-mod memos_process;
 mod menu;
 #[cfg(target_os = "linux")]
 mod paste_image;
@@ -83,7 +83,10 @@ pub fn run() {
     apply_debug_overrides(&mut effective_memos);
 
     // Cleanup orphaned Memos processes using the effective startup port.
-    memos_process::find_and_kill_orphaned(&effective_memos, &memospot_data);
+    // Recovery runs here, before port resolution below replaces it.
+    let managed_memos_server =
+        crate::managed_server::ManagedMemosServer::system(memospot_data.clone());
+    managed_memos_server.recover_orphaned(&effective_memos);
 
     let effective_port = init::memos_port(&effective_memos);
     effective_memos.port = Some(effective_port);
@@ -207,8 +210,10 @@ pub fn run() {
 
     let maximized = current_config.memospot.window.maximized.unwrap_or_default();
     let config = ConfigStore::new(current_config, initial_config, config_path);
+    let managed_memos_server = managed_memos_server.bind(runtime.clone());
     let app_state = AppState {
         runtime,
+        managed_memos_server,
         config: config.clone(),
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
@@ -217,11 +222,13 @@ pub fn run() {
     };
 
     if app_state.runtime.active_server.target.is_managed() {
-        let runtime = app_state.runtime.clone();
-        let current = app_state.config.snapshot().current;
+        let managed_memos_server_ = app_state.managed_memos_server.clone();
+        let runtime_ = app_state.runtime.clone();
+        let current_ = app_state.config.snapshot().current;
         async_runtime::spawn(async move {
-            init::migrate_database(&current, &runtime.paths).await;
-            memos_process::spawn(&runtime, &current)
+            init::migrate_database(&current_, &runtime_.paths).await;
+            managed_memos_server_
+                .start(&current_)
                 .await
                 .expect_dialog(fl!("panic-failed-to-spawn-memos"));
         });
