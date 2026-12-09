@@ -5,6 +5,9 @@
 
 pub(crate) mod store;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use store::ConfigStore;
 
 use crate::remote::{RemoteUrlErrorKind, ServerTarget};
