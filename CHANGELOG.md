@@ -22,6 +22,12 @@ Security: in case of vulnerabilities.
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-09
+
+### Fixed
+
+- (Windows) Fixed startup failing to reopen the existing database.
+
 ## [1.0.6] - 2026-12-04
 
 ### Added
@@ -362,7 +368,8 @@ Security: in case of vulnerabilities.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/memospot/memospot/compare/v1.0.6...HEAD
+[Unreleased]: https://github.com/memospot/memospot/compare/v1.0.7...HEAD
+[1.0.7]: https://github.com/memospot/memospot/releases/tag/v1.0.7
 [1.0.6]: https://github.com/memospot/memospot/releases/tag/v1.0.6
 [1.0.5]: https://github.com/memospot/memospot/releases/tag/v1.0.5
 [1.0.4]: https://github.com/memospot/memospot/releases/tag/v1.0.4
