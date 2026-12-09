@@ -656,13 +656,21 @@ mod tests {
             }
         }
 
+        /// The file (or path) this scenario's store persists to.
+        fn config_file(self, dir: &TempDir) -> PathBuf {
+            match self {
+                Self::PersistenceFailure => dir.path().to_path_buf(),
+                _ => dir.path().join("memospot.yaml"),
+            }
+        }
+
         fn store(self, dir: &TempDir) -> ConfigStore {
             match self {
                 Self::InvalidRemote => remote_store(dir, true, "https://example.com/"),
                 Self::PersistenceFailure => ConfigStore::new(
                     Config::default(),
                     Config::default(),
-                    dir.path().to_path_buf(),
+                    self.config_file(dir),
                 ),
                 _ => default_store(dir),
             }
@@ -690,22 +698,86 @@ mod tests {
             }
         }
 
-        /// Expected `(restart_required, locale_changed)` when the commit succeeds.
-        fn expected_classification(self) -> Option<(bool, bool)> {
+        /// Expected outcome, stated independently of either commit entry.
+        fn expected(self) -> Expected {
             match self {
-                Self::Theme => Some((false, false)),
-                Self::Restart => Some((true, false)),
-                Self::Locale => Some((false, true)),
-                Self::InvalidRemote | Self::PersistenceFailure => None,
+                Self::Theme => Expected::Committed {
+                    restart_required: false,
+                    locale_changed: false,
+                },
+                Self::Restart => Expected::Committed {
+                    restart_required: true,
+                    locale_changed: false,
+                },
+                Self::Locale => Expected::Committed {
+                    restart_required: false,
+                    locale_changed: true,
+                },
+                Self::InvalidRemote => Expected::Rejected(ErrorKind::InvalidConfig),
+                Self::PersistenceFailure => Expected::Rejected(ErrorKind::Persistence),
             }
         }
     }
 
-    fn error_kind(error: &ConfigError) -> &'static str {
-        match error {
-            ConfigError::InvalidPatch(_) => "invalid patch",
-            ConfigError::InvalidConfig(_) => "invalid config",
-            ConfigError::Persistence(_) => "persistence",
+    /// Externally visible class of a rejected commit.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum ErrorKind {
+        InvalidPatch,
+        InvalidConfig,
+        Persistence,
+    }
+
+    impl ErrorKind {
+        fn of(error: &ConfigError) -> Self {
+            match error {
+                ConfigError::InvalidPatch(_) => Self::InvalidPatch,
+                ConfigError::InvalidConfig(_) => Self::InvalidConfig,
+                ConfigError::Persistence(_) => Self::Persistence,
+            }
+        }
+    }
+
+    /// Expected outcome of one scenario, independent of the commit entry.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Expected {
+        Committed {
+            restart_required: bool,
+            locale_changed: bool,
+        },
+        Rejected(ErrorKind),
+    }
+
+    fn assert_entry_outcome(
+        expected: Expected,
+        outcome: &Result<ConfigUpdate, ConfigError>,
+        scenario: &str,
+        entry: &str,
+    ) {
+        match (expected, outcome) {
+            (
+                Expected::Committed {
+                    restart_required,
+                    locale_changed,
+                },
+                Ok(update),
+            ) => assert_eq!(
+                (update.result.restart_required, update.locale_changed),
+                (restart_required, locale_changed),
+                "{scenario} ({entry}): classification"
+            ),
+            (Expected::Committed { .. }, Err(error)) => {
+                panic!("{scenario} ({entry}): expected a commit, got {error:?}")
+            }
+            (Expected::Rejected(kind), Err(error)) => {
+                assert_eq!(
+                    ErrorKind::of(error),
+                    kind,
+                    "{scenario} ({entry}): error kind"
+                );
+            }
+            (Expected::Rejected(kind), Ok(update)) => {
+                panic!("{scenario} ({entry}): expected {kind:?}, got {update:?}")
+            }
         }
     }
 
@@ -717,6 +789,7 @@ mod tests {
             let typed_dir = TempDir::new().expect("tempdir");
             let patched = scenario.store(&patch_dir);
             let typed = scenario.store(&typed_dir);
+            let before = patched.snapshot();
 
             // WHEN the same change goes through each entry
             let patch_outcome = patched.apply_patch_and_persist(&scenario.patch()).await;
@@ -724,51 +797,103 @@ mod tests {
                 .update_and_persist(|config| scenario.apply(config))
                 .await;
 
-            // THEN both entries agree on the outcome, memory, and disk
-            match (patch_outcome, typed_outcome) {
+            // THEN each entry matches the independently stated expectation
+            assert_entry_outcome(
+                scenario.expected(),
+                &patch_outcome,
+                scenario.name(),
+                "patch",
+            );
+            assert_entry_outcome(
+                scenario.expected(),
+                &typed_outcome,
+                scenario.name(),
+                "typed",
+            );
+
+            // AND the entries agree with each other
+            match (&patch_outcome, &typed_outcome) {
                 (Ok(patch_update), Ok(typed_update)) => {
                     assert_eq!(patch_update, typed_update, "{}: update", scenario.name());
-                    if let Some((restart_required, locale_changed)) =
-                        scenario.expected_classification()
-                    {
-                        assert_eq!(
-                            (
-                                patch_update.result.restart_required,
-                                patch_update.locale_changed
-                            ),
-                            (restart_required, locale_changed),
-                            "{}: classification",
-                            scenario.name()
-                        );
-                    }
                 }
                 (Err(patch_error), Err(typed_error)) => {
                     assert_eq!(
-                        error_kind(&patch_error),
-                        error_kind(&typed_error),
+                        ErrorKind::of(patch_error),
+                        ErrorKind::of(typed_error),
                         "{}: error",
                         scenario.name()
                     );
                 }
-                (patch_outcome, typed_outcome) => panic!(
+                _ => panic!(
                     "{}: entries diverged: patch={patch_outcome:?}, typed={typed_outcome:?}",
                     scenario.name()
                 ),
             }
+
+            // AND memory holds the expected publish state
             assert_eq!(
                 patched.snapshot(),
                 typed.snapshot(),
                 "{}: memory",
                 scenario.name()
             );
-            let patch_file = patch_dir.path().join("memospot.yaml");
-            let typed_file = typed_dir.path().join("memospot.yaml");
-            assert_eq!(
-                std::fs::read_to_string(&patch_file).ok(),
-                std::fs::read_to_string(&typed_file).ok(),
-                "{}: disk",
-                scenario.name()
-            );
+            match scenario.expected() {
+                Expected::Committed { .. } => {
+                    assert_ne!(patched.snapshot(), before, "{}: publish", scenario.name());
+                }
+                Expected::Rejected(_) => {
+                    assert_eq!(
+                        patched.snapshot(),
+                        before,
+                        "{}: no publish",
+                        scenario.name()
+                    );
+                }
+            }
+
+            // AND the configured file holds the expected disk state
+            let patch_file = scenario.config_file(&patch_dir);
+            let typed_file = scenario.config_file(&typed_dir);
+            match scenario.expected() {
+                Expected::Committed { .. } => {
+                    let patch_disk = std::fs::read_to_string(&patch_file)
+                        .expect("patch entry should persist");
+                    let typed_disk = std::fs::read_to_string(&typed_file)
+                        .expect("typed entry should persist");
+                    let patch_saved: Config = serde_saphyr::from_str(&patch_disk)
+                        .expect("patch disk config should parse");
+                    let typed_saved: Config = serde_saphyr::from_str(&typed_disk)
+                        .expect("typed disk config should parse");
+                    assert_eq!(
+                        patch_saved,
+                        *patched.snapshot().current,
+                        "{}: patch disk",
+                        scenario.name()
+                    );
+                    assert_eq!(
+                        typed_saved,
+                        *typed.snapshot().current,
+                        "{}: typed disk",
+                        scenario.name()
+                    );
+                }
+                Expected::Rejected(_) => {
+                    // A directory target is rejected before any write, so only
+                    // the non-directory rejection has observable disk state.
+                    if matches!(scenario, EntryScenario::InvalidRemote) {
+                        for (entry, dir) in [("patch", &patch_dir), ("typed", &typed_dir)] {
+                            assert!(
+                                std::fs::read_dir(dir.path())
+                                    .expect("tempdir")
+                                    .next()
+                                    .is_none(),
+                                "{}: {entry} entry left artifacts",
+                                scenario.name()
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
