@@ -165,6 +165,17 @@ jobs:
             clippy-sarif@0.8.0
             sarif-fmt@0.8.0
 
+      # install-action extracts its Windows archives with Info-ZIP `unzip`,
+      # which is not on PATH on Windows runners (it only auto-installs it
+      # on Linux). Ensure it exists before any install-action use.
+      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' }}
+        name: "Ensure unzip (required by install-action)"
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
       # Cheap upstream-binary detector: probe with the compile strategy
       # disabled, so binstall can only download, never build. Exit 0 means a
       # prebuilt Windows binary now exists (installed by the probe itself, so
