@@ -262,14 +262,7 @@ pub fn reset_zoom<R: Runtime>(app: AppHandle<R>) {
 
 #[command]
 pub fn toggle_menu_bar<R: Runtime>(app: AppHandle<R>) {
-    use tauri::Manager;
-    if let Some(main_window) = app.get_webview_window(crate::window::Window::Main.into()) {
-        match main_window.is_menu_visible() {
-            Ok(true) => main_window.hide_menu().ok(),
-            Ok(false) => main_window.show_menu().ok(),
-            Err(_) => None,
-        };
-    }
+    crate::event::toggle_menu_bar(&app);
 }
 
 #[command]
