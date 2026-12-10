@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     Каталог резервной копии недоступен для записи!
     { $dir }
+    { $error }
 panic-config-error =
     Пожалуйста, исправьте файл конфигурации
     вручную и перезапустите приложение.
@@ -60,6 +61,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     Файл конфигурации недоступен для записи!
     { $file }
+    { $error }
 panic-config-parse-error = Фатальная ошибка при разборе файла конфигурации
 panic-config-unable-to-backup = Не удалось создать резервную копию текущего файла конфигурации
 panic-config-unable-to-create = Не удалось создать файл конфигурации
@@ -70,9 +72,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     Каталог данных недоступен для записи!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     Файл базы данных недоступен для записи!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Не удалось закрыть соединение с базой данных
 panic-failed-to-connect-to-database = Не удалось подключиться к базе данных
 panic-failed-to-create-data-directory =
