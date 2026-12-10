@@ -110,6 +110,10 @@ impl WindowStateQueue {
     /// Wait until queued runtime-owned window updates have been merged.
     pub async fn flush(&self) {
         loop {
+            // Keep creation above the flag checks: `notified()` snapshots tokio's
+            // `notify_waiters` generation, guaranteeing delivery of a racing
+            // broadcast on first poll, before registration.
+            // <https://docs.rs/tokio/latest/tokio/sync/struct.Notify.html#method.notified>
             let notified = self.notify.notified();
             let has_pending = self
                 .pending
