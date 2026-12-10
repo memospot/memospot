@@ -29,7 +29,6 @@ homedir = { path = "../homedir" }
 migration = { path = "../migration" }
 portpicker = { path = "../portpicker" }
 sidecar = { path = "../sidecar" }
-writable = { path = "../writable" }
 
 anyhow = { workspace = true }
 async_zip = { workspace = true, features = ["zstd", "tokio-fs"] }

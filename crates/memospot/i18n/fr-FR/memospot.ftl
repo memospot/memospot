@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     Le répertoire de sauvegarde n'est pas accessible en écriture !
     { $dir }
+    { $error }
 panic-config-error =
     Veuillez corriger le fichier de configuration
     manuellement et redémarrer l'application.
@@ -60,6 +61,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     Le fichier de configuration n'est pas accessible en écriture !
     { $file }
+    { $error }
 panic-config-parse-error = Erreur fatale lors de l'analyse du fichier de configuration
 panic-config-unable-to-backup = Échec de la sauvegarde du fichier de configuration actuel
 panic-config-unable-to-create = Impossible de créer le fichier de configuration
@@ -70,9 +72,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     Le répertoire des données n'est pas accessible en écriture !
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     Le fichier de la base de données n'est pas accessible en écriture !
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Impossible de fermer la connexion à la base de données
 panic-failed-to-connect-to-database = Impossible de se connecter à la base de données
 panic-failed-to-create-data-directory =

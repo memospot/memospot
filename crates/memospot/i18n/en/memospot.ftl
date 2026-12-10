@@ -43,6 +43,7 @@ panic-backup-directory-is-a-file = Backup directory exists as a file!
     { $dir }
 panic-backup-directory-is-not-writable = Backup directory is not writable!
     { $dir }
+    { $error }
 panic-config-error = Please, fix the configuration file
     manually and restart the application.
 panic-config-is-not-a-file = Provided configuration path is a directory.
@@ -50,6 +51,7 @@ panic-config-is-not-a-file = Provided configuration path is a directory.
     { $path }
 panic-config-is-not-writable = Configuration file is not writable!
     { $file }
+    { $error }
 panic-config-parse-error = Fatal error while parsing the configuration file
 panic-config-unable-to-backup = Failed to backup the current configuration file
 panic-config-unable-to-create = Unable to create configuration file
@@ -58,8 +60,10 @@ panic-data-directory-is-a-file = Data directory exists as a file!
     { $dir }
 panic-data-directory-is-not-writable = Data directory is not writable!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable = Database file is not writable!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Failed to close database connection
 panic-failed-to-connect-to-database = Failed to connect to the database
 panic-failed-to-create-data-directory = Failed to create data directory!

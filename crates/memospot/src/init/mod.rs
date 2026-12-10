@@ -5,6 +5,7 @@ mod environment;
 mod logging;
 mod setup;
 mod webview;
+mod writable;
 
 pub use environment::set_env_vars;
 pub use logging::setup_logger;

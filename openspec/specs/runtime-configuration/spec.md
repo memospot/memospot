@@ -18,7 +18,7 @@ The system SHALL ensure `memospot.yaml` exists and is writable during startup.
 #### Scenario: Config path cannot be used
 
 - **WHEN** the config path is a directory or the file is not writable
-- **THEN** startup reports the error
+- **THEN** startup reports the error, including the reason a non-writable file cannot be written
 
 ### Requirement: Recover From Malformed Config
 
@@ -42,7 +42,7 @@ The system SHALL ensure the Memospot data directory exists as a writable directo
 #### Scenario: Data directory is not writable
 
 - **WHEN** the Memospot data directory is not writable
-- **THEN** startup reports the error
+- **THEN** startup reports the error and the reason the directory is not writable
 
 #### Scenario: Data directory is a file
 

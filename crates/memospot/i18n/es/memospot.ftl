@@ -43,6 +43,7 @@ panic-backup-directory-is-a-file = ¡El directorio de respaldo existe como archi
     { $dir }
 panic-backup-directory-is-not-writable = ¡El directorio de respaldo no tiene permisos de escritura!
     { $dir }
+    { $error }
 panic-config-error = Por favor, corrija el archivo de configuración
     y reinicie la aplicación.
 panic-config-is-not-a-file = La ruta de configuración proporcionada es un directorio.
@@ -50,6 +51,7 @@ panic-config-is-not-a-file = La ruta de configuración proporcionada es un direc
     { $path }
 panic-config-is-not-writable = ¡El archivo de configuración no tiene permisos de escritura!
     { $file }
+    { $error }
 panic-config-parse-error = Error fatal al analizar el archivo de configuración
 panic-config-unable-to-backup = Error al respaldar el archivo de configuración actual
 panic-config-unable-to-create = No se pudo crear el archivo de configuración
@@ -58,8 +60,10 @@ panic-data-directory-is-a-file = ¡El directorio de datos existe como archivo!
     { $dir }
 panic-data-directory-is-not-writable = ¡El directorio de datos no tiene permisos de escritura!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable = ¡El archivo de base de datos no tiene permisos de escritura!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Error al cerrar la conexión de base de datos
 panic-failed-to-connect-to-database = Error al conectar a la base de datos
 panic-failed-to-create-data-directory = ¡Error al crear el directorio de datos!
