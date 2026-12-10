@@ -1,3 +1,4 @@
+use super::writable::check_writable;
 /// Configuration and path setup.
 ///
 /// Ensures data directories, configuration file, database files,
@@ -17,7 +18,6 @@ use std::env::consts::OS;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::time::Instant;
-use writable::PathExt;
 
 /// Ensure that data directory exists and is writable.
 pub fn data_path(app_name: &str) -> PathBuf {
@@ -43,10 +43,11 @@ pub fn data_path(app_name: &str) -> PathBuf {
         ));
     }
 
-    if !&data_path.is_writable() {
+    if let Err(error) = check_writable(&data_path) {
         panic_dialog!(fl!(
             "panic-data-directory-is-not-writable",
-            dir = data_path.to_string_lossy()
+            dir = data_path.to_string_lossy(),
+            error = error.to_string()
         ));
     }
     data_path
@@ -139,10 +140,11 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
         ));
     }
 
-    if !&path.is_writable() {
+    if let Err(error) = check_writable(&path) {
         panic_dialog!(fl!(
             "panic-backup-directory-is-not-writable",
-            dir = path.to_string_lossy()
+            dir = path.to_string_lossy(),
+            error = error.to_string()
         ));
     }
 
@@ -176,10 +178,11 @@ pub fn database(memos: &Memos, memos_data: &Path) -> PathBuf {
             }
             continue;
         }
-        if !&file.is_writable() {
+        if let Err(error) = check_writable(&file) {
             panic_dialog!(fl!(
                 "panic-database-file-is-not-writable",
-                file = file.to_string_lossy()
+                file = file.to_string_lossy(),
+                error = error.to_string()
             ));
         }
     }
@@ -284,10 +287,11 @@ pub fn config(config_path: &PathBuf) -> Config {
         ));
     }
 
-    if !config_path.is_writable() {
+    if let Err(error) = check_writable(config_path) {
         panic_dialog!(fl!(
             "panic-config-is-not-writable",
-            file = config_path.to_string_lossy()
+            file = config_path.to_string_lossy(),
+            error = error.to_string()
         ));
     }
 
