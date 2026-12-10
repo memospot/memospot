@@ -555,6 +555,7 @@ mod managed_server_tests {
     use crate::remote::ServerTarget;
     use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
     use config::{Config, Memos};
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
     use std::collections::{HashMap, VecDeque};
     use std::future::Future;
     use std::path::PathBuf;
@@ -572,18 +573,20 @@ mod managed_server_tests {
     }
 
     #[derive(Default)]
-    struct FakeState {
+    pub(super) struct FakeState {
         journal: Mutex<Vec<String>>,
         spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
         specs: Mutex<Vec<CapturedSpawn>>,
         pid_file_to_observe: Mutex<Option<PathBuf>>,
         pid_existed_during_wait: Mutex<Option<bool>>,
+        pub(super) config_file_to_observe: Mutex<Option<PathBuf>>,
+        pub(super) config_during_kill_children: Mutex<Option<Option<String>>>,
         spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
         wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     }
 
     impl FakeState {
-        fn journal(&self) -> Vec<String> {
+        pub(super) fn journal(&self) -> Vec<String> {
             self.journal.lock().expect("journal lock").clone()
         }
 
@@ -628,6 +631,19 @@ mod managed_server_tests {
 
         fn kill_children(&self) {
             self.state.record("kill_children".into());
+            if let Some(path) = self
+                .state
+                .config_file_to_observe
+                .lock()
+                .expect("observe lock")
+                .clone()
+            {
+                *self
+                    .state
+                    .config_during_kill_children
+                    .lock()
+                    .expect("witness lock") = Some(std::fs::read_to_string(&path).ok());
+            }
         }
 
         fn kill_pid(&self, pid: u32) -> PortFuture<'_> {
@@ -677,15 +693,15 @@ mod managed_server_tests {
         }
     }
 
-    struct Harness {
-        state: Arc<FakeState>,
+    pub(super) struct Harness {
+        pub(super) state: Arc<FakeState>,
         data_dir: PathBuf,
-        pid_file: PathBuf,
+        pub(super) pid_file: PathBuf,
         working_dir: PathBuf,
         memos_bin: PathBuf,
     }
 
-    fn harness(dir: &TempDir) -> Harness {
+    pub(super) fn harness(dir: &TempDir) -> Harness {
         let root = dir.path();
         let data_dir = root.join("memospot-data");
         let working_dir = root.join("working");
@@ -702,13 +718,13 @@ mod managed_server_tests {
         }
     }
 
-    fn managed_target() -> ServerTarget {
+    pub(super) fn managed_target() -> ServerTarget {
         ServerTarget::Managed {
             url: "http://localhost:5230/".into(),
         }
     }
 
-    fn runtime_for(
+    pub(super) fn runtime_for(
         dir: &TempDir,
         harness_: &Harness,
         target: ServerTarget,
@@ -746,7 +762,7 @@ mod managed_server_tests {
         )
     }
 
-    fn bound(
+    pub(super) fn bound(
         dir: &TempDir,
         harness_: &Harness,
         target: ServerTarget,
@@ -998,6 +1014,91 @@ mod managed_server_tests {
         assert!(!harness_.pid_file.exists());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_checkpoints_wal_into_main_database() {
+        // GIVEN a WAL database whose only copy of a row lives in the
+        // WAL of a still-open writer connection, as left behind by a
+        // killed server process
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let db_file = dir.path().join("memos.db");
+        let wal_file = db_file.with_extension("db-wal");
+        std::fs::write(&db_file, b"").expect("create database file");
+        let writer = crate::sqlite::get_database_connection(&db_file)
+            .await
+            .expect("writer connection");
+        writer
+            .execute_unprepared("PRAGMA journal_mode=WAL;")
+            .await
+            .expect("enable WAL");
+        writer
+            .execute_unprepared("CREATE TABLE notes (body TEXT NOT NULL);")
+            .await
+            .expect("create table");
+        writer
+            .execute_unprepared("INSERT INTO notes (body) VALUES ('checkpoint-probe-row');")
+            .await
+            .expect("insert row");
+        let main_db_bytes = std::fs::read(&db_file).expect("main database file");
+        assert!(
+            !main_db_bytes
+                .windows(b"checkpoint-probe-row".len())
+                .any(|window| window == b"checkpoint-probe-row"),
+            "row should live only in the WAL before stop"
+        );
+        assert!(
+            std::fs::metadata(&wal_file).expect("WAL file").len() > 0,
+            "WAL should be non-empty before stop"
+        );
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let stop_task = tokio::spawn(async move {
+            server.stop().await;
+        });
+
+        // WHEN stop runs THEN it truncates the WAL while the writer
+        // is still open, which only its checkpoint step can do
+        let mut wal_truncated = false;
+        for _ in 0..500 {
+            if matches!(std::fs::metadata(&wal_file), Ok(metadata) if metadata.len() == 0) {
+                wal_truncated = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        writer.close().await.expect("close writer");
+        stop_task.await.expect("stop task");
+
+        assert!(
+            wal_truncated,
+            "stop should truncate the WAL while the writer is still open"
+        );
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+        assert!(!harness_.pid_file.exists());
+
+        // THEN the row is readable from the main database afterwards
+        let connection = crate::sqlite::get_database_connection(&db_file)
+            .await
+            .expect("reopen database");
+        let row = connection
+            .query_one_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT body FROM notes",
+            ))
+            .await
+            .expect("query notes")
+            .expect("inserted row should be present");
+        let body: String = row.try_get("", "body").expect("body column");
+        assert_eq!(body, "checkpoint-probe-row");
+        connection.close().await.expect("close reopened database");
+    }
+
     #[tokio::test]
     async fn stop_unmanaged_is_noop() {
         // GIVEN a remote target with a stale PID file
@@ -1246,5 +1347,99 @@ mod managed_server_tests {
         assert!(first_result.is_ok());
         assert!(second_result.is_ok());
         assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+    }
+}
+
+mod exit_cleanup_tests {
+    use super::managed_server_tests::{bound, harness, managed_target, runtime_for};
+    use crate::event::flush_persist_and_stop;
+    use crate::runtime_config::{AppState, ConfigStore, PasteImageState};
+    use crate::window_state::{WindowState, WindowStateQueue};
+    use config::{Config, Memos};
+    use std::sync::{Arc, RwLock};
+    use tauri::Manager;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn exit_cleanup_persists_config_before_stopping_server() {
+        // GIVEN a mock app with a changed theme, queued window
+        // geometry, and a server whose stop steps witness the
+        // config file at kill time
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let config_file = dir.path().join("memospot.yaml");
+        *harness_
+            .state
+            .config_file_to_observe
+            .lock()
+            .expect("observe lock") = Some(config_file.clone());
+        let mut current = Config::default();
+        current.memospot.window.theme = Some("dark".to_string());
+        let store = ConfigStore::new(current.clone(), Config::default(), config_file.clone());
+        let window_states = WindowStateQueue::new(store.clone(), false);
+        window_states.queue(WindowState {
+            maximized: false,
+            width: 1440,
+            height: 900,
+            x: 42,
+            y: 24,
+        });
+        let app_state = AppState {
+            runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
+            managed_memos_server: bound(
+                &dir,
+                &harness_,
+                managed_target(),
+                Memos::default(),
+                false,
+            ),
+            config: store,
+            memos_version: Arc::new(RwLock::new(None)),
+            zoom_level: Arc::new(RwLock::new(1.0)),
+            window_states,
+            paste: PasteImageState::default(),
+        };
+        let app = mock_builder()
+            .manage(app_state)
+            .build(mock_context(noop_assets()))
+            .expect("mock app should build");
+
+        // WHEN exit cleanup flushes, persists, and stops
+        let state = app.state::<AppState>();
+        flush_persist_and_stop(&state).await;
+
+        // THEN the config file already held the flushed geometry and
+        // the changed theme when the server stop began
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+        let config_during_stop = harness_
+            .state
+            .config_during_kill_children
+            .lock()
+            .expect("witness lock")
+            .clone()
+            .expect("config witness should be recorded at server stop")
+            .expect("config file should exist before server stop");
+        let config_during_stop: Config =
+            serde_saphyr::from_str(&config_during_stop).expect("witness config should parse");
+        let on_disk: Config = serde_saphyr::from_str(
+            &std::fs::read_to_string(&config_file).expect("config file should exist"),
+        )
+        .expect("on-disk config should parse");
+        let mut expected = current;
+        expected.memospot.window.width = Some(1440);
+        expected.memospot.window.height = Some(900);
+        expected.memospot.window.x = Some(42);
+        expected.memospot.window.y = Some(24);
+
+        assert_eq!(config_during_stop, expected);
+        assert_eq!(on_disk, expected);
     }
 }
