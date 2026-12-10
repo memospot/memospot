@@ -48,7 +48,12 @@ mod resource {
 use resource::Entity as Resource;
 
 #[derive(DeriveMigrationName)]
-pub struct Migration;
+pub struct Migration {
+    /// Known absolute prefixes to strip, built by the caller-supplied
+    /// resolved data directories plus legacy constants (see
+    /// [`crate::Migrator::new`]).
+    pub resource_paths: Vec<String>,
+}
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
@@ -87,8 +92,13 @@ impl MigrationTrait for Migration {
                     .add(resource::Column::Blob.is_null())
                     .add(resource::Column::InternalPath.is_not_null())
                     .add(resource::Column::InternalPath.ne(""))
-                    .not()
-                    .add(resource::Column::InternalPath.starts_with("assets/")),
+                    // `not()` negates the whole condition it is called on,
+                    // so the negated predicate needs its own sub-condition.
+                    .add(
+                        Condition::all()
+                            .not()
+                            .add(resource::Column::InternalPath.starts_with("assets/")),
+                    ),
             )
             .all(db)
             .await?;
@@ -104,13 +114,13 @@ impl MigrationTrait for Migration {
         };
         let log_interval = total_resources / log_step;
 
-        let paths: Vec<String> = resource_path::build_path_list();
+        let paths = &self.resource_paths;
 
         let mut migrated_count = 0;
         let transaction = db.begin().await?;
         for resource in resources {
             let mut new_path =
-                resource_path::strip_known_prefix(&resource.internal_path, &paths);
+                resource_path::strip_known_prefix(&resource.internal_path, paths);
 
             // Fall back: strip everything before "/assets/".
             if new_path.contains("/assets/")

@@ -1,8 +1,9 @@
 //! Lifecycle of the Managed Memos server.
 //!
 //! One module owns orphan recovery, spawn, and shutdown: the ordering
-//! between PID bookkeeping, process termination, and the SQLite
-//! checkpoint lives here, behind injected process and ping ports.
+//! between database migration, PID bookkeeping, process termination,
+//! and the SQLite checkpoint lives here, behind injected migration,
+//! process, and ping ports.
 //! Callers cross one seam: recover at startup, bind the runtime
 //! snapshot once, then start and stop through the bound handle.
 
@@ -20,19 +21,19 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::async_runtime;
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 use url::Url;
 
 mod adapters;
 #[cfg(test)]
 pub(crate) use adapters::PortFuture;
-pub(crate) use adapters::{PingPort, ProcessPort, SpawnSpec};
-use adapters::{ProductionPingPort, ProductionProcessPort};
+pub(crate) use adapters::{MigrationPort, PingPort, ProcessPort, SpawnSpec};
+use adapters::{ProductionMigrationPort, ProductionPingPort, ProductionProcessPort};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LifecycleState {
@@ -45,10 +46,42 @@ enum LifecycleState {
 
 struct Inner {
     memospot_data: PathBuf,
+    migration: Arc<dyn MigrationPort>,
     process: Arc<dyn ProcessPort>,
     ping: Arc<dyn PingPort>,
+    // `std` mutex, held only briefly and never across an await, so the
+    // starting guard below can release the claim from `Drop`.
     state: Mutex<LifecycleState>,
     changed: Notify,
+}
+
+/// Releases the starting claim when the claiming call returns or unwinds.
+///
+/// Migration failures panic through setup dialogs; without this guard the
+/// unwind would strand the lifecycle in `Starting` and a concurrent stop
+/// would wait forever. The guard is also the single owner of the
+/// spawn-exhausted reset: resetting inline at the failure site would let
+/// a retrying waiter reclaim `Starting` before this drop, and the drop
+/// would then clobber the new claim. On the success path the state has
+/// already left `Starting`, so the guard is a no-op there.
+struct StartingGuard {
+    server: ManagedMemosServer,
+}
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .server
+            .inner
+            .state
+            .lock()
+            .expect("lifecycle state lock poisoned");
+        if *state == LifecycleState::Starting {
+            *state = LifecycleState::NotStarted;
+        }
+        drop(state);
+        self.server.inner.changed.notify_waiters();
+    }
 }
 
 /// Unbound Managed Memos server lifecycle handle.
@@ -66,6 +99,7 @@ impl ManagedMemosServer {
     pub fn system(memospot_data: PathBuf) -> Self {
         Self::with_ports(
             memospot_data,
+            Arc::new(ProductionMigrationPort),
             Arc::new(ProductionProcessPort),
             Arc::new(ProductionPingPort),
         )
@@ -73,12 +107,14 @@ impl ManagedMemosServer {
 
     pub(crate) fn with_ports(
         memospot_data: PathBuf,
+        migration: Arc<dyn MigrationPort>,
         process: Arc<dyn ProcessPort>,
         ping: Arc<dyn PingPort>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 memospot_data,
+                migration,
                 process,
                 ping,
                 state: Mutex::new(LifecycleState::NotStarted),
@@ -147,6 +183,30 @@ impl ManagedMemosServer {
             runtime,
         }
     }
+
+    /// Wait until the lifecycle state no longer satisfies `should_wait`.
+    ///
+    /// Each iteration registers for the next state change before
+    /// rechecking the state under the lock, so a transition racing
+    /// the recheck either is observed by it or wakes the registration:
+    /// no lost wakeup. No lock guard is live across the await.
+    async fn wait_until(&self, should_wait: impl Fn(LifecycleState) -> bool) {
+        loop {
+            let notified = self.inner.changed.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            if !should_wait(
+                *self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("lifecycle state lock poisoned"),
+            ) {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 /// Managed Memos server lifecycle bound to the startup runtime snapshot.
@@ -160,42 +220,72 @@ pub struct BoundManagedMemosServer {
 }
 
 impl BoundManagedMemosServer {
-    /// Spawn the Managed Memos server and save its PID file.
+    /// Migrate the database, spawn the Managed Memos server, and save
+    /// its PID file.
     ///
-    /// Preconditions: recovery ran at startup and database migration
-    /// already ran in the calling task. No-op when the target is not
+    /// Preconditions: recovery ran at startup. Database migration runs
+    /// inside this call, before the first spawn attempt and while the
+    /// lifecycle is in its starting state, so a concurrent stop waits
+    /// for migration and the spawn to finish before stopping: shutdown
+    /// never exits mid-migration. No-op when the target is not
     /// managed, when already running, or when shutdown has begun or
     /// finished. Concurrent start calls wait for the in-flight
-    /// attempt; if that attempt fails, a waiter may retry itself.
+    /// attempt; if that attempt fails, a waiter may retry itself,
+    /// re-running the now-settled migration check.
     ///
     /// Errors only when both spawn attempts fail. PID save failure
     /// is logged inside and still returns success, matching prior
     /// behavior. Success does not mean API readiness; readiness
-    /// probing stays outside.
+    /// probing stays outside. A migration panic propagates to the
+    /// caller; the starting claim is released on drop, so a waiting
+    /// stop proceeds instead of hanging.
     pub async fn start(&self, config: &Config) -> Result<()> {
         if !self.runtime.active_server.target.is_managed() {
             return Ok(());
         }
         loop {
-            let mut state = self.server.inner.state.lock().await;
-            match *state {
-                LifecycleState::Running
-                | LifecycleState::Stopping
-                | LifecycleState::Stopped => return Ok(()),
-                LifecycleState::Starting => {
-                    let notified = self.server.inner.changed.notified();
-                    tokio::pin!(notified);
-                    let _ = notified.as_mut().enable();
-                    drop(state);
-                    notified.await;
-                    continue;
+            // The lock scope ends before any await: `std` guards are
+            // not `Send`, and the futures spun from here must be.
+            let (claimed, busy) = {
+                let mut state = self
+                    .server
+                    .inner
+                    .state
+                    .lock()
+                    .expect("lifecycle state lock poisoned");
+                match *state {
+                    LifecycleState::Running
+                    | LifecycleState::Stopping
+                    | LifecycleState::Stopped => return Ok(()),
+                    LifecycleState::Starting => (false, true),
+                    LifecycleState::NotStarted => {
+                        *state = LifecycleState::Starting;
+                        (true, false)
+                    }
                 }
-                LifecycleState::NotStarted => {
-                    *state = LifecycleState::Starting;
-                    break;
-                }
+            };
+            if claimed {
+                break;
             }
+            debug_assert!(busy);
+            self.server
+                .wait_until(|state| state == LifecycleState::Starting)
+                .await;
         }
+
+        // Released on return or unwind (a migration panic propagates
+        // through here), so stop never waits on a dead start.
+        let _starting_guard = StartingGuard {
+            server: self.server.clone(),
+        };
+
+        // Migration runs under the starting state claimed above, so
+        // stop waits for it exactly as it waits for the spawn below.
+        self.server
+            .inner
+            .migration
+            .migrate(config, &self.runtime.paths)
+            .await;
 
         let runtime = &self.runtime;
         let env_vars: HashMap<String, String> = prepare_env(runtime);
@@ -221,7 +311,12 @@ impl BoundManagedMemosServer {
                     let pid_file = runtime.paths.memospot_data.join("memos.pid");
                     save_pid_file(pid, &pid_file).await;
                     {
-                        let mut state = self.server.inner.state.lock().await;
+                        let mut state = self
+                            .server
+                            .inner
+                            .state
+                            .lock()
+                            .expect("lifecycle state lock poisoned");
                         if *state == LifecycleState::Starting {
                             *state = LifecycleState::Running;
                         }
@@ -255,13 +350,10 @@ impl BoundManagedMemosServer {
         }
 
         warn!("exceeded launch retries limit ({MAX_RETRIES}). Giving up.");
-        {
-            let mut state = self.server.inner.state.lock().await;
-            if *state == LifecycleState::Starting {
-                *state = LifecycleState::NotStarted;
-            }
-        }
-        self.server.inner.changed.notify_waiters();
+        // No inline reset here: `_starting_guard` owns releasing the
+        // starting claim on return. Resetting and notifying here too
+        // would let a waiter reclaim `Starting` before the guard
+        // drops, and the guard would then clobber the new claim.
         Err(last_error)
     }
 
@@ -280,22 +372,33 @@ impl BoundManagedMemosServer {
         }
 
         loop {
-            let mut state = self.server.inner.state.lock().await;
-            match *state {
-                LifecycleState::Stopped => return,
-                LifecycleState::Starting | LifecycleState::Stopping => {
-                    let notified = self.server.inner.changed.notified();
-                    tokio::pin!(notified);
-                    let _ = notified.as_mut().enable();
-                    drop(state);
-                    notified.await;
-                    continue;
+            // The lock scope ends before any await: `std` guards are
+            // not `Send`, and the futures spun from here must be.
+            let (claimed, busy) = {
+                let mut state = self
+                    .server
+                    .inner
+                    .state
+                    .lock()
+                    .expect("lifecycle state lock poisoned");
+                match *state {
+                    LifecycleState::Stopped => return,
+                    LifecycleState::Starting | LifecycleState::Stopping => (false, true),
+                    LifecycleState::NotStarted | LifecycleState::Running => {
+                        *state = LifecycleState::Stopping;
+                        (true, false)
+                    }
                 }
-                LifecycleState::NotStarted | LifecycleState::Running => {
-                    *state = LifecycleState::Stopping;
-                    break;
-                }
+            };
+            if claimed {
+                break;
             }
+            debug_assert!(busy);
+            self.server
+                .wait_until(|state| {
+                    matches!(state, LifecycleState::Starting | LifecycleState::Stopping)
+                })
+                .await;
         }
 
         debug!("shutting down server…");
@@ -309,7 +412,12 @@ impl BoundManagedMemosServer {
         sqlite::wait_checkpoint(db_file).await;
         remove_pid_file(&runtime.paths.memospot_data).await;
 
-        *self.server.inner.state.lock().await = LifecycleState::Stopped;
+        *self
+            .server
+            .inner
+            .state
+            .lock()
+            .expect("lifecycle state lock poisoned") = LifecycleState::Stopped;
         self.server.inner.changed.notify_waiters();
         debug!("server shutdown");
     }

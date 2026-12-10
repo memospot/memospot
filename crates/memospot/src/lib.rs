@@ -223,10 +223,10 @@ pub fn run() {
 
     if app_state.runtime.active_server.target.is_managed() {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
-        let runtime_ = app_state.runtime.clone();
         let current_ = app_state.config.snapshot().current;
+        // Start migrates the database before spawning, under the same
+        // starting state shutdown waits on (see `BoundManagedMemosServer::start`).
         async_runtime::spawn(async move {
-            init::migrate_database(&current_, &runtime_.paths).await;
             managed_memos_server_
                 .start(&current_)
                 .await

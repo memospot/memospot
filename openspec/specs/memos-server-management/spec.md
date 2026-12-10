@@ -21,6 +21,12 @@ When running in standalone mode (no remote server configured), the system SHALL 
 - **THEN** shutdown waits for startup to finish, then stops the server
 - **AND** no managed server is left running after shutdown
 
+#### Scenario: Shutdown requested during database migration
+
+- **WHEN** shutdown begins while the startup database migration is in flight
+- **THEN** shutdown waits for migration and the ensuing spawn to finish, then stops the server
+- **AND** the process does not exit before migration finishes
+
 ### Requirement: Graceful Server Shutdown
 
 The system SHALL stop managed Memos processes during app shutdown.
