@@ -6,9 +6,12 @@
 //! probing deliberately have no port; tests substitute real temp
 //! paths instead.
 
+use crate::init::migrate_database;
 use crate::memos_api::ping_api;
 use crate::memos_log;
+use crate::runtime_config::RuntimePaths;
 use anyhow::Result;
+use config::Config;
 use log::{debug, warn};
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,6 +54,29 @@ pub(crate) trait PingPort: Send + Sync {
         timeout_millis: u64,
         user_agent: &'a str,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+}
+
+/// Database preparation that must finish before the server spawns.
+///
+/// Runs inside `start`, while the lifecycle is in its starting state, so
+/// a concurrent stop waits for migration to finish instead of exiting
+/// mid-migration. The production adapter delegates to
+/// [`migrate_database`], which never returns an error: fatal failures
+/// panic via setup dialogs (connect and the post-migration close; the
+/// pending-check close is best-effort), matching prior behavior, while
+/// a failed migration run only warns and returns normally, after which
+/// `start` still spawns. A panic unwinds `start`,
+/// whose starting guard releases the claim so stop can proceed.
+pub(crate) trait MigrationPort: Send + Sync {
+    fn migrate<'a>(&'a self, config: &'a Config, paths: &'a RuntimePaths) -> PortFuture<'a>;
+}
+
+pub(crate) struct ProductionMigrationPort;
+
+impl MigrationPort for ProductionMigrationPort {
+    fn migrate<'a>(&'a self, config: &'a Config, paths: &'a RuntimePaths) -> PortFuture<'a> {
+        Box::pin(async move { migrate_database(config, paths).await })
+    }
 }
 
 pub(crate) struct ProductionProcessPort;

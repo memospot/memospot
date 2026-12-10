@@ -12,7 +12,7 @@ use config::{Config, Memos};
 use dialog::*;
 use homedir::HomeDirExt;
 use log::{debug, info, warn};
-use migration::{Migrator, MigratorTrait};
+use migration::{Migrator, MigratorTraitSelf};
 use std::env;
 use std::env::consts::OS;
 use std::fs;
@@ -204,7 +204,13 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
         .await
         .expect_dialog(fl!("panic-failed-to-connect-to-database"));
 
-    let migration_amount = Migrator::get_pending_migrations(&db_conn)
+    // The resource-path migrations relativize paths under these resolved
+    // data directories. They are passed explicitly into the migrator;
+    // migrations must not re-derive them (see `migration::Migrator::new`).
+    let migrator = Migrator::new([paths.memos_data.clone(), paths.memospot_data.clone()]);
+
+    let migration_amount = migrator
+        .get_pending_migrations(&db_conn)
         .await
         .unwrap_or_default()
         .len();
@@ -213,16 +219,6 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
         debug!("database migration: no pending migrations found");
         return;
     }
-
-    // Hand the resolved data directories to the resource-path migrations.
-    // Migrations must not re-derive them: a duplicate resolver historically
-    // missed the real data directory on XDG-based systems.
-    migration::set_prefixes(
-        [&paths.memos_data, &paths.memospot_data]
-            .into_iter()
-            .map(|p| migration::norm_suffix(p.to_string_lossy().as_ref()))
-            .collect(),
-    );
 
     if config.memospot.backups.enabled.unwrap_or_default() {
         let backup_path = ensure_backup_directory(config, &paths.memospot_data);
@@ -252,7 +248,7 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
         .await
         .expect_dialog(fl!("panic-failed-to-connect-to-database"));
 
-    if let Err(e) = Migrator::up(&db_conn, None).await {
+    if let Err(e) = migrator.up(&db_conn, None).await {
         warn_dialog!(fl!(
             "panic-failed-to-run-database-migrations",
             error = e.to_string()

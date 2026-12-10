@@ -3550,6 +3550,8 @@ dependencies = [
  "sea-orm",
  "sea-orm-migration",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

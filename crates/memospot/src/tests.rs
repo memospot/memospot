@@ -549,8 +549,8 @@ mod release_notes_tests {
 
 mod managed_server_tests {
     use crate::managed_server::{
-        BoundManagedMemosServer, ManagedMemosServer, PingPort, PortFuture, ProcessPort,
-        SpawnSpec,
+        BoundManagedMemosServer, ManagedMemosServer, MigrationPort, PingPort, PortFuture,
+        ProcessPort, SpawnSpec,
     };
     use crate::remote::ServerTarget;
     use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
@@ -582,6 +582,8 @@ mod managed_server_tests {
         pub(super) config_file_to_observe: Mutex<Option<PathBuf>>,
         pub(super) config_during_kill_children: Mutex<Option<Option<String>>>,
         spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
+        migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+        migrate_panics: Mutex<bool>,
         wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     }
 
@@ -592,6 +594,39 @@ mod managed_server_tests {
 
         fn record(&self, entry: String) {
             self.journal.lock().expect("journal lock").push(entry);
+        }
+    }
+
+    struct FakeMigrationPort {
+        state: Arc<FakeState>,
+    }
+
+    impl MigrationPort for FakeMigrationPort {
+        fn migrate<'a>(
+            &'a self,
+            _config: &'a Config,
+            _paths: &'a RuntimePaths,
+        ) -> PortFuture<'a> {
+            self.state.record("migrate".into());
+            let migrate_gate = self
+                .state
+                .migrate_gate
+                .lock()
+                .expect("migrate gate lock")
+                .clone();
+            let migrate_panics = *self
+                .state
+                .migrate_panics
+                .lock()
+                .expect("migrate panic lock");
+            Box::pin(async move {
+                if let Some(gate) = migrate_gate {
+                    gate.wait().await;
+                }
+                if migrate_panics {
+                    panic!("migration failed");
+                }
+            })
         }
     }
 
@@ -752,6 +787,9 @@ mod managed_server_tests {
     fn unbound(harness_: &Harness, ping_answer: bool) -> ManagedMemosServer {
         ManagedMemosServer::with_ports(
             harness_.data_dir.clone(),
+            Arc::new(FakeMigrationPort {
+                state: harness_.state.clone(),
+            }),
             Arc::new(FakeProcessPort {
                 state: harness_.state.clone(),
             }),
@@ -771,6 +809,9 @@ mod managed_server_tests {
     ) -> BoundManagedMemosServer {
         ManagedMemosServer::with_ports(
             harness_.data_dir.clone(),
+            Arc::new(FakeMigrationPort {
+                state: harness_.state.clone(),
+            }),
             Arc::new(FakeProcessPort {
                 state: harness_.state.clone(),
             }),
@@ -870,7 +911,10 @@ mod managed_server_tests {
         let result = server.start(&Config::default()).await;
 
         assert!(result.is_ok());
-        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["migrate".to_string(), "spawn".to_string()]
+        );
         let specs = harness_.state.specs.lock().expect("specs lock").clone();
         assert_eq!(specs.len(), 1);
         let captured = &specs[0];
@@ -915,7 +959,11 @@ mod managed_server_tests {
         assert!(result.is_ok());
         assert_eq!(
             harness_.state.journal(),
-            vec!["spawn".to_string(), "spawn".to_string()]
+            vec![
+                "migrate".to_string(),
+                "spawn".to_string(),
+                "spawn".to_string()
+            ]
         );
         let mode = std::fs::metadata(&harness_.memos_bin)
             .expect("binary stub metadata")
@@ -952,7 +1000,11 @@ mod managed_server_tests {
         assert!(result.is_err());
         assert_eq!(
             harness_.state.journal(),
-            vec!["spawn".to_string(), "spawn".to_string()]
+            vec![
+                "migrate".to_string(),
+                "spawn".to_string(),
+                "spawn".to_string()
+            ]
         );
         assert!(!harness_.pid_file.exists());
     }
@@ -1198,7 +1250,10 @@ mod managed_server_tests {
         assert!(server.start(&Config::default()).await.is_ok());
         assert!(server.start(&Config::default()).await.is_ok());
 
-        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["migrate".to_string(), "spawn".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -1300,12 +1355,112 @@ mod managed_server_tests {
         assert_eq!(
             harness_.state.journal(),
             vec![
+                "migrate".to_string(),
                 "spawn".to_string(),
                 "kill_children".to_string(),
                 "wait_pid_exit:4242".to_string(),
             ]
         );
         assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_during_migration_waits_then_stops_spawned_server() {
+        // GIVEN a migration gate holding start inside migration
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        *harness_
+            .state
+            .migrate_gate
+            .lock()
+            .expect("migrate gate lock") = Some(gate.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_start = server.clone();
+        let start_handle = tokio::spawn(async move {
+            let config = Config::default();
+            server_start.start(&config).await
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "migrate")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_stop = server.clone();
+        let stop_handle = tokio::spawn(async move {
+            server_stop.stop().await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // THEN stop waits for the in-flight migration instead of exiting mid-migration
+        assert!(!stop_handle.is_finished());
+
+        // WHEN migration is released THEN spawn runs and stop runs after it
+        gate.wait().await;
+        let start_result = start_handle.await.expect("start task");
+        assert!(start_result.is_ok());
+        stop_handle.await.expect("stop task");
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "migrate".to_string(),
+                "spawn".to_string(),
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string(),
+            ]
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_panic_does_not_block_stop() {
+        // GIVEN a migration port that panics, as production setup
+        // dialog failures do
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        *harness_
+            .state
+            .migrate_panics
+            .lock()
+            .expect("panic flag lock") = true;
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_start = server.clone();
+        let start_handle = tokio::spawn(async move {
+            let config = Config::default();
+            server_start.start(&config).await
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "migrate")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        // WHEN the start task unwinds THEN the panic surfaces as a join error
+        let start_result = start_handle.await;
+        assert!(start_result.is_err());
+
+        // THEN stop runs its sequence instead of waiting on the dead start
+        tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
+            .await
+            .expect("stop should not hang after a migration panic");
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["migrate".to_string(), "kill_children".to_string()]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1346,7 +1501,10 @@ mod managed_server_tests {
 
         assert!(first_result.is_ok());
         assert!(second_result.is_ok());
-        assert_eq!(harness_.state.journal(), vec!["spawn".to_string()]);
+        assert_eq!(
+            harness_.state.journal(),
+            vec!["migrate".to_string(), "spawn".to_string()]
+        );
     }
 }
 

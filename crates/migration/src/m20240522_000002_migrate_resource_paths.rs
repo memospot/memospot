@@ -47,7 +47,12 @@ mod resource {
 use resource::Entity as Resource;
 
 #[derive(DeriveMigrationName)]
-pub struct Migration;
+pub struct Migration {
+    /// Known absolute prefixes to strip, built by the caller-supplied
+    /// resolved data directories plus legacy constants (see
+    /// [`crate::Migrator::new`]).
+    pub resource_paths: Vec<String>,
+}
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
@@ -86,10 +91,18 @@ impl MigrationTrait for Migration {
                     .add(resource::Column::Blob.is_null())
                     .add(resource::Column::Reference.is_not_null())
                     .add(resource::Column::Reference.ne(""))
-                    .not()
-                    .add(resource::Column::Reference.starts_with("assets/"))
-                    .not()
-                    .add(resource::Column::Reference.starts_with("http")),
+                    // `not()` negates the whole condition it is called on,
+                    // so each negated predicate needs its own sub-condition.
+                    .add(
+                        Condition::all()
+                            .not()
+                            .add(resource::Column::Reference.starts_with("assets/")),
+                    )
+                    .add(
+                        Condition::all()
+                            .not()
+                            .add(resource::Column::Reference.starts_with("http")),
+                    ),
             )
             .all(db)
             .await?;
@@ -105,12 +118,12 @@ impl MigrationTrait for Migration {
         };
         let log_interval = total_resources / log_step;
 
-        let paths: Vec<String> = resource_path::build_path_list();
+        let paths = &self.resource_paths;
 
         let mut migrated_count = 0;
         let transaction = db.begin().await?;
         for resource in resources {
-            let mut new_path = resource_path::strip_known_prefix(&resource.reference, &paths);
+            let mut new_path = resource_path::strip_known_prefix(&resource.reference, paths);
 
             // Fall back: strip everything before "/assets/".
             if new_path.contains("/assets/")
