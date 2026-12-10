@@ -1464,6 +1464,104 @@ mod managed_server_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
+        // GIVEN a spawn port that fails twice then succeeds, and a
+        // migration gate holding each attempt inside migration
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        harness_
+            .state
+            .spawn_results
+            .lock()
+            .expect("spawn results lock")
+            .extend([
+                Err(anyhow::anyhow!("boom")),
+                Err(anyhow::anyhow!("boom again")),
+                Ok(4242),
+            ]);
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        *harness_
+            .state
+            .migrate_gate
+            .lock()
+            .expect("migrate gate lock") = Some(gate.clone());
+        let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+        let server_first = server.clone();
+        let first = tokio::spawn(async move {
+            let config = Config::default();
+            server_first.start(&config).await
+        });
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .any(|entry| entry == "migrate")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_second = server.clone();
+        let second = tokio::spawn(async move {
+            let config = Config::default();
+            server_second.start(&config).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // THEN the second start waits for the in-flight attempt
+        assert!(!second.is_finished());
+
+        // WHEN migration releases THEN the first attempt fails both
+        // spawns and the waiter reclaims the claim, re-running migration
+        gate.wait().await;
+        for _ in 0..10_000 {
+            if harness_
+                .state
+                .journal()
+                .iter()
+                .filter(|entry| *entry == "migrate")
+                .count()
+                >= 2
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let server_stop = server.clone();
+        let stop_handle = tokio::spawn(async move {
+            server_stop.stop().await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // THEN stop waits for the retry instead of running early: the
+        // failed attempt's guard drop must not clobber the retry's claim
+        assert!(!stop_handle.is_finished());
+
+        // WHEN the retry's migration releases THEN it spawns and stop runs after
+        gate.wait().await;
+        let first_result = first.await.expect("first start task");
+        assert!(first_result.is_err());
+        let second_result = second.await.expect("second start task");
+        assert!(second_result.is_ok());
+        stop_handle.await.expect("stop task");
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "migrate".to_string(),
+                "spawn".to_string(),
+                "spawn".to_string(),
+                "migrate".to_string(),
+                "spawn".to_string(),
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string(),
+            ]
+        );
+        assert!(!harness_.pid_file.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_starts_spawn_once() {
         // GIVEN a spawn gate holding the first start inside the fake spawn
         let dir = TempDir::new().expect("tempdir");
