@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     Backup-Verzeichnis ist nicht beschreibbar!
     { $dir }
+    { $error }
 panic-config-error =
     Bitte korrigieren Sie die Konfigurationsdatei
     manuell und starten Sie die Anwendung neu.
@@ -60,6 +61,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     Konfigurationsdatei ist nicht beschreibbar!
     { $file }
+    { $error }
 panic-config-parse-error = Schwerer Fehler beim Parsen der Konfigurationsdatei
 panic-config-unable-to-backup = Sicherung der aktuellen Konfigurationsdatei fehlgeschlagen
 panic-config-unable-to-create = Konfigurationsdatei kann nicht erstellt werden
@@ -70,9 +72,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     Datenverzeichnis ist nicht beschreibbar!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     Datenbankdatei ist nicht beschreibbar!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Datenbankverbindung konnte nicht geschlossen werden
 panic-failed-to-connect-to-database = Verbindung zur Datenbank fehlgeschlagen
 panic-failed-to-create-data-directory =
