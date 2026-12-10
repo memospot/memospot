@@ -2,6 +2,7 @@
 import type { Config } from "./Config";
 import type { ConfigUpdateResult } from "./ConfigUpdateResult";
 import type { RemoteUrlErrorKind } from "./RemoteUrlErrorKind";
+import type { RemoteUrlResult } from "./RemoteUrlResult";
 import type { ServerTarget } from "./ServerTarget";
 
-export type ExportTSBindings = { "Config": Config } | { "ConfigUpdateResult": ConfigUpdateResult } | { "ServerTarget": ServerTarget } | { "RemoteUrlErrorKind": RemoteUrlErrorKind };
+export type ExportTSBindings = { "Config": Config } | { "ConfigUpdateResult": ConfigUpdateResult } | { "ServerTarget": ServerTarget } | { "RemoteUrlErrorKind": RemoteUrlErrorKind } | { "RemoteUrlResult": RemoteUrlResult };

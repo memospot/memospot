@@ -38,6 +38,11 @@ description = "Enables the set_locale command."
 commands.allow = ["set_locale"]
 
 [[permission]]
+identifier = "allow-normalize-remote-url"
+description = "Enables the normalize_remote_url command."
+commands.allow = ["normalize_remote_url"]
+
+[[permission]]
 identifier = "allow-ping-memos"
 description = "Enables the ping_memos command."
 commands.allow = ["ping_memos"]

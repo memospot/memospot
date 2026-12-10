@@ -9,6 +9,7 @@ import { open as TauriOpen } from "@tauri-apps/plugin-shell";
 import type { Operation } from "fast-json-patch";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
+import type { RemoteUrlResult } from "./types/gen/RemoteUrlResult";
 import type { ServerTarget } from "./types/gen/ServerTarget";
 
 const browserError = new Error("Not running in Tauri!");
@@ -32,6 +33,16 @@ export async function open(url: string): Promise<void> {
  */
 export async function getServerState(): Promise<ServerTarget> {
     return (await invoke("get_server_state")) as ServerTarget;
+}
+
+/**
+ * Normalize a remote URL through the backend-owned rules.
+ *
+ * Returns the normalized URL for a valid value (empty selects the managed
+ * server) or the stable rejection kind for an invalid value.
+ */
+export async function normalizeRemoteUrl(rawUrl: string): Promise<RemoteUrlResult> {
+    return (await invoke("normalize_remote_url", { rawUrl: rawUrl })) as RemoteUrlResult;
 }
 
 /**

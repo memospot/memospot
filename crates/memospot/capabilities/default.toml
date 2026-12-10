@@ -49,6 +49,7 @@ permissions = [
     "allow-get-locale-preference",
     "allow-get-effective-locale",
     "allow-set-locale",
+    "allow-normalize-remote-url",
     "allow-ping-memos",
     "allow-get-env",
     "allow-get-config",

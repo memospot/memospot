@@ -32,13 +32,13 @@ export type FieldMapping<TInput extends Record<string, unknown>> = {
     mapToInput: (config: Config) => TInput;
     /** Writes editable input back into a `Config` clone for patching/persistence. */
     mapFromInput: (input: TInput, config: Config) => void;
-    /** Optional preparation that runs before validation and diffing. Return the input to persist. */
-    normalize?: (input: TInput, baseline: Readonly<TInput>) => TInput;
-    /** Optional gate that runs after normalization. Return a field-keyed error message to reject the field. */
+    /** Optional preparation that runs before validation and diffing. Return the input to persist; may be async (e.g. a backend-backed check). */
+    normalize?: (input: TInput, baseline: Readonly<TInput>) => TInput | Promise<TInput>;
+    /** Optional gate that runs after normalization. Return a field-keyed error message to reject the field; may be async. */
     validate?: (
         input: TInput,
         baseline: Readonly<TInput>
-    ) => Partial<Record<keyof TInput, string>>;
+    ) => Partial<Record<keyof TInput, string>> | Promise<Partial<Record<keyof TInput, string>>>;
     /** Fields whose lifecycle is owned by a live command (e.g. `locale` via `set_locale`). Excluded from the patch and from the pending check. */
     live?: (keyof TInput)[];
 };
@@ -190,12 +190,12 @@ export function createSettingsSection<TInput extends Record<string, unknown>>(op
 
         const inputAtSave = jsonpatch.deepClone(self.input) as TInput;
         const preparedInput = options.mapping.normalize
-            ? options.mapping.normalize(self.input, self.baselineInput)
+            ? await options.mapping.normalize(self.input, self.baselineInput)
             : self.input;
         const prepared = jsonpatch.deepClone(preparedInput) as TInput;
 
         if (options.mapping.validate) {
-            const errors = options.mapping.validate(prepared, self.baselineInput);
+            const errors = await options.mapping.validate(prepared, self.baselineInput);
             const keys = Object.keys(errors) as (keyof TInput)[];
             if (keys.length > 0) {
                 const messages = keys

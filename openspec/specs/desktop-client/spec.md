@@ -43,7 +43,7 @@ The settings UI SHALL normalize and validate a remote URL before persisting it.
 - **WHEN** the user edits the remote URL in settings
 - **THEN** an empty value means the managed server
 - **AND** a non-empty value requires an explicit `http://` or `https://` authority and a trailing `/`
-- **AND** validates the URL synchronously on save, even if the field was not blurred
+- **AND** validates the URL on save, even if the field was not blurred
 - **AND** checks reachability on blur or Enter and reports an unreachable server without blocking a syntactically valid save
 - **AND** rejects an invalid value, restores the previous value, and shows an error
 

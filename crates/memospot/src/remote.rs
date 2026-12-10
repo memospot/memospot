@@ -180,6 +180,34 @@ pub fn parse_remote_url(raw: &str) -> Result<Url, RemoteUrlError> {
     Ok(url)
 }
 
+/// Derived normalization result for a configured remote URL.
+///
+/// This is the single result the frontend consumes at the IPC seam. A valid
+/// result carries the normalized URL (empty for the managed server); an
+/// invalid result carries only the stable rejection kind, never user input.
+#[derive(TS, Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RemoteUrlResult {
+    Valid { url: String },
+    Invalid { reason: RemoteUrlErrorKind },
+}
+
+/// Normalize a remote URL into the result shared with the frontend.
+///
+/// An empty value after trimming is valid with an empty URL: it selects the
+/// managed server. Any other value follows [`parse_remote_url`].
+pub fn normalize_remote_url(raw: &str) -> RemoteUrlResult {
+    if raw.trim().is_empty() {
+        return RemoteUrlResult::Valid { url: String::new() };
+    }
+    match parse_remote_url(raw) {
+        Ok(url) => RemoteUrlResult::Valid {
+            url: url.to_string(),
+        },
+        Err(error) => RemoteUrlResult::Invalid { reason: error.kind },
+    }
+}
+
 /// Return a display-safe form of a configured URL.
 ///
 /// Any value that does not pass [`parse_remote_url`] becomes a fixed
@@ -366,6 +394,43 @@ mod tests {
         // WHEN parsed THEN each is rejected with the expected stable kind
         for (raw, kind) in cases {
             assert_eq!(parse_remote_url(raw).expect_err("invalid URL").kind, kind);
+        }
+    }
+
+    #[test]
+    fn normalize_remote_url_derives_the_shared_result() {
+        // GIVEN empty, valid, and invalid remote URL values
+        let cases = [
+            ("  ", RemoteUrlResult::Valid { url: String::new() }),
+            (
+                "https://example.com/memos",
+                RemoteUrlResult::Valid {
+                    url: "https://example.com/memos/".into(),
+                },
+            ),
+            (
+                "192.168.1.5:5230",
+                RemoteUrlResult::Invalid {
+                    reason: RemoteUrlErrorKind::MissingScheme,
+                },
+            ),
+            (
+                "https://user:pass@example.com/",
+                RemoteUrlResult::Invalid {
+                    reason: RemoteUrlErrorKind::CredentialsNotAllowed,
+                },
+            ),
+            (
+                "https://example.com/?token=secret",
+                RemoteUrlResult::Invalid {
+                    reason: RemoteUrlErrorKind::QueryOrFragmentNotAllowed,
+                },
+            ),
+        ];
+
+        // WHEN normalized THEN each whole result matches the shared contract
+        for (raw, expected) in cases {
+            assert_eq!(normalize_remote_url(raw), expected);
         }
     }
 
