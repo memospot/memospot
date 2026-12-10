@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     備份目錄不可寫入！
     { $dir }
+    { $error }
 panic-config-error =
     請手動修復配置文件
     並重新啟動應用程式。
@@ -60,6 +61,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     配置文件不可寫入！
     { $file }
+    { $error }
 panic-config-parse-error = 解析配置文件時發生致命錯誤
 panic-config-unable-to-backup = 無法備份當前配置文件
 panic-config-unable-to-create = 無法創建配置文件
@@ -70,9 +72,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     數據目錄不可寫入！
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     數據庫文件不可寫入！
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = 無法關閉數據庫連接
 panic-failed-to-connect-to-database = 無法連接到數據庫
 panic-failed-to-create-data-directory =
