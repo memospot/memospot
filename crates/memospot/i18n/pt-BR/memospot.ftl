@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     O diretório de backup não é gravável!
     { $dir }
+    { $error }
 panic-config-error =
     Por favor, corrija o arquivo de configuração
     manualmente e reinicie o aplicativo.
@@ -60,6 +61,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     O arquivo de configuração não é gravável!
     { $file }
+    { $error }
 panic-config-parse-error = Erro fatal ao ler o arquivo de configuração
 panic-config-unable-to-backup = Falha ao fazer backup do arquivo de configuração atual
 panic-config-unable-to-create = Não foi possível criar o arquivo de configuração
@@ -70,9 +72,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     O diretório de dados não é gravável!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     O arquivo de banco de dados não é gravável!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = Falha ao fechar a conexão com o banco de dados
 panic-failed-to-connect-to-database = Falha ao conectar ao banco de dados
 panic-failed-to-create-data-directory =
