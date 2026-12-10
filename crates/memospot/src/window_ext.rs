@@ -1,12 +1,12 @@
 use crate::window_state::{WindowState, WindowStateQueue};
 use config::Config;
-use tauri::WebviewWindow;
+use tauri::{Runtime, WebviewWindow};
 use tauri_utils::config::WindowConfig;
 
 pub trait WebviewWindowExt {
     fn persist_window_state(&self, window_states: &WindowStateQueue);
 }
-impl WebviewWindowExt for WebviewWindow {
+impl<R: Runtime> WebviewWindowExt for WebviewWindow<R> {
     /// Store the following Window attributes into the managed configuration store:
     ///
     /// - maximized

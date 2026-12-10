@@ -1,6 +1,6 @@
 //! Main window menu bar.
 //!
-//! Events fired here are handled by the [`crate::events::handle_menu_event`] function.
+//! Events fired here are handled by the [`crate::event::dispatch_menu_event`] function.
 use crate::fl;
 use crate::runtime_config::AppState;
 use crate::window::Window;
