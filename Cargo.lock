@@ -3485,7 +3485,6 @@ version = "1.0.7"
 dependencies = [
  "anyhow",
  "async_zip",
- "chrono",
  "config",
  "dialog",
  "gtk",
@@ -3494,6 +3493,7 @@ dependencies = [
  "humantime",
  "i18n-embed",
  "i18n-embed-fl",
+ "jiff 1.1.1",
  "json-patch",
  "log",
  "log4rs",
