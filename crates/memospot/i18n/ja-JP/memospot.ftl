@@ -50,6 +50,7 @@ panic-backup-directory-is-a-file =
 panic-backup-directory-is-not-writable =
     バックアップディレクトリが書き込み可能ではありません！
     { $dir }
+    { $error }
 panic-config-error = 設定ファイルを手動で修正して、アプリケーションを再起動してください。
 panic-config-is-not-a-file =
     指定された設定パスはディレクトリです。
@@ -58,6 +59,7 @@ panic-config-is-not-a-file =
 panic-config-is-not-writable =
     設定ファイルが書き込み可能ではありません!
     { $file }
+    { $error }
 panic-config-parse-error = 設定ファイルの解析中に致命的なエラーが発生しました
 panic-config-unable-to-backup = 現在の設定ファイルのバックアップに失敗しました
 panic-config-unable-to-create = 設定ファイルを作成できません
@@ -68,9 +70,11 @@ panic-data-directory-is-a-file =
 panic-data-directory-is-not-writable =
     データディレクトリが書き込み可能ではありません!
     { $dir }
+    { $error }
 panic-database-file-is-not-writable =
     データベースファイルが書き込み可能ではありません!
     { $file }
+    { $error }
 panic-failed-to-close-database-connection = データベース接続の終了に失敗しました
 panic-failed-to-connect-to-database = データベースに接続できませんでした
 panic-failed-to-create-data-directory =
