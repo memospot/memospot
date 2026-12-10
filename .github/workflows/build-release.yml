@@ -67,8 +67,6 @@ jobs:
       - if: ${{ runner.os == 'Linux'  }}
         name: "[Linux] Setup Ubuntu for Tauri builds"
         uses: $/.github/actions/setup-tauri-ubuntu
-        with:
-          ubuntu-runner: "${{ matrix.platform.runner }}"
 
       - if: ${{ runner.os == 'macOS' }}
         name: "[macOS] Install platform dependencies"

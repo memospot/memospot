@@ -1,15 +1,5 @@
 name: "Setup Ubuntu for Tauri builds"
-description: "Installs Linux Tauri dependencies with pinned WebKit2GTK 2.48 packages."
-inputs:
-  ubuntu-runner:
-    description: |
-      Ubuntu runner. used by the WebKit2GTK snapshot source.
-
-      Can be:
-        - ubuntu-22.04 (jammy/22.04)
-        - ubuntu-24.04 (noble/24.04)
-    required: false
-    default: "ubuntu-24.04"
+description: "Installs Linux Tauri dependencies with pinned WebKit2GTK 2.48.7 packages mirrored in memos-builds."
 runs:
   using: "composite"
   steps:
@@ -21,10 +11,10 @@ runs:
         echo -e 'update_initramfs=no\nbackup_initramfs=no' | sudo tee /etc/initramfs-tools/update-initramfs.conf
         sudo rm -f /var/lib/man-db/auto-update
 
-    - name: Install pinned WebKit2GTK 2.48 packages
+    - name: Install pinned WebKit2GTK packages from mirror
       shell: bash
       run: |
-        sudo bash "${{ github.action_path }}/install-webkit2gtk-2.48.sh" "${{ contains(inputs.ubuntu-runner, '22.04') && 'jammy' || 'noble' }}"
+        sudo bash "${{ github.action_path }}/install-webkit2gtk-2.48.sh"
 
     - name: Install platform dependencies
       uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9
