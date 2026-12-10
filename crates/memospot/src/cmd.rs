@@ -5,7 +5,7 @@
 //!
 //! The TypeScript/JavaScript API is defined in `src-ui/src/lib/tauri.ts`.
 
-use crate::remote::{ServerTarget, parse_remote_url};
+use crate::remote::{RemoteUrlResult, ServerTarget, parse_remote_url};
 use crate::runtime_config::{AppState, ConfigUpdateResult};
 use crate::window::Window;
 use crate::{i18n, memos_api, menu};
@@ -129,6 +129,15 @@ pub async fn set_locale<R: Runtime>(
     }
 
     Ok(update.result)
+}
+
+/// Normalize a remote URL through the backend-owned rules.
+///
+/// Pure derivation with no I/O: the result is the normalized URL for a valid
+/// value (empty selects the managed server) or the stable rejection kind.
+#[command]
+pub async fn normalize_remote_url(raw_url: String) -> Result<RemoteUrlResult, String> {
+    Ok(crate::remote::normalize_remote_url(&raw_url))
 }
 
 #[command]

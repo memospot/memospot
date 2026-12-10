@@ -6,14 +6,13 @@ import { Switch } from "#lib/components/ui/switch/index";
 import { envFromKV, envToKV } from "#lib/environmentVariables";
 import { m } from "#lib/i18n";
 import { normalizeRemoteSettings, remoteSettingsIsValid } from "#lib/remoteSettings";
-import { normalizeRemoteUrl } from "#lib/remoteUrl";
 import { createSettingsSection } from "#lib/settingsSection";
 import {
     keywordsFromLocale,
     type SectionActionsProps,
     useSectionActions
 } from "#lib/settingsUi.svelte";
-import { pingMemos } from "#lib/tauri";
+import { normalizeRemoteUrl, pingMemos } from "#lib/tauri";
 import type { Config } from "#lib/types/gen/Config";
 
 let { onActionsChange }: SectionActionsProps = $props();
@@ -71,9 +70,9 @@ const section = $state(
                 cfg.memospot.env.vars = envToKV(input.envVars);
             },
             normalize: (input: MemospotInput, baseline: Readonly<MemospotInput>) =>
-                normalizeRemoteSettings(input, baseline),
-            validate: (input: MemospotInput, baseline: Readonly<MemospotInput>) =>
-                remoteSettingsIsValid(input, baseline)
+                normalizeRemoteSettings(input, baseline, normalizeRemoteUrl),
+            validate: async (input: MemospotInput, baseline: Readonly<MemospotInput>) =>
+                (await remoteSettingsIsValid(input, baseline, normalizeRemoteUrl))
                     ? {}
                     : { remoteURL: m.settingsMemospotErrInvalidServerFormat() }
         }
@@ -90,8 +89,8 @@ async function updateEnvVars(_: Event) {
 }
 
 async function updateRemoteServerUrl(_: Event) {
-    const result = normalizeRemoteUrl(section.input.remoteURL);
-    if (!result.ok) {
+    const result = await normalizeRemoteUrl(section.input.remoteURL);
+    if (result.kind === "invalid") {
         toast.error(m.settingsMemospotErrInvalidServerFormat(), {
             duration: 5000
         });

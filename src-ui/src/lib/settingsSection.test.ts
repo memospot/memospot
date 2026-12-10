@@ -73,11 +73,11 @@ const { createSettingsSection } = await import("./settingsSection");
 
 function makeSection(opts?: {
     live?: (keyof Input)[];
-    normalize?: (input: Input, baseline: Readonly<Input>) => Input;
+    normalize?: (input: Input, baseline: Readonly<Input>) => Input | Promise<Input>;
     validate?: (
         input: Input,
         baseline: Readonly<Input>
-    ) => Partial<Record<keyof Input, string>>;
+    ) => Partial<Record<keyof Input, string>> | Promise<Partial<Record<keyof Input, string>>>;
 }) {
     return createSettingsSection<Input>({
         mapping: {
@@ -263,6 +263,28 @@ describe("settingsSection — init and pending", () => {
         expect(section.input.theme).toBe("light");
         expect(section.baselineInput.theme).toBe("light");
         expect(section.hasPendingChanges).toBe(false);
+    });
+
+    it("async normalize and validate hooks run on save", async () => {
+        // GIVEN async hooks as used by a backend-backed field check
+        const section = makeSection({
+            normalize: async (input) => ({
+                ...input,
+                theme: input.theme.endsWith("/") ? input.theme : `${input.theme}/`
+            }),
+            validate: async (input) =>
+                input.theme.startsWith("bad") ? { theme: "invalid" } : {}
+        });
+        await section.init();
+
+        // WHEN a valid value is saved THEN the async preparation persists
+        section.input.theme = "dark";
+        expect(await section.save()).toEqual({ restart_required: false });
+        expect(section.input.theme).toBe("dark/");
+
+        // AND an invalid value is rejected by the async gate without a write
+        section.input.theme = "bad";
+        await expect(section.save()).rejects.toEqual(["invalid"]);
     });
 
     it("edits made during persistence stay pending against the advanced baseline", async () => {

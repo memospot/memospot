@@ -67,6 +67,7 @@ mod configuration_state_tests {
         mock_builder()
             .invoke_handler(tauri::generate_handler![
                 cmd::set_config,
+                cmd::normalize_remote_url,
                 cmd::ping_memos,
                 cmd::get_server_state
             ])
@@ -139,6 +140,43 @@ mod configuration_state_tests {
 
         // THEN the stable kind is returned without making a request
         assert_eq!(error, json!("missingScheme"));
+    }
+
+    #[test]
+    fn normalize_remote_url_returns_the_derived_result() {
+        // GIVEN a mock app with the normalize command registered
+        let dir = TempDir::new().expect("tempdir");
+        let config = Config::default();
+        let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
+        let app = build_app(store);
+        let webview = create_webview(&app, Window::Main.as_str());
+
+        // WHEN remote URLs are normalized THEN each whole result matches
+        let cases = [
+            (
+                "https://example.com/memos",
+                json!({ "kind": "valid", "url": "https://example.com/memos/" }),
+            ),
+            ("  ", json!({ "kind": "valid", "url": "" })),
+            (
+                "192.168.1.5:5230",
+                json!({ "kind": "invalid", "reason": "missingScheme" }),
+            ),
+            (
+                "https://user:pass@example.com/",
+                json!({ "kind": "invalid", "reason": "credentialsNotAllowed" }),
+            ),
+        ];
+        for (raw_url, expected) in cases {
+            let response = invoke_command(
+                &webview,
+                "normalize_remote_url",
+                json!({ "rawUrl": raw_url }),
+            )
+            .expect("normalize should succeed");
+            let result: Value = response.deserialize().expect("result should deserialize");
+            assert_eq!(result, expected);
+        }
     }
 
     #[test]

@@ -283,6 +283,7 @@ pub fn run() {
             cmd::get_locale_preference,
             cmd::get_effective_locale,
             cmd::set_locale,
+            cmd::normalize_remote_url,
             cmd::ping_memos,
             cmd::get_env,
             cmd::get_config,

@@ -10,7 +10,7 @@ pub(crate) mod test_support;
 
 pub use store::ConfigStore;
 
-use crate::remote::{RemoteUrlErrorKind, ServerTarget};
+use crate::remote::{RemoteUrlErrorKind, RemoteUrlResult, ServerTarget};
 use config::Config;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -219,6 +219,7 @@ enum ExportTSBindings {
     ConfigUpdateResult(ConfigUpdateResult),
     ServerTarget(ServerTarget),
     RemoteUrlErrorKind(RemoteUrlErrorKind),
+    RemoteUrlResult(RemoteUrlResult),
 }
 
 #[cfg(test)]
