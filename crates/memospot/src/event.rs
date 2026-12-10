@@ -137,33 +137,35 @@ fn handle_exit_requested_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEve
     on_exit_cleanup(app)
 }
 
-fn on_exit_cleanup<R: Runtime>(app: &AppHandle<R>) {
-    debug!("running before exit cleanup code…");
+/// Drain queued window state, persist the configuration, then stop the
+/// managed server, in that order.
+///
+/// A persistence failure is reported with an error dialog and does not
+/// skip the server stop.
+pub(crate) async fn flush_persist_and_stop(state: &AppState) {
+    // Drain queued window-state updates before persisting, so the
+    // shutdown write sees the latest geometry.
+    state.window_states.flush().await;
 
     // Debug-only server overrides live in the runtime context, never in the
     // current configuration, so the baseline comparison below needs no
     // restore step.
-    let state = app.state::<AppState>();
-    let config_store = state.config.clone();
-    let window_states = state.window_states.clone();
-    let config_file = state.runtime.paths.memospot_config_file.clone();
-    let managed_memos_server_ = state.managed_memos_server.clone();
-    async_runtime::block_on(async move {
-        // Drain queued window-state updates before persisting, so the
-        // shutdown write sees the latest geometry.
-        window_states.flush().await;
-        if let Err(e) = config_store.finalize_persistence().await {
-            error_dialog!(
-                "Failed to save config file:\n`{}`\n\n{}",
-                config_file.display(),
-                e
-            );
-        }
-    });
+    if let Err(e) = state.config.finalize_persistence().await {
+        error_dialog!(
+            "Failed to save config file:\n`{}`\n\n{}",
+            state.runtime.paths.memospot_config_file.display(),
+            e
+        );
+    }
 
-    async_runtime::block_on(async move {
-        managed_memos_server_.stop().await;
-    });
+    state.managed_memos_server.stop().await;
+}
+
+fn on_exit_cleanup<R: Runtime>(app: &AppHandle<R>) {
+    debug!("running before exit cleanup code…");
+
+    let state = app.state::<AppState>();
+    async_runtime::block_on(flush_persist_and_stop(&state));
 
     app.get_webview_window(Window::Main.into())
         .map(|w| w.hide().ok());
