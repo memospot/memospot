@@ -226,7 +226,7 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
 
     if config.memospot.backups.enabled.unwrap_or_default() {
         let backup_path = ensure_backup_directory(config, &paths.memospot_data);
-        let datetime = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let datetime = local_now_stamp();
         let backup_name = format!("db-{datetime}-pre-migration.zst.zip");
         let backup_path = backup_path.join(&backup_name);
         let start_time = Instant::now();
@@ -307,7 +307,7 @@ pub fn config(config_path: &PathBuf) -> Config {
             panic_dialog!(fl!("panic-config-error"));
         }
 
-        let now = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let now = local_now_stamp();
         fs::copy(
             config_path,
             config_path.with_extension(format!("{now}.yaml")),
@@ -428,4 +428,10 @@ pub fn find_memos(memos: &Memos, memospot_data: &Path, memospot_cwd: &Path) -> P
     }
 
     panic_dialog!(fl!("panic-unable-to-find-memos-binary"));
+}
+
+fn local_now_stamp() -> String {
+    jiff::ZonedDateTime::now()
+        .strftime("%Y%m%d-%H%M%S")
+        .to_string()
 }

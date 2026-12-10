@@ -32,9 +32,9 @@ sidecar = { path = "../sidecar" }
 
 anyhow = { workspace = true }
 async_zip = { workspace = true, features = ["zstd", "tokio-fs"] }
-chrono = { workspace = true, default-features = false }
 home = { workspace = true }
 humantime = { workspace = true }
+jiff = { workspace = true }
 json-patch = { workspace = true }
 log = { workspace = true }
 log4rs = { workspace = true, features = [

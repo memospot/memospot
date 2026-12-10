@@ -1,7 +1,7 @@
 use crate::fl;
 use crate::runtime_config::AppState;
-use chrono::DateTime;
 use config::Config;
+use jiff::Timestamp;
 use log::{debug, error, info, warn};
 use std::{
     env,
@@ -52,8 +52,8 @@ pub fn should_run(config: &Config) -> bool {
         .unwrap_or_default()
         .as_secs();
 
-    let timestamp = DateTime::from_timestamp(last_check as i64, 0).unwrap_or_default();
-    let datefmt = timestamp.format("%Y-%m-%d %H:%M:%S");
+    let timestamp = Timestamp::from_second(last_check as i64).unwrap_or_default();
+    let datefmt = timestamp.strftime("%Y-%m-%d %H:%M:%S");
 
     debug!("last check: {datefmt} UTC");
     debug!("check interval: {check_interval}");
