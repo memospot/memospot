@@ -30,7 +30,6 @@ export PATH := if os() == 'windows' { GIT_WIN +';'+ env('PATH') } else { env('PA
 export REPO_ROOT := justfile_directory()
 export IS_STALE := BUN + ' run "./build-scripts/bin/is-stale.ts"'
 export BIOME_CONFIG_PATH := join(REPO_ROOT,'biome.jsonc')
-export DPRINT_CACHE_DIR := join(REPO_ROOT,'.dprint')
 export RUST_BACKTRACE := 'full'
 export RUST_TARGETS := if os() == 'windows' {
     'x86_64-pc-windows-msvc aarch64-pc-windows-msvc'
