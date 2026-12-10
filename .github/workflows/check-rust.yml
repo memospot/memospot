@@ -153,6 +153,10 @@ jobs:
       # Windows has no published binary in the parent repo, so a plain
       # binstall falls back to a ~4 min cargo install from source. The
       # cache-cargo-install-action steps below cache that source build.
+      # They also run on main: a cache saved from a PR is scoped to
+      # refs/pull/<n>/merge and invisible to the next PR, so without a
+      # main run every PR rebuilds from source. On main the saved cache
+      # is restored by every subsequent PR.
       - if: ${{ github.event_name == 'pull_request' && runner.os != 'Windows' }}
         name: "Install sarif-fmt and clippy-sarif (prebuilt)"
         uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
@@ -218,13 +222,13 @@ jobs:
           probe "clippy-sarif@0.8.0" clippy_sarif
           probe "sarif-fmt@0.8.0" sarif_fmt
 
-      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && steps.binstall-probe.outputs.clippy_sarif != 'downloaded' }}
+      - if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && runner.os == 'Windows' && steps.binstall-probe.outputs.clippy_sarif != 'downloaded' }}
         name: "Install clippy-sarif (cached cargo install)"
         uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
         with:
           tool: clippy-sarif@0.8.0
 
-      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && steps.binstall-probe.outputs.sarif_fmt != 'downloaded' }}
+      - if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && runner.os == 'Windows' && steps.binstall-probe.outputs.sarif_fmt != 'downloaded' }}
         name: "Install sarif-fmt (cached cargo install)"
         uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
         with:
