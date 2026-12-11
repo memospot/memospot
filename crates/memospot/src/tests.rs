@@ -1370,6 +1370,7 @@ mod managed_server_tests {
         pub(super) config_during_kill_children: Mutex<Option<Option<String>>>,
         spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
         migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+        migrate_started: tokio::sync::Notify,
         migrate_panics: Mutex<bool>,
         wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     }
@@ -1406,7 +1407,9 @@ mod managed_server_tests {
                 .migrate_panics
                 .lock()
                 .expect("migrate panic lock");
+            let state_ = self.state.clone();
             Box::pin(async move {
+                state_.migrate_started.notify_one();
                 if let Some(gate) = migrate_gate {
                     gate.wait().await;
                 }
@@ -1538,6 +1541,17 @@ mod managed_server_tests {
             working_dir,
             memos_bin,
         }
+    }
+
+    /// Wait for the next migration attempt to start. Bounded so a missing
+    /// attempt fails the test instead of hanging it.
+    async fn wait_for_migration_start(harness_: &Harness) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            harness_.state.migrate_started.notified(),
+        )
+        .await
+        .expect("migration should start within the timeout");
     }
 
     pub(super) fn managed_target() -> ServerTarget {
@@ -2278,17 +2292,7 @@ mod managed_server_tests {
             let config = Config::default();
             server_first.start(&config).await
         });
-        for _ in 0..10_000 {
-            if harness_
-                .state
-                .journal()
-                .iter()
-                .any(|entry| entry == "migrate")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        wait_for_migration_start(&harness_).await;
         let server_second = server.clone();
         let second = tokio::spawn(async move {
             let config = Config::default();
@@ -2302,36 +2306,39 @@ mod managed_server_tests {
         // WHEN migration releases THEN the first attempt fails both
         // spawns and the waiter reclaims the claim, re-running migration
         gate.wait().await;
-        for _ in 0..10_000 {
-            if harness_
+        wait_for_migration_start(&harness_).await;
+
+        // AND the failed attempt is fully unwound, guard drop included,
+        // before the witness observes the lifecycle
+        let first_result = first.await.expect("first start task");
+        assert!(first_result.is_err());
+
+        // THEN stop waits for the retry instead of running early: the
+        // failed attempt's guard drop must not clobber the retry's claim.
+        // Poll stop once as a witness: a correct stop registers on the
+        // lifecycle and yields without touching the process, while a stop
+        // that stole the retry's claim records its stop sequence first.
+        let mut stop = std::pin::pin!(server.stop());
+        let poll =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(stop.as_mut().poll(cx))).await;
+        assert!(
+            poll.is_pending(),
+            "stop must wait for the retry's starting claim"
+        );
+        assert!(
+            !harness_
                 .state
                 .journal()
                 .iter()
-                .filter(|entry| *entry == "migrate")
-                .count()
-                >= 2
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let server_stop = server.clone();
-        let stop_handle = tokio::spawn(async move {
-            server_stop.stop().await;
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // THEN stop waits for the retry instead of running early: the
-        // failed attempt's guard drop must not clobber the retry's claim
-        assert!(!stop_handle.is_finished());
+                .any(|entry| entry == "kill_children"),
+            "stop must not run its stop sequence while the retry holds the starting claim"
+        );
 
         // WHEN the retry's migration releases THEN it spawns and stop runs after
         gate.wait().await;
-        let first_result = first.await.expect("first start task");
-        assert!(first_result.is_err());
         let second_result = second.await.expect("second start task");
         assert!(second_result.is_ok());
-        stop_handle.await.expect("stop task");
+        stop.await;
 
         assert_eq!(
             harness_.state.journal(),
