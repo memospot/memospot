@@ -2395,7 +2395,6 @@ mod managed_server_tests {
 
 mod exit_cleanup_tests {
     use super::managed_server_tests::{bound, harness, managed_target, runtime_for};
-    use crate::event::flush_persist_and_stop;
     use crate::runtime_config::{AppState, ConfigStore, PasteImageState};
     use crate::window_state::{WindowState, WindowStateQueue};
     use config::{Config, Memos};
@@ -2404,8 +2403,11 @@ mod exit_cleanup_tests {
     use tauri::test::{mock_builder, mock_context, noop_assets};
     use tempfile::TempDir;
 
-    #[tokio::test]
-    async fn exit_cleanup_persists_config_before_stopping_server() {
+    // Multi-thread flavor: the updater entry point uses
+    // block_in_place, which current-thread runtimes reject, matching
+    // the production runtime.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_persists_config_before_stopping_server() {
         // GIVEN a mock app with a changed theme, queued window
         // geometry, and a server whose stop steps witness the
         // config file at kill time
@@ -2449,9 +2451,9 @@ mod exit_cleanup_tests {
             .build(mock_context(noop_assets()))
             .expect("mock app should build");
 
-        // WHEN exit cleanup flushes, persists, and stops
+        // WHEN shutdown flushes, persists, and stops
         let state = app.state::<AppState>();
-        flush_persist_and_stop(&state).await;
+        state.shutdown().await.expect("shutdown should persist");
 
         // THEN the config file already held the flushed geometry and
         // the changed theme when the server stop began
@@ -2484,5 +2486,70 @@ mod exit_cleanup_tests {
 
         assert_eq!(config_during_stop, expected);
         assert_eq!(on_disk, expected);
+
+        // WHEN shutdown runs again through the updater entry point,
+        // called from async context like the plugin hook
+        crate::updater::shutdown_before_update(&state);
+
+        // THEN the coalesced stop leaves the journal and the on-disk
+        // configuration unchanged
+
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
+        let on_disk_after_update: Config = serde_saphyr::from_str(
+            &std::fs::read_to_string(&config_file).expect("config file should exist"),
+        )
+        .expect("on-disk config should parse");
+        assert_eq!(on_disk_after_update, expected);
+    }
+
+    #[tokio::test]
+    async fn shutdown_returns_persistence_error_after_stopping_server() {
+        // GIVEN a changed configuration whose persistence must fail
+        // because the config path is a directory, and a server stop
+        // that records its steps in the journal
+        let dir = TempDir::new().expect("tempdir");
+        let harness_ = harness(&dir);
+        std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+        let mut current = Config::default();
+        current.memospot.window.theme = Some("dark".to_string());
+        let store = ConfigStore::new(current, Config::default(), dir.path().to_path_buf());
+        let state = AppState {
+            runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
+            managed_memos_server: bound(
+                &dir,
+                &harness_,
+                managed_target(),
+                Memos::default(),
+                false,
+            ),
+            config: store.clone(),
+            memos_version: Arc::new(RwLock::new(None)),
+            zoom_level: Arc::new(RwLock::new(1.0)),
+            window_states: WindowStateQueue::new(store, false),
+            paste: PasteImageState::default(),
+        };
+
+        // WHEN shutdown runs with an unwritable config path
+        let result = state.shutdown().await;
+
+        // THEN the persistence error surfaces AND the server stop
+        // still ran
+        assert!(matches!(
+            result,
+            Err(crate::runtime_config::store::ConfigError::Persistence(_))
+        ));
+        assert_eq!(
+            harness_.state.journal(),
+            vec![
+                "kill_children".to_string(),
+                "wait_pid_exit:4242".to_string()
+            ]
+        );
     }
 }

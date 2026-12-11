@@ -85,6 +85,16 @@ Window move, resize, and maximize SHALL update the saved window state without lo
 - **WHEN** the window toggles to maximized and the configuration is saved on shutdown
 - **THEN** the saved configuration records the maximized state and the saved geometry is unchanged
 
+#### Scenario: Shutdown drains, persists, then stops the server
+
+- **WHEN** Memospot shuts down for quit, restart, or update installation
+- **THEN** queued window-state updates drain first, the changed configuration persists second, and the managed server stops last
+
+#### Scenario: User-requested restart restarts the application
+
+- **WHEN** the user asks Memospot to restart after a saved change
+- **THEN** the shutdown sequence completes and the application restarts instead of quitting
+
 #### Scenario: Stale maximized events keep the saved preference
 
 - **WHEN** maximized window events arrive without a maximized toggle after the saved preference changed via settings
