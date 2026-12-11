@@ -20,7 +20,7 @@ use log::info;
 use log::{debug, error, warn};
 use tauri::Url;
 use tauri::WindowEvent;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, async_runtime};
+use tauri::{AppHandle, Manager, RESTART_EXIT_CODE, RunEvent, Runtime, async_runtime};
 use tauri_plugin_opener::OpenerExt;
 
 pub(crate) const ZOOM_STEP: f64 = 0.1;
@@ -535,7 +535,7 @@ pub fn handle_run_events<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) {
 /// See `handle_exit_requested_event` for details.
 fn handle_exit_event<R: Runtime>(app: &AppHandle<R>) {
     debug!("RunEvent::Exit triggered");
-    on_exit_cleanup(app)
+    run_shutdown(app, true);
 }
 
 /// Handles the `RunEvent::ExitRequested` event.
@@ -549,9 +549,15 @@ fn handle_exit_event<R: Runtime>(app: &AppHandle<R>) {
 /// Closing via the dock still skips this event; in that case, we rely on
 /// [`RunEvent::Exit`], which behaves correctly.
 fn handle_exit_requested_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) {
-    let RunEvent::ExitRequested { api, .. } = run_event else {
+    let RunEvent::ExitRequested { code, api, .. } = run_event else {
         return;
     };
+
+    if code == Some(RESTART_EXIT_CODE) {
+        debug!("restart requested…");
+        run_shutdown(app, false);
+        return;
+    }
 
     // Keep the event loop running even if all windows are closed to run cleanup code.
     api.prevent_exit();
@@ -559,35 +565,25 @@ fn handle_exit_requested_event<R: Runtime>(app: &AppHandle<R>, run_event: RunEve
     on_exit_cleanup(app)
 }
 
-/// Drain queued window state, persist the configuration, then stop the
-/// managed server, in that order.
-///
-/// A persistence failure is reported with an error dialog and does not
-/// skip the server stop.
-pub(crate) async fn flush_persist_and_stop(state: &AppState) {
-    // Drain queued window-state updates before persisting, so the
-    // shutdown write sees the latest geometry.
-    state.window_states.flush().await;
-
-    // Debug-only server overrides live in the runtime context, never in the
-    // current configuration, so the baseline comparison below needs no
-    // restore step.
-    if let Err(e) = state.config.finalize_persistence().await {
-        error_dialog!(
-            "Failed to save config file:\n`{}`\n\n{}",
-            state.runtime.paths.memospot_config_file.display(),
-            e
-        );
+fn run_shutdown<R: Runtime>(app: &AppHandle<R>, report_error: bool) {
+    let state = app.state::<AppState>();
+    if let Err(e) = async_runtime::block_on(state.shutdown()) {
+        if report_error {
+            error_dialog!(
+                "Failed to save config file:\n`{}`\n\n{}",
+                state.runtime.paths.memospot_config_file.display(),
+                e
+            );
+        } else {
+            error!("failed to persist configuration on exit: {e}");
+        }
     }
-
-    state.managed_memos_server.stop().await;
 }
 
 fn on_exit_cleanup<R: Runtime>(app: &AppHandle<R>) {
     debug!("running before exit cleanup code…");
 
-    let state = app.state::<AppState>();
-    async_runtime::block_on(flush_persist_and_stop(&state));
+    run_shutdown(app, true);
 
     app.get_webview_window(Window::Main.into())
         .map(|w| w.hide().ok());

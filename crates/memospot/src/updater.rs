@@ -5,6 +5,10 @@ use jiff::Timestamp;
 use log::{debug, error, info, warn};
 use std::{
     env,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, Runtime, async_runtime};
@@ -95,18 +99,32 @@ pub fn manual_check<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
+/// Run the shutdown sequence before the installer launches.
+///
+/// The plugin invokes the hook from inside the async runtime, where a
+/// nested `block_on` panics. `block_in_place` moves the current worker
+/// to the blocking pool and lets the runtime spawn a replacement, so
+/// runtime tasks the shutdown awaits can still be polled. A
+/// persistence failure is logged and never blocks the install.
+pub(crate) fn shutdown_before_update(state: &AppState) {
+    let result = tokio::task::block_in_place(|| async_runtime::block_on(state.shutdown()));
+    if let Err(error) = result {
+        error!("failed to persist configuration before update installation: {error}");
+    }
+}
+
 /// Check for updates and prompt the user to install them.
 async fn update<R: Runtime>(app: AppHandle<R>) -> tauri_plugin_updater::Result<bool> {
     debug!("auto-updater is starting");
-    let managed_memos_server = app.state::<AppState>().managed_memos_server.clone();
+    let state_ = (*app.state::<AppState>()).clone();
+    let shutdown_ran = Arc::new(AtomicBool::new(false));
+    let shutdown_ran_ = shutdown_ran.clone();
     let updater = app
         .updater_builder()
         .on_before_exit(move || {
             info!("preparing to install update");
-            let managed_memos_server_ = managed_memos_server.clone();
-            async_runtime::block_on(async move {
-                managed_memos_server_.stop().await;
-            });
+            shutdown_ran_.store(true, Ordering::SeqCst);
+            shutdown_before_update(&state_);
         })
         .build()?
         .check()
@@ -167,10 +185,15 @@ async fn update<R: Runtime>(app: AppHandle<R>) -> tauri_plugin_updater::Result<b
             .blocking_show();
         if user_confirmed {
             app.opener().open_url(LATEST_RELEASE_URL, None::<&str>).ok();
-            return Ok(true);
         }
+        if shutdown_ran.load(Ordering::SeqCst) {
+            warn!("update installation failed after shutdown; restarting application");
+            app.request_restart();
+        }
+        return Ok(true);
     }
 
     info!("update installed, restarting application");
-    app.restart();
+    app.request_restart();
+    Ok(true)
 }

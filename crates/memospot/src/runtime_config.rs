@@ -114,6 +114,26 @@ pub struct AppState {
     pub paste: PasteImageState,
 }
 
+impl AppState {
+    /// Drain queued window state, persist the configuration, then stop
+    /// the managed server, in that order.
+    ///
+    /// A persistence failure is returned after the server stop, so the
+    /// failure never skips the stop. Callers own reporting: the exit
+    /// path dialogs, the updater path logs. Debug-only server overrides
+    /// live in the runtime context, never in the current configuration,
+    /// so the baseline comparison needs no restore step. Safe to run
+    /// more than once: the flush drains once, persistence rewrites
+    /// identical content, and the server stop coalesces onto its single
+    /// execution.
+    pub async fn shutdown(&self) -> Result<(), store::ConfigError> {
+        self.window_states.flush().await;
+        let result = self.config.finalize_persistence().await;
+        self.managed_memos_server.stop().await;
+        result
+    }
+}
+
 /// Synchronized Linux paste-image gate state.
 ///
 /// Holds the per-webview page-load token `(nonce, epoch)`, the monotonically
