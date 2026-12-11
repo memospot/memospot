@@ -1369,7 +1369,9 @@ mod managed_server_tests {
         pub(super) config_file_to_observe: Mutex<Option<PathBuf>>,
         pub(super) config_during_kill_children: Mutex<Option<Option<String>>>,
         spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
+        spawn_started: tokio::sync::Notify,
         migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+        migrate_started: tokio::sync::Notify,
         migrate_panics: Mutex<bool>,
         wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     }
@@ -1406,7 +1408,9 @@ mod managed_server_tests {
                 .migrate_panics
                 .lock()
                 .expect("migrate panic lock");
+            let state_ = self.state.clone();
             Box::pin(async move {
+                state_.migrate_started.notify_one();
                 if let Some(gate) = migrate_gate {
                     gate.wait().await;
                 }
@@ -1424,6 +1428,7 @@ mod managed_server_tests {
     impl ProcessPort for FakeProcessPort {
         fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<u32> {
             self.state.record("spawn".into());
+            self.state.spawn_started.notify_one();
             self.state
                 .specs
                 .lock()
@@ -1538,6 +1543,33 @@ mod managed_server_tests {
             working_dir,
             memos_bin,
         }
+    }
+
+    /// Wait for the next migration attempt to start. Bounded so a missing
+    /// attempt fails the test instead of hanging it.
+    async fn wait_for_migration_start(harness_: &Harness) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            harness_.state.migrate_started.notified(),
+        )
+        .await
+        .expect("migration should start within the timeout");
+    }
+
+    /// Wait for the next spawn attempt to start. Bounded so a missing
+    /// attempt fails the test instead of hanging it.
+    async fn wait_for_spawn_start(harness_: &Harness) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            harness_.state.spawn_started.notified(),
+        )
+        .await
+        .expect("spawn should start within the timeout");
+    }
+
+    /// Poll `future` exactly once and return that poll's result.
+    async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> std::task::Poll<F::Output> {
+        std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await
     }
 
     pub(super) fn managed_target() -> ServerTarget {
@@ -2113,31 +2145,31 @@ mod managed_server_tests {
             let config = Config::default();
             server_start.start(&config).await
         });
-        for _ in 0..10_000 {
-            if harness_
+        wait_for_spawn_start(&harness_).await;
+
+        // THEN stop waits for the in-flight start instead of racing it.
+        // Poll stop once as a witness: a correct stop registers on the
+        // lifecycle and yields without touching the process, while a stop
+        // that stole the starting claim records its stop sequence first.
+        let mut stop = std::pin::pin!(server.stop());
+        assert!(
+            poll_once(stop.as_mut()).await.is_pending(),
+            "stop must wait for the in-flight start"
+        );
+        assert!(
+            !harness_
                 .state
                 .journal()
                 .iter()
-                .any(|entry| entry == "spawn")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let server_stop = server.clone();
-        let stop_handle = tokio::spawn(async move {
-            server_stop.stop().await;
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // THEN stop waits for the in-flight start instead of racing it
-        assert!(!stop_handle.is_finished());
+                .any(|entry| entry == "kill_children"),
+            "stop must not run its stop sequence while start holds the starting claim"
+        );
 
         // WHEN spawn is released THEN start finishes and stop runs after it
         gate.wait();
         let start_result = start_handle.await.expect("start task");
         assert!(start_result.is_ok());
-        stop_handle.await.expect("stop task");
+        stop.await;
 
         assert_eq!(
             harness_.state.journal(),
@@ -2168,31 +2200,32 @@ mod managed_server_tests {
             let config = Config::default();
             server_start.start(&config).await
         });
-        for _ in 0..10_000 {
-            if harness_
+        wait_for_migration_start(&harness_).await;
+
+        // THEN stop waits for the in-flight migration instead of exiting
+        // mid-migration. Poll stop once as a witness: a correct stop
+        // registers on the lifecycle and yields without touching the
+        // process, while a stop that stole the starting claim records its
+        // stop sequence first.
+        let mut stop = std::pin::pin!(server.stop());
+        assert!(
+            poll_once(stop.as_mut()).await.is_pending(),
+            "stop must wait for the in-flight migration"
+        );
+        assert!(
+            !harness_
                 .state
                 .journal()
                 .iter()
-                .any(|entry| entry == "migrate")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let server_stop = server.clone();
-        let stop_handle = tokio::spawn(async move {
-            server_stop.stop().await;
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // THEN stop waits for the in-flight migration instead of exiting mid-migration
-        assert!(!stop_handle.is_finished());
+                .any(|entry| entry == "kill_children"),
+            "stop must not run its stop sequence while start holds the starting claim"
+        );
 
         // WHEN migration is released THEN spawn runs and stop runs after it
         gate.wait().await;
         let start_result = start_handle.await.expect("start task");
         assert!(start_result.is_ok());
-        stop_handle.await.expect("stop task");
+        stop.await;
 
         assert_eq!(
             harness_.state.journal(),
@@ -2278,17 +2311,7 @@ mod managed_server_tests {
             let config = Config::default();
             server_first.start(&config).await
         });
-        for _ in 0..10_000 {
-            if harness_
-                .state
-                .journal()
-                .iter()
-                .any(|entry| entry == "migrate")
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        wait_for_migration_start(&harness_).await;
         let server_second = server.clone();
         let second = tokio::spawn(async move {
             let config = Config::default();
@@ -2302,36 +2325,37 @@ mod managed_server_tests {
         // WHEN migration releases THEN the first attempt fails both
         // spawns and the waiter reclaims the claim, re-running migration
         gate.wait().await;
-        for _ in 0..10_000 {
-            if harness_
+        wait_for_migration_start(&harness_).await;
+
+        // AND the failed attempt is fully unwound, guard drop included,
+        // before the witness observes the lifecycle
+        let first_result = first.await.expect("first start task");
+        assert!(first_result.is_err());
+
+        // THEN stop waits for the retry instead of running early: the
+        // failed attempt's guard drop must not clobber the retry's claim.
+        // Poll stop once as a witness: a correct stop registers on the
+        // lifecycle and yields without touching the process, while a stop
+        // that stole the retry's claim records its stop sequence first.
+        let mut stop = std::pin::pin!(server.stop());
+        assert!(
+            poll_once(stop.as_mut()).await.is_pending(),
+            "stop must wait for the retry's starting claim"
+        );
+        assert!(
+            !harness_
                 .state
                 .journal()
                 .iter()
-                .filter(|entry| *entry == "migrate")
-                .count()
-                >= 2
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        let server_stop = server.clone();
-        let stop_handle = tokio::spawn(async move {
-            server_stop.stop().await;
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // THEN stop waits for the retry instead of running early: the
-        // failed attempt's guard drop must not clobber the retry's claim
-        assert!(!stop_handle.is_finished());
+                .any(|entry| entry == "kill_children"),
+            "stop must not run its stop sequence while the retry holds the starting claim"
+        );
 
         // WHEN the retry's migration releases THEN it spawns and stop runs after
         gate.wait().await;
-        let first_result = first.await.expect("first start task");
-        assert!(first_result.is_err());
         let second_result = second.await.expect("second start task");
         assert!(second_result.is_ok());
-        stop_handle.await.expect("stop task");
+        stop.await;
 
         assert_eq!(
             harness_.state.journal(),
