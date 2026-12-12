@@ -1,6 +1,7 @@
 /// Runtime checks and initialization code.
 ///
-/// Functions in this module panics with native dialogs instead of returning errors.
+/// Configuration loading returns [`crate::startup::StartupError`];
+/// database migration keeps the historical panic-dialog behaviour.
 mod environment;
 mod logging;
 mod setup;
@@ -9,7 +10,6 @@ mod writable;
 
 pub use environment::set_env_vars;
 pub use logging::setup_logger;
-pub use setup::{
-    config, data_path, database, find_memos, memos_data, memos_port, migrate_database,
-};
+pub use setup::{load_config, migrate_database, resolve_data_path};
 pub use webview::ensure_webview;
+pub(crate) use writable::check_writable;

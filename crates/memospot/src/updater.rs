@@ -4,12 +4,11 @@ use config::Config;
 use jiff::Timestamp;
 use log::{debug, error, info, warn};
 use std::{
-    env,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tauri::{AppHandle, Manager, Runtime, async_runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -18,12 +17,11 @@ use tauri_plugin_updater::UpdaterExt;
 
 const LATEST_RELEASE_URL: &str = "https://github.com/memospot/memospot/releases/latest";
 
-/// Check whether the updater is enabled.
+/// Whether the updater is enabled for the given sandbox state.
 ///
-/// This is true if the updater is not explicitly disabled by the
-/// user and the application is not running in a Flatpak sandbox.
-pub fn is_enabled(config: &Config) -> bool {
-    let is_flatpak = env::var("FLATPAK_ID").is_ok_and(|v| !v.is_empty());
+/// True if not explicitly disabled by the user and not running in a
+/// Flatpak sandbox. Pure: the caller supplies the Flatpak detection.
+pub fn enabled_for(config: &Config, is_flatpak: bool) -> bool {
     let is_enabled = config
         .memospot
         .updater
@@ -33,10 +31,10 @@ pub fn is_enabled(config: &Config) -> bool {
     is_enabled
 }
 
-/// Check if the updater should be run.
+/// Whether the check interval has elapsed at the given time.
 ///
-/// True if the last check time is more than the configured check interval ago.
-pub fn should_run(config: &Config) -> bool {
+/// Pure: the caller supplies the current Unix time in seconds.
+pub fn due_at(config: &Config, now_secs: u64) -> bool {
     let check_interval_config = config
         .memospot
         .updater
@@ -51,10 +49,7 @@ pub fn should_run(config: &Config) -> bool {
     let last_check_config = config.memospot.updater.last_check.unwrap_or_default();
     let last_check = Duration::from_secs(last_check_config).as_secs();
 
-    let unix_time_now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let unix_time_now = now_secs;
 
     let timestamp = Timestamp::from_second(last_check as i64).unwrap_or_default();
     let datefmt = timestamp.strftime("%Y-%m-%d %H:%M:%S");

@@ -31,8 +31,6 @@ pub struct RuntimePaths {
     /// - memos_prod.db
     /// - memos_demo.db
     pub memos_db_file: PathBuf,
-    /// Memospot backup directory path.
-    pub memospot_bin: PathBuf,
     /// Memospot configuration file path.
     pub memospot_config_file: PathBuf,
     /// Memospot current working directory path.
@@ -218,7 +216,7 @@ impl PasteImageState {
 /// The overrides only affect the running process: they never enter the
 /// current configuration, so shutdown compares the current configuration
 /// against the startup baseline without restoring fields.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub fn apply_debug_overrides(memos: &mut config::Memos) {
     // ! `MEMOS_MODE` is retired from v0.26.0. Database is always in `prod` mode unless `MEMOS_DEMO=true` is set.
     // Use Memos in demo mode during development,
@@ -259,7 +257,6 @@ mod tests {
                 memos_bin: PathBuf::new(),
                 memos_data: PathBuf::new(),
                 memos_db_file: PathBuf::new(),
-                memospot_bin: PathBuf::new(),
                 memospot_config_file: PathBuf::new(),
                 memospot_cwd: PathBuf::new(),
                 memospot_data: PathBuf::new(),

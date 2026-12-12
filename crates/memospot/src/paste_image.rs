@@ -999,7 +999,6 @@ mod tests {
                 memos_bin: PathBuf::new(),
                 memos_data: PathBuf::new(),
                 memos_db_file: PathBuf::new(),
-                memospot_bin: PathBuf::new(),
                 memospot_config_file: PathBuf::new(),
                 memospot_cwd: PathBuf::new(),
                 memospot_data: PathBuf::new(),
