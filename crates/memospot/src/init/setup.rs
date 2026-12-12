@@ -1,93 +1,39 @@
-use super::writable::check_writable;
 /// Configuration and path setup.
 ///
-/// Ensures data directories, configuration file, database files,
-/// Memos server port, and server binary location. Runs database migrations.
+/// Resolves the application data directory and loads the configuration
+/// file. Startup resolution itself lives in `crate::startup`; database
+/// migration stays here as the Managed Memos server's migration adapter.
+use super::writable::check_writable;
 use crate::fl;
 use crate::paths::{PathError, PathResolver};
 use crate::runtime_config::RuntimePaths;
 use crate::sqlite;
+use crate::startup::StartupError;
 use crate::zip;
-use config::{Config, Memos};
+use config::Config;
 use dialog::*;
 use homedir::HomeDirExt;
 use log::{debug, info, warn};
 use migration::{Migrator, MigratorTraitSelf};
-use std::env;
-use std::env::consts::OS;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::time::Instant;
 
-/// Ensure that data directory exists and is writable.
-pub fn data_path(app_name: &str) -> PathBuf {
-    let data_path = match PathResolver::from_env().app_data(app_name) {
+/// Resolve the application data directory without ensuring it exists.
+///
+/// Falls back to a relative `.{app_name}` directory when resolution
+/// fails. Ensuring the directory and checking writability are startup
+/// resolution's job.
+pub fn resolve_data_path(app_name: &str) -> PathBuf {
+    match PathResolver::from_env().app_data(app_name) {
         Ok(path) => path,
-        // Reported by the directory check below, after resolution.
+        // Kept as the resolved path; startup's ensure step reports it.
         Err(PathError::NotADirectory(path)) => path,
         Err(error) => {
             warn!("failed to resolve the application data directory: {error}");
             PathBuf::from(format!(".{app_name}"))
         }
-    };
-    if !data_path.exists() {
-        fs::create_dir_all(&data_path).expect_dialog(fl!(
-            "panic-failed-to-create-data-directory",
-            dir = data_path.to_string_lossy()
-        ));
     }
-    if !data_path.is_dir() {
-        panic_dialog!(fl!(
-            "panic-data-directory-is-a-file",
-            dir = data_path.to_string_lossy()
-        ));
-    }
-
-    if let Err(error) = check_writable(&data_path) {
-        panic_dialog!(fl!(
-            "panic-data-directory-is-not-writable",
-            dir = data_path.to_string_lossy(),
-            error = error.to_string()
-        ));
-    }
-    data_path
-}
-
-/// Ensure that Memos data directory exists and is writable.
-///
-/// Use Memospot data directory if user-provided path is empty or ".".
-/// Optionally, resolve a user-provided data directory.
-pub fn memos_data(memos: &Memos, memospot_data: &Path) -> PathBuf {
-    let data_str = memos.data.as_ref().map(|s| s.as_str().trim()).unwrap_or("");
-
-    // Use Memospot data directory if user-provided path is empty or ".".
-    // Prevents resolving data path to a non-writable directory,
-    // like /usr/local/bin or "Program Files".
-    if data_str.is_empty() || data_str == "." {
-        return memospot_data.to_path_buf();
-    }
-
-    let expanded_path = match PathBuf::from(data_str).expand_home() {
-        Ok(path) => path,
-        Err(error) => {
-            warn!("failed to expand the Memos data directory: {error}");
-            return memospot_data.to_path_buf();
-        }
-    };
-    let path = PathResolver::from_env()
-        .absolute(expanded_path)
-        .unwrap_or_else(|error| {
-            warn!("failed to resolve the Memos data directory: {error}");
-            memospot_data.to_path_buf()
-        });
-    if path.exists() && path.is_dir() {
-        return path;
-    }
-
-    panic_dialog!(fl!(
-        "panic-unable-to-resolve-custom-data-directory",
-        dir = path.to_string_lossy()
-    ));
 }
 
 /// Ensure that backup directory exists and is writable.
@@ -149,44 +95,6 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
     }
 
     path
-}
-
-/// Ensure that database files are writable, if they exist.
-pub fn database(memos: &Memos, memos_data: &Path) -> PathBuf {
-    let db_file = &format!("memos_{}.db", memos.mode.as_deref().unwrap_or_default());
-    let db_path = memos_data.join(db_file);
-    let files = vec![
-        db_path.with_extension("db"),
-        db_path.with_extension("db-wal"),
-        db_path.with_extension("db-shm"),
-    ];
-    for file in files {
-        if !file.exists() {
-            continue;
-        }
-        // Remove demo database.
-        //
-        // Demo database is not handled by
-        // migrations and can prevent Memos from starting if the schema is outdated.
-        if memos.demo == Some(true) || memos.mode.as_deref() == Some("demo") {
-            match std::fs::remove_file(&file) {
-                Ok(_) => warn!(
-                    "Demo database \"{}\" removed.",
-                    file.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(e) => warn_dialog!("Failed to remove demo database:\n{}", e),
-            }
-            continue;
-        }
-        if let Err(error) = check_writable(&file) {
-            panic_dialog!(fl!(
-                "panic-database-file-is-not-writable",
-                file = file.to_string_lossy(),
-                error = error.to_string()
-            ));
-        }
-    }
-    db_path
 }
 
 /// Run database migrations.
@@ -266,29 +174,32 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
     );
 }
 
-/// Initialize application configuration.
+/// Load the application configuration, creating the file when missing.
 ///
-/// - Ensure that configuration file exists and is writable.
-/// - If configuration file is missing or malformed, optionally reset it to defaults.
-pub fn config(config_path: &PathBuf) -> Config {
+/// Non-interactive failures return [`StartupError`]. A malformed file
+/// keeps the historical interactive recovery: the user may confirm a
+/// reset (the bad file is backed up first) or abort startup.
+pub fn load_config(config_path: &Path) -> Result<Config, StartupError> {
     if !config_path.exists() {
-        Config::reset_file_blocking(config_path)
-            .expect_dialog(fl!("panic-config-unable-to-create"));
+        Config::reset_file_blocking(config_path).map_err(|error| {
+            StartupError::ConfigFileCreate {
+                path: config_path.to_path_buf(),
+                error: error.to_string(),
+            }
+        })?;
     }
 
     if config_path.is_dir() {
-        panic_dialog!(fl!(
-            "panic-config-is-not-a-file",
-            path = config_path.to_string_lossy()
-        ));
+        return Err(StartupError::ConfigIsDirectory {
+            path: config_path.to_path_buf(),
+        });
     }
 
     if let Err(error) = check_writable(config_path) {
-        panic_dialog!(fl!(
-            "panic-config-is-not-writable",
-            file = config_path.to_string_lossy(),
-            error = error.to_string()
-        ));
+        return Err(StartupError::ConfigNotWritable {
+            path: config_path.to_path_buf(),
+            error: error.to_string(),
+        });
     }
 
     let mut cfg_reader = Config::init(config_path);
@@ -317,113 +228,7 @@ pub fn config(config_path: &PathBuf) -> Config {
     }
     let mut cfg = cfg_reader.expect_dialog(fl!("panic-config-parse-error"));
     cfg.memos.normalize();
-    cfg
-}
-
-/// Ensure that Memos port is available.
-///
-/// Tries to find a free port if the configured one is already
-/// in use and updates the referenced configuration in place.
-pub fn memos_port(memos: &Memos) -> u16 {
-    let preferred_port = memos.port.unwrap_or_default();
-    if let Some(free_port) = portpicker::find_free_port(preferred_port) {
-        return free_port;
-    }
-
-    panic_dialog!(fl!("panic-portpicker-error"));
-}
-
-/// Locate Memos server binary.
-///
-/// Look for Memos server binary in the following order:
-/// 1. Provided Memos binary path from the configuration file.
-/// 2. Memospot current working directory.
-/// 3. Memospot data directory.
-/// 4. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
-/// 5. /Applications/Memospot.app/Contents/MacOS (macOS).
-/// 6. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
-pub fn find_memos(memos: &Memos, memospot_data: &Path, memospot_cwd: &Path) -> PathBuf {
-    #[cfg(debug_assertions)]
-    {
-        // cwd is target/debug/ on dev.
-        let server_dist_dir = memospot_cwd
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("server-dist");
-
-        let current_triple = env::var("TARGET_TRIPLE").unwrap_or_default();
-        let binary = server_dist_dir.join(format!("memos-{current_triple}"));
-        if binary.exists() {
-            warn!("Using Memos server from {binary:?}");
-            return binary;
-        }
-    }
-
-    // Prefer path from the configuration file if it's valid.
-    if let Some(binary_path) = &memos.binary_path {
-        let yaml_bin = binary_path.as_str().trim();
-        if !yaml_bin.is_empty() {
-            match Path::new(yaml_bin).expand_home() {
-                Ok(expanded_path) => {
-                    let path = PathResolver::from_env()
-                        .absolute(expanded_path)
-                        .unwrap_or_else(|error| {
-                            warn!("failed to resolve the Memos binary path: {error}");
-                            PathBuf::new()
-                        });
-                    if path.exists() && path.is_file() {
-                        return path;
-                    }
-                }
-                Err(error) => warn!("failed to expand the Memos binary path: {error}"),
-            }
-        }
-    }
-
-    let mut search_paths: Vec<PathBuf> =
-        Vec::from([memospot_cwd.to_path_buf(), memospot_data.to_path_buf()]);
-
-    // Fall backs.
-    match OS {
-        "windows" => {
-            if let Ok(program_files) = env::var("PROGRAMFILES") {
-                search_paths.push(PathBuf::from(program_files).join("Memospot"));
-            }
-            if let Ok(program_data) = env::var("PROGRAMDATA") {
-                search_paths.push(PathBuf::from(program_data).join("memos"));
-            }
-        }
-        "macos" => {
-            search_paths.push(PathBuf::from("/Applications/Memospot.app/Contents/MacOS"));
-        }
-        "linux" => {
-            search_paths.push(PathBuf::from("/usr/bin"));
-            search_paths.push(PathBuf::from("/usr/local/bin"));
-            match PathBuf::from("~/.local/bin").expand_home() {
-                Ok(path) => search_paths.push(path),
-                Err(error) => warn!("failed to expand the local binary directory: {error}"),
-            }
-        }
-        _ => {}
-    };
-
-    let binary_name = match OS {
-        "windows" => "memos.exe",
-        _ => "memos",
-    };
-
-    debug!("Looking for Memos server at: {search_paths:?}");
-    for path in search_paths {
-        let memos_path = path.join(binary_name);
-        if memos_path.exists() && memos_path.is_file() {
-            info!("Memos server found at: {}", memos_path.to_string_lossy());
-            return memos_path;
-        }
-    }
-
-    panic_dialog!(fl!("panic-unable-to-find-memos-binary"));
+    Ok(cfg)
 }
 
 fn local_now_stamp() -> String {

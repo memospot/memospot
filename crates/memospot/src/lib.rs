@@ -19,6 +19,7 @@ mod remote;
 mod route;
 mod runtime_config;
 mod sqlite;
+mod startup;
 #[cfg(test)]
 mod tests;
 mod updater;
@@ -31,11 +32,7 @@ mod zip;
 use crate::event::handle_run_events;
 use crate::remote::ServerTarget;
 use crate::route::Route;
-#[cfg(debug_assertions)]
-use crate::runtime_config::apply_debug_overrides;
-use crate::runtime_config::{
-    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
-};
+use crate::runtime_config::{AppState, ConfigStore};
 use crate::window::{Window, build_main_window, main_window_position};
 use dialog::*;
 use i18n::*;
@@ -62,124 +59,135 @@ pub fn run() {
 
     init::ensure_webview();
 
-    let memospot_data = init::data_path(APP_DATA_DIR_NAME);
-    let config_path = memospot_data.join("memospot.yaml");
-    let mut current_config = init::config(&config_path);
-    let initial_config = current_config.clone();
+    let mut tauri_ctx = tauri::generate_context!();
+    let app_version = tauri_ctx.package_info().version.to_string();
 
-    let locale = current_config
-        .memospot
-        .window
-        .locale
-        .clone()
-        .unwrap_or_default();
-    reload(locale.as_str());
-    init::setup_logger(&current_config, &memospot_data);
-
-    // Effective Memos settings for the running server, including debug-only
-    // overrides that never enter the current configuration.
-    let mut effective_memos = current_config.memos.clone();
-    #[cfg(debug_assertions)]
-    apply_debug_overrides(&mut effective_memos);
-
-    // Cleanup orphaned Memos processes using the effective startup port.
-    // Recovery runs here, before port resolution below replaces it.
+    let memospot_data = init::resolve_data_path(APP_DATA_DIR_NAME);
+    let memospot_cwd = env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let managed_memos_server =
         crate::managed_server::ManagedMemosServer::system(memospot_data.clone());
-    managed_memos_server.recover_orphaned(&effective_memos);
-
-    let effective_port = init::memos_port(&effective_memos);
-    effective_memos.port = Some(effective_port);
-    #[cfg(not(debug_assertions))]
-    {
-        // Persist the resolved port in the current configuration, as before.
-        // In debug builds the port override is runtime-only and must not
-        // reach the configuration file.
-        current_config.memos.port = Some(effective_port);
-    }
-
-    let memos_data = init::memos_data(&effective_memos, &memospot_data);
-    let memos_db_file = init::database(&effective_memos, &memos_data);
-    let server_target = remote::resolve_server_target(&current_config, effective_port);
-    if server_target.is_invalid() {
-        warn!(
-            "invalid remote server URL: {}. Memospot will start in recovery mode",
-            server_target.display()
-        );
-    }
-
-    info!("Memos data directory: {}", memos_data.to_string_lossy());
-    info!("Memos URL: {}", server_target.display());
-
-    info!("Starting Memospot.");
-    info!("Memospot data path: {}", memospot_data.to_string_lossy());
-
-    let memospot_bin = env::current_exe().unwrap();
-    let memospot_cwd = memospot_bin.parent().unwrap().to_path_buf();
+    let managed_memos_server_ = managed_memos_server.clone();
+    let memospot_data_ = memospot_data.clone();
+    let ports = startup::Ports {
+        load_config: Box::new(move |path| {
+            let config = init::load_config(path)?;
+            let locale = config.memospot.window.locale.clone().unwrap_or_default();
+            reload(locale.as_str());
+            init::setup_logger(&config, &memospot_data_);
+            Ok(config)
+        }),
+        find_free_port: Box::new(portpicker::find_free_port),
+        recover_orphaned: Box::new(move |memos| managed_memos_server_.recover_orphaned(memos)),
+    };
+    let plan = startup::resolve(startup::StartupInputs {
+        memospot_data,
+        memospot_cwd,
+        app_version,
+        now_secs: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        is_flatpak: env::var("FLATPAK_ID").is_ok_and(|v| !v.is_empty()),
+        is_debug: cfg!(debug_assertions),
+        ports,
+    })
+    .unwrap_or_else(|error| match error {
+        startup::StartupError::DataDirectoryCreate { path, error } => {
+            Err::<startup::StartupPlan, String>(error).expect_dialog(fl!(
+                "panic-failed-to-create-data-directory",
+                dir = path.to_string_lossy()
+            ))
+        }
+        startup::StartupError::DataDirectoryIsFile { path } => {
+            panic_dialog!(fl!(
+                "panic-data-directory-is-a-file",
+                dir = path.to_string_lossy()
+            ))
+        }
+        startup::StartupError::DataDirectoryNotWritable { path, error } => {
+            panic_dialog!(fl!(
+                "panic-data-directory-is-not-writable",
+                dir = path.to_string_lossy(),
+                error = error
+            ))
+        }
+        startup::StartupError::ConfigFileCreate { error, .. } => {
+            Err::<startup::StartupPlan, String>(error)
+                .expect_dialog(fl!("panic-config-unable-to-create"))
+        }
+        startup::StartupError::ConfigIsDirectory { path } => {
+            panic_dialog!(fl!(
+                "panic-config-is-not-a-file",
+                path = path.to_string_lossy()
+            ))
+        }
+        startup::StartupError::ConfigNotWritable { path, error } => {
+            panic_dialog!(fl!(
+                "panic-config-is-not-writable",
+                file = path.to_string_lossy(),
+                error = error
+            ))
+        }
+        startup::StartupError::CustomMemosDataDirectory { path } => {
+            panic_dialog!(fl!(
+                "panic-unable-to-resolve-custom-data-directory",
+                dir = path.to_string_lossy()
+            ))
+        }
+        startup::StartupError::DatabaseFileNotWritable { path, error } => {
+            panic_dialog!(fl!(
+                "panic-database-file-is-not-writable",
+                file = path.to_string_lossy(),
+                error = error
+            ))
+        }
+        startup::StartupError::NoFreePort => {
+            panic_dialog!(fl!("panic-portpicker-error"))
+        }
+        startup::StartupError::MemosBinaryNotFound => {
+            panic_dialog!(fl!("panic-unable-to-find-memos-binary"))
+        }
+    });
+    let startup::StartupPlan {
+        runtime,
+        initial_config,
+        current_config,
+        updater_due: should_run_updater,
+        main_title,
+    } = plan;
 
     init::set_env_vars(&current_config);
 
-    let mut tauri_ctx = tauri::generate_context!();
-
-    let app_version = tauri_ctx.package_info().version.to_string();
-    let user_agent = current_config.memospot.remote.user_agent.as_deref()
-        .filter(|v| !v.is_empty() && current_config.memospot.remote.enabled.unwrap_or_default())
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| {
-            format!("Mozilla/5.0 (x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Memospot/{}", app_version)
-        });
-    warn!("WebView user agent: {}", user_agent);
-
-    let should_run_updater =
-        updater::is_enabled(&current_config) && updater::should_run(&current_config);
-    if should_run_updater {
-        let unix_time_now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        current_config.memospot.updater.last_check = Some(unix_time_now);
+    if runtime.active_server.target.is_invalid() {
+        warn!(
+            "invalid remote server URL: {}. Memospot will start in recovery mode",
+            runtime.active_server.target.display()
+        );
     }
-
-    let memos_bin = init::find_memos(&effective_memos, &memospot_data, &memospot_cwd);
-
-    let runtime = RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin,
-            memos_data,
-            memos_db_file,
-            memospot_bin,
-            memospot_config_file: config_path.clone(),
-            memospot_cwd,
-            memospot_data,
-        },
-        active_server: ActiveServer {
-            target: server_target,
-            user_agent,
-        },
-        memos: effective_memos,
-    };
-
-    let main_title = match &runtime.active_server.target {
-        ServerTarget::Managed { .. } => {
-            #[cfg(debug_assertions)]
-            let title = "Memospot - DEBUG";
-            #[cfg(not(debug_assertions))]
-            let title = "Memospot";
-            title.to_string()
-        }
+    info!(
+        "Memos data directory: {}",
+        runtime.paths.memos_data.to_string_lossy()
+    );
+    info!("Memos URL: {}", runtime.active_server.target.display());
+    info!("Starting Memospot.");
+    info!(
+        "Memospot data path: {}",
+        runtime.paths.memospot_data.to_string_lossy()
+    );
+    warn!("WebView user agent: {}", runtime.active_server.user_agent);
+    match &runtime.active_server.target {
         ServerTarget::Remote { url } => {
             let url = url
                 .trim_start_matches("http://")
                 .trim_start_matches("https://")
                 .trim_end_matches("/");
             info!("running in client mode for `{url}`. Memos server will not be started");
-            format!("Memospot - {url}")
         }
         ServerTarget::Invalid { display, .. } => {
             info!("running in recovery mode for invalid server target `{display}`");
-            "Memospot".to_string()
         }
-    };
+        ServerTarget::Managed { .. } => {}
+    }
 
     let windows = &mut tauri_ctx.config_mut().app.windows;
     let main_config = WindowConfig {
@@ -209,7 +217,11 @@ pub fn run() {
     }
 
     let maximized = current_config.memospot.window.maximized.unwrap_or_default();
-    let config = ConfigStore::new(current_config, initial_config, config_path);
+    let config = ConfigStore::new(
+        current_config,
+        initial_config,
+        runtime.paths.memospot_config_file.clone(),
+    );
     let managed_memos_server = managed_memos_server.bind(runtime.clone());
     let app_state = AppState {
         runtime,
