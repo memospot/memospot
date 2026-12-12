@@ -60,11 +60,11 @@ jobs:
         uses: $/.github/actions/setup-bun
 
       - name: Install dprint
-        uses: jaxxstorm/action-install-gh-release@b82b2052fdf822192f2119b7e289a6f63e668bc8
+        # v2.90.6 is the first install-action release whose manifest includes
+        # dprint 0.65.0; older pins only reach it via the cargo-binstall fallback.
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
-          repo: dprint/dprint
-          tag: 0.65.0
-          cache: enable
+          tool: dprint@0.65.0
 
       - name: Cache dprint plugins
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
