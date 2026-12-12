@@ -102,6 +102,17 @@ jobs:
           xcode-version: "26.x"
       #/ Platform deps
 
+      # install-action extracts its Windows archives with Info-ZIP `unzip`,
+      # which is not on PATH on Windows runners (it only auto-installs it
+      # on Linux). Ensure it exists before any install-action use.
+      - if: ${{ runner.os == 'Windows' }}
+        name: "Ensure unzip (required by install-action)"
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
       - name: Install Just
         uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b
         env:
