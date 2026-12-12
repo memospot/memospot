@@ -148,6 +148,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # /Rust
 
+      # install-action and cargo-binstall extract their Windows archives with
+      # Info-ZIP `unzip`, which is not on PATH on Windows runners (it only
+      # auto-installs it on Linux). Ensure it exists before any such use.
+      - if: ${{ runner.os == 'Windows' }}
+        name: "Ensure unzip (required by install-action)"
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
       # Clippy with SARIF output
       # Linux/macOS download prebuilt binaries via install-action (fast).
       # Windows has no published binary in the parent repo, so a plain
@@ -166,17 +177,6 @@ jobs:
           tool: >-
             clippy-sarif@0.8.0
             sarif-fmt@0.8.0
-
-      # install-action extracts its Windows archives with Info-ZIP `unzip`,
-      # which is not on PATH on Windows runners (it only auto-installs it
-      # on Linux). Ensure it exists before any install-action use.
-      - if: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' }}
-        name: "Ensure unzip (required by install-action)"
-        shell: pwsh
-        run: |
-          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
-            choco install unzip -y --no-progress
-          }
 
       # Cheap upstream-binary detector: probe with the compile strategy
       # disabled, so binstall can only download, never build. Exit 0 means a
