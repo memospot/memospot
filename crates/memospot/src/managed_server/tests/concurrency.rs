@@ -10,7 +10,11 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242").expect("pid file");
     let gate = Arc::new(tokio::sync::Barrier::new(2));
-    *harness_.state.wait_gate.lock().expect("wait gate lock") = Some(gate.clone());
+    *harness_
+        .state
+        .terminate_gate
+        .lock()
+        .expect("terminate gate lock") = Some(gate.clone());
     let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
     let server_first = server.clone();
     let first = tokio::spawn(async move {
@@ -21,7 +25,7 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
             .state
             .journal()
             .iter()
-            .any(|entry| entry == "wait_pid_exit:4242")
+            .any(|entry| entry == "terminate_pid:4242")
         {
             break;
         }
@@ -42,7 +46,7 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
 }
@@ -92,7 +96,7 @@ async fn stop_during_start_waits_then_stops_spawned_server() {
             "migrate".to_string(),
             "spawn".to_string(),
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string(),
+            "terminate_pid:4242".to_string(),
         ]
     );
     assert!(!harness_.pid_file.exists());
@@ -148,7 +152,7 @@ async fn stop_during_migration_waits_then_stops_spawned_server() {
             "migrate".to_string(),
             "spawn".to_string(),
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string(),
+            "terminate_pid:4242".to_string(),
         ]
     );
     assert!(!harness_.pid_file.exists());
@@ -281,7 +285,7 @@ async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
             "migrate".to_string(),
             "spawn".to_string(),
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string(),
+            "terminate_pid:4242".to_string(),
         ]
     );
     assert!(!harness_.pid_file.exists());
@@ -329,4 +333,66 @@ async fn concurrent_starts_spawn_once() {
         harness_.state.journal(),
         vec!["migrate".to_string(), "spawn".to_string()]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_stop_restores_claim_so_retry_completes() {
+    // GIVEN a PID file and a gate holding the first stop inside termination
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    *harness_
+        .state
+        .terminate_gate
+        .lock()
+        .expect("terminate gate lock") = Some(gate);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_ = server.clone();
+    let first = tokio::spawn(async move {
+        server_.stop().await;
+    });
+    for _ in 0..10_000 {
+        if harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "terminate_pid:4242")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    // WHEN the first stop is aborted mid-sequence THEN its claim
+    // drops unfinished and the PID file survives for the retry
+    first.abort();
+    assert!(
+        first.await.is_err(),
+        "aborted stop should surface as a join error"
+    );
+    assert!(harness_.pid_file.exists());
+    *harness_
+        .state
+        .terminate_gate
+        .lock()
+        .expect("terminate gate lock") = None;
+
+    // THEN a second stop runs the full sequence to completion and a
+    // third is a coalesced no-op
+    tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
+        .await
+        .expect("retry stop should not hang on the interrupted claim");
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
 }

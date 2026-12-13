@@ -37,21 +37,21 @@ fn recover_ping_false_leaves_pid_file_and_skips_kill() {
 }
 
 #[test]
-fn recover_ping_true_kills_recorded_pid() {
+fn recover_ping_true_terminates_recorded_pid() {
     // GIVEN a leftover PID file whose server still responds
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242").expect("pid file");
     let server = unbound(&harness_, true);
 
-    // WHEN recovery runs THEN it pings, then kills the recorded PID
+    // WHEN recovery runs THEN it pings, then terminates the recorded PID
     server.recover_orphaned(&previous_memos());
 
     assert_eq!(
         harness_.state.journal(),
         vec![
             "ping:http://localhost:5230/:2000".to_string(),
-            "kill_pid:4242".to_string(),
+            "terminate_pid:4242".to_string(),
         ]
     );
 }

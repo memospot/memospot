@@ -168,7 +168,7 @@ async fn start_after_stop_is_noop() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
 }

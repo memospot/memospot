@@ -166,7 +166,7 @@ async fn shutdown_persists_config_before_stopping_server() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
     let config_during_stop = harness_
@@ -203,7 +203,7 @@ async fn shutdown_persists_config_before_stopping_server() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
     let on_disk_after_update: Config = serde_saphyr::from_str(
@@ -247,7 +247,7 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
 }

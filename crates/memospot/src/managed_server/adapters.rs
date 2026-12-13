@@ -36,11 +36,18 @@ pub(crate) struct SpawnSpec {
 pub(crate) type PortFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 /// Process operations the lifecycle depends on.
+///
+/// `terminate_pid` is the single explicit termination operation:
+/// callers may rely on it ending the process when it is still running
+/// and returning only after exit or a bounded timeout, after which
+/// production warns and returns anyway. It never merely waits on a
+/// live process. The production adapter sends the kill and polls for
+/// exit; the test fake records the call instead of touching a real
+/// process.
 pub(crate) trait ProcessPort: Send + Sync {
     fn spawn(&self, spec: &SpawnSpec) -> Result<u32>;
     fn kill_children(&self);
-    fn kill_pid(&self, pid: u32) -> PortFuture<'_>;
-    fn wait_pid_exit(&self, pid: u32) -> PortFuture<'_>;
+    fn terminate_pid(&self, pid: u32) -> PortFuture<'_>;
 }
 
 /// Reachability probe for orphan recovery.
@@ -97,81 +104,64 @@ impl ProcessPort for ProductionProcessPort {
         sidecar::kill_children();
     }
 
-    fn kill_pid(&self, pid: u32) -> PortFuture<'_> {
+    fn terminate_pid(&self, pid: u32) -> PortFuture<'_> {
         Box::pin(async move {
-            let time_start = tokio::time::Instant::now();
+            let pid = Pid::from_u32(pid);
             let timeout = Duration::from_secs(5);
-            let sys = match System::new_all() {
+            let time_start = tokio::time::Instant::now();
+            // Refresh one snapshot per tick instead of re-reading the
+            // whole system, and send the kill without `kill_and_wait`:
+            // that can loop forever on an unkillable process and would
+            // defeat the timeout. Polling decides termination; a
+            // failed kill is retried on the next tick.
+            let mut sys = match System::new() {
                 Ok(sys) => sys,
                 Err(e) => {
                     warn!(
-                        "unable to initialize system information: {e}. Unable to kill pid {pid}"
+                        "unable to initialize system information: {e}. Unable to terminate pid {pid}"
                     );
                     return;
                 }
             };
+            let mut kill_sent = false;
+            let mut kill_failure_warned = false;
             let mut interval = tokio::time::interval(Duration::from_millis(50));
             loop {
                 interval.tick().await;
                 if time_start.elapsed() > timeout {
-                    warn!("timed out after {timeout:?} seconds");
+                    warn!("timed out after {timeout:?} terminating pid {pid}");
                     break;
                 }
 
-                if let Some(process) = sys.process(Pid::from(pid as usize)) {
-                    if let Err(e) = process.kill_and_wait() {
-                        warn!("unable to kill pid {pid}: {e:?}")
-                    } else {
-                        let elapsed = time_start.elapsed().as_millis();
-                        warn!("killed pid {pid} after {elapsed} ms");
+                sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+                match sys.process(pid) {
+                    None => {
+                        if kill_sent {
+                            let elapsed = time_start.elapsed().as_millis();
+                            warn!("terminated pid {pid} after {elapsed} ms");
+                        } else {
+                            debug!("pid {pid} is not running anymore");
+                        }
                         break;
                     }
-                } else {
-                    // The recorded PID is already gone; nothing to kill.
-                    debug!("pid {pid} is not running anymore");
-                    break;
-                }
-            }
-        })
-    }
-
-    fn wait_pid_exit(&self, pid: u32) -> PortFuture<'_> {
-        Box::pin(async move {
-            let pid = Pid::from_u32(pid);
-
-            let time_start = tokio::time::Instant::now();
-            let mut interval = tokio::time::interval(Duration::from_millis(50));
-            loop {
-                interval.tick().await;
-                if time_start.elapsed() > Duration::from_secs(5) {
-                    warn!("timed out after 5 seconds waiting for pid {pid} to exit");
-                    break;
-                }
-
-                let sys = match System::new_all() {
-                    Ok(sys) => sys,
-                    Err(e) => {
-                        warn!(
-                            "unable to initialize system information: {e}. Unable to check pid {pid}"
-                        );
-                        break;
-                    }
-                };
-                if let Some(proc) = sys.process(pid) {
-                    match proc.status() {
-                        ProcessStatus::Run => {
-                            proc.kill_and_wait().ok();
-                        }
-                        ProcessStatus::Sleep => {
-                            proc.kill_and_wait().ok();
-                        }
-                        _ => {
+                    Some(process) => match process.status() {
+                        ProcessStatus::Zombie | ProcessStatus::Dead => {
+                            if kill_sent {
+                                let elapsed = time_start.elapsed().as_millis();
+                                warn!("terminated pid {pid} after {elapsed} ms");
+                            }
                             break;
                         }
-                    }
-                } else {
-                    debug!("pid {pid} is not running anymore");
-                    break;
+                        _ if !kill_sent => {
+                            if process.kill() {
+                                kill_sent = true;
+                            } else if !kill_failure_warned {
+                                kill_failure_warned = true;
+                                warn!("unable to kill pid {pid}");
+                            }
+                        }
+                        _ => {}
+                    },
                 }
             }
         })
@@ -188,5 +178,58 @@ impl PingPort for ProductionPingPort {
         user_agent: &'a str,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move { ping_api(url, timeout_millis, user_agent).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProcessPort, ProductionProcessPort};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn terminate_pid_returns_promptly_for_missing_pid() {
+        // GIVEN a PID that is not running
+        // WHEN termination runs THEN it returns instead of timing out
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            ProductionProcessPort.terminate_pid(u32::MAX - 1),
+        )
+        .await
+        .expect("missing PID should return promptly");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_pid_kills_live_process() {
+        // GIVEN a live child process
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+
+        // WHEN termination runs THEN the child is killed, not merely waited on
+        let termination = tokio::time::timeout(
+            Duration::from_secs(5),
+            ProductionProcessPort.terminate_pid(pid),
+        )
+        .await;
+        assert!(
+            child.try_wait().expect("poll sleep").is_some(),
+            "termination must return only after the child has exited"
+        );
+        let exited = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match child.try_wait().expect("poll sleep") {
+                    Some(status) => break status,
+                    None => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await;
+        let _ = child.kill();
+        let status = exited.expect("sleep should exit promptly after termination");
+        termination.expect("termination should finish well before the timeout");
+        assert!(!status.success(), "sleep should have been killed: {status}");
     }
 }

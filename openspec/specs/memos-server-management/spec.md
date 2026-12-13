@@ -43,6 +43,11 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **THEN** the stop sequence runs exactly once
 - **AND** later requests return after the first run finishes
 
+#### Scenario: Interrupted shutdown
+
+- **WHEN** a stop is cancelled or panics before finishing its sequence
+- **THEN** a later stop runs the sequence to completion instead of waiting forever
+
 ### Requirement: Kill Orphaned Processes
 
 The system SHALL ensure no orphaned Memos processes remain running from previous unclean shutdowns.
