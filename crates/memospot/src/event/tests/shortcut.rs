@@ -1,5 +1,5 @@
-use crate::event::dispatch_shortcut;
 use super::support::*;
+use crate::event::dispatch_shortcut;
 use tempfile::TempDir;
 
 #[test]

@@ -49,10 +49,8 @@ fn app_state(store: &ConfigStore) -> AppState {
     let runtime = runtime_context();
     AppState {
         runtime: runtime.clone(),
-        managed_memos_server: crate::managed_server::ManagedMemosServer::system(
-            PathBuf::new(),
-        )
-        .bind(runtime),
+        managed_memos_server: crate::managed_server::ManagedMemosServer::system(PathBuf::new())
+            .bind(runtime),
         config: store.clone(),
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
@@ -219,10 +217,9 @@ async fn set_locale_persists_and_applies_live() {
         .build(mock_context(noop_assets()))
         .expect("mock app should build");
 
-    let result =
-        cmd::set_locale(app.handle().clone(), app.state::<AppState>(), "es".into())
-            .await
-            .expect("set_locale should succeed");
+    let result = cmd::set_locale(app.handle().clone(), app.state::<AppState>(), "es".into())
+        .await
+        .expect("set_locale should succeed");
 
     // Locale changes apply live: no restart required.
     assert!(!result.restart_required);
@@ -340,8 +337,7 @@ fn assert_config_update_rejected(label: &str) {
     let config_file = dir.path().join("memospot.yaml");
     let config = Config::default();
     seed_config_file(&config, &config_file);
-    let before_file =
-        std::fs::read_to_string(&config_file).expect("config file should exist");
+    let before_file = std::fs::read_to_string(&config_file).expect("config file should exist");
     let store = ConfigStore::new(config.clone(), config, config_file.clone());
     let before_config = store.snapshot().current;
     let app = build_app(store.clone());
@@ -393,8 +389,7 @@ fn build_main_window_fails_without_main_entry() {
     let app = build_app(store);
 
     // WHEN the main window is built THEN a descriptive error names `main`
-    let error =
-        build_main_window(app.handle()).expect_err("missing main config should fail");
+    let error = build_main_window(app.handle()).expect_err("missing main config should fail");
     assert!(
         error.to_string().contains(Window::Main.as_str()),
         "error should name the missing main window: {error}"

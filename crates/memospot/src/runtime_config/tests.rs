@@ -1,4 +1,11 @@
 use super::*;
+use crate::managed_server::test_support::{bound, harness, managed_target, runtime_for};
+use crate::window_state::{WindowState, WindowStateQueue};
+use config::{Config, Memos};
+use std::sync::{Arc, RwLock};
+use tauri::Manager;
+use tauri::test::{mock_builder, mock_context, noop_assets};
+use tempfile::TempDir;
 
 #[test]
 fn desired_configuration_and_runtime_context_are_separate() {
@@ -107,14 +114,6 @@ fn paste_epoch_increases_monotonically() {
     assert!(second > first);
 }
 
-use crate::managed_server::test_support::{bound, harness, managed_target, runtime_for};
-use crate::window_state::{WindowState, WindowStateQueue};
-use config::{Config, Memos};
-use std::sync::{Arc, RwLock};
-use tauri::Manager;
-use tauri::test::{mock_builder, mock_context, noop_assets};
-use tempfile::TempDir;
-
 // Multi-thread flavor: the updater entry point uses
 // block_in_place, which current-thread runtimes reject, matching
 // the production runtime.
@@ -145,13 +144,7 @@ async fn shutdown_persists_config_before_stopping_server() {
     });
     let app_state = AppState {
         runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
-        managed_memos_server: bound(
-            &dir,
-            &harness_,
-            managed_target(),
-            Memos::default(),
-            false,
-        ),
+        managed_memos_server: bound(&dir, &harness_, managed_target(), Memos::default(), false),
         config: store,
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
@@ -233,13 +226,7 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
     let store = ConfigStore::new(current, Config::default(), dir.path().to_path_buf());
     let state = AppState {
         runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
-        managed_memos_server: bound(
-            &dir,
-            &harness_,
-            managed_target(),
-            Memos::default(),
-            false,
-        ),
+        managed_memos_server: bound(&dir, &harness_, managed_target(), Memos::default(), false),
         config: store.clone(),
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),

@@ -1,3 +1,5 @@
+//! Shared fakes and harness builders for managed-server tests.
+
 use crate::managed_server::{
     BoundManagedMemosServer, ManagedMemosServer, MigrationPort, PingPort, PortFuture,
     ProcessPort, SpawnSpec,
@@ -14,28 +16,28 @@ use tempfile::TempDir;
 use url::Url;
 
 #[derive(Clone)]
-pub(crate) struct CapturedSpawn {
-    pub(crate) program: String,
-    pub(crate) envs: HashMap<String, String>,
-    pub(crate) cwd: PathBuf,
-    pub(crate) stream_logs: bool,
+pub(super) struct CapturedSpawn {
+    pub(super) program: String,
+    pub(super) envs: HashMap<String, String>,
+    pub(super) cwd: PathBuf,
+    pub(super) stream_logs: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct FakeState {
-    pub(crate) journal: Mutex<Vec<String>>,
-    pub(crate) spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
-    pub(crate) specs: Mutex<Vec<CapturedSpawn>>,
-    pub(crate) pid_file_to_observe: Mutex<Option<PathBuf>>,
-    pub(crate) pid_existed_during_wait: Mutex<Option<bool>>,
+    journal: Mutex<Vec<String>>,
+    pub(super) spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
+    pub(super) specs: Mutex<Vec<CapturedSpawn>>,
+    pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
+    pub(super) pid_existed_during_wait: Mutex<Option<bool>>,
     pub(crate) config_file_to_observe: Mutex<Option<PathBuf>>,
     pub(crate) config_during_kill_children: Mutex<Option<Option<String>>>,
-    pub(crate) spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
-    pub(crate) spawn_started: tokio::sync::Notify,
-    pub(crate) migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
-    pub(crate) migrate_started: tokio::sync::Notify,
-    pub(crate) migrate_panics: Mutex<bool>,
-    pub(crate) wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    pub(super) spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
+    spawn_started: tokio::sync::Notify,
+    pub(super) migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    migrate_started: tokio::sync::Notify,
+    pub(super) migrate_panics: Mutex<bool>,
+    pub(super) wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl FakeState {
@@ -49,15 +51,11 @@ impl FakeState {
 }
 
 struct FakeMigrationPort {
-    pub(crate) state: Arc<FakeState>,
+    state: Arc<FakeState>,
 }
 
 impl MigrationPort for FakeMigrationPort {
-    fn migrate<'a>(
-        &'a self,
-        _config: &'a Config,
-        _paths: &'a RuntimePaths,
-    ) -> PortFuture<'a> {
+    fn migrate<'a>(&'a self, _config: &'a Config, _paths: &'a RuntimePaths) -> PortFuture<'a> {
         self.state.record("migrate".into());
         let migrate_gate = self
             .state
@@ -84,7 +82,7 @@ impl MigrationPort for FakeMigrationPort {
 }
 
 struct FakeProcessPort {
-    pub(crate) state: Arc<FakeState>,
+    state: Arc<FakeState>,
 }
 
 impl ProcessPort for FakeProcessPort {
@@ -165,8 +163,8 @@ impl ProcessPort for FakeProcessPort {
 }
 
 struct FakePingPort {
-    pub(crate) state: Arc<FakeState>,
-    pub(crate) answer: bool,
+    state: Arc<FakeState>,
+    answer: bool,
 }
 
 impl PingPort for FakePingPort {
@@ -184,10 +182,10 @@ impl PingPort for FakePingPort {
 
 pub(crate) struct Harness {
     pub(crate) state: Arc<FakeState>,
-    pub(crate) data_dir: PathBuf,
+    data_dir: PathBuf,
     pub(crate) pid_file: PathBuf,
-    pub(crate) working_dir: PathBuf,
-    pub(crate) memos_bin: PathBuf,
+    pub(super) working_dir: PathBuf,
+    pub(super) memos_bin: PathBuf,
 }
 
 pub(crate) fn harness(dir: &TempDir) -> Harness {
@@ -209,7 +207,7 @@ pub(crate) fn harness(dir: &TempDir) -> Harness {
 
 /// Wait for the next migration attempt to start. Bounded so a missing
 /// attempt fails the test instead of hanging it.
-pub(crate) async fn wait_for_migration_start(harness_: &Harness) {
+pub(super) async fn wait_for_migration_start(harness_: &Harness) {
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         harness_.state.migrate_started.notified(),
@@ -220,7 +218,7 @@ pub(crate) async fn wait_for_migration_start(harness_: &Harness) {
 
 /// Wait for the next spawn attempt to start. Bounded so a missing
 /// attempt fails the test instead of hanging it.
-pub(crate) async fn wait_for_spawn_start(harness_: &Harness) {
+pub(super) async fn wait_for_spawn_start(harness_: &Harness) {
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         harness_.state.spawn_started.notified(),
@@ -230,7 +228,9 @@ pub(crate) async fn wait_for_spawn_start(harness_: &Harness) {
 }
 
 /// Poll `future` exactly once and return that poll's result.
-pub(crate) async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> std::task::Poll<F::Output> {
+pub(super) async fn poll_once<F: Future>(
+    mut future: Pin<&mut F>,
+) -> std::task::Poll<F::Output> {
     std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx))).await
 }
 
@@ -264,7 +264,7 @@ pub(crate) fn runtime_for(
     }
 }
 
-pub(crate) fn unbound(harness_: &Harness, ping_answer: bool) -> ManagedMemosServer {
+pub(super) fn unbound(harness_: &Harness, ping_answer: bool) -> ManagedMemosServer {
     ManagedMemosServer::with_ports(
         harness_.data_dir.clone(),
         Arc::new(FakeMigrationPort {
@@ -303,7 +303,7 @@ pub(crate) fn bound(
     .bind(runtime_for(dir, harness_, target, memos))
 }
 
-pub(crate) fn previous_memos() -> Memos {
+pub(super) fn previous_memos() -> Memos {
     Memos {
         port: Some(5230),
         ..Memos::default()

@@ -1,5 +1,5 @@
-use crate::menu::MainMenu;
 use super::support::*;
+use crate::menu::MainMenu;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::{RunEvent, WebviewWindowBuilder};
 use tempfile::TempDir;

@@ -1,6 +1,7 @@
-use crate::event::{WindowEventKind, dispatch_window_event};
-use std::path::PathBuf;
 use super::support::*;
+use crate::event::{WindowEventKind, dispatch_window_event};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use tempfile::TempDir;
 
 #[test]

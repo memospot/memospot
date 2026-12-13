@@ -1,9 +1,9 @@
+use super::support::*;
 use crate::event::{dispatch_menu_event, dispatch_shortcut};
 use crate::menu::MainMenu;
 use crate::remote::{RemoteUrlErrorKind, ServerTarget};
 use crate::runtime_config::AppState;
 use std::path::PathBuf;
-use super::support::*;
 use tempfile::TempDir;
 
 fn dispatch_menu(
@@ -12,8 +12,7 @@ fn dispatch_menu(
     action: MainMenu,
     package_version: &str,
 ) -> anyhow::Result<()> {
-    let version: semver::Version =
-        package_version.parse().expect("test version should parse");
+    let version: semver::Version = package_version.parse().expect("test version should parse");
     dispatch_menu_event(state, effects, &action.id().0, &version)
 }
 
@@ -32,8 +31,7 @@ fn menu_zoom_actions_step_and_reset() {
         set_initial_zoom(&state, start);
         let effects = RecordingEffects::default();
 
-        dispatch_menu(&state, &effects, action, "1.0.5")
-            .expect("zoom action should succeed");
+        dispatch_menu(&state, &effects, action, "1.0.5").expect("zoom action should succeed");
 
         assert_eq!(
             effects.journal(),
@@ -92,8 +90,7 @@ fn menu_app_actions_perform_their_function() {
         let state = event_state(&dir);
         let effects = RecordingEffects::default();
 
-        dispatch_menu(&state, &effects, action, "1.0.5")
-            .expect("menu action should succeed");
+        dispatch_menu(&state, &effects, action, "1.0.5").expect("menu action should succeed");
 
         assert_eq!(effects.journal(), vec![expected.to_string()]);
     }
@@ -128,8 +125,7 @@ fn menu_help_actions_open_the_expected_links() {
         *state.memos_version.write().expect("version lock") = Some("0.24.1".to_string());
         let effects = RecordingEffects::default();
 
-        dispatch_menu(&state, &effects, action, "1.0.5")
-            .expect("help action should succeed");
+        dispatch_menu(&state, &effects, action, "1.0.5").expect("help action should succeed");
 
         assert_eq!(effects.journal(), vec![expected.to_string()]);
     }
