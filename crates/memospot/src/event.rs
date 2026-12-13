@@ -5,6 +5,10 @@
 //! adapter is [`TauriEventEffects`]; tests substitute a recording
 //! adapter at the same seam, so dispatch behaviour stays covered
 //! without a real opener, updater, or window manager.
+
+#[cfg(test)]
+mod tests;
+
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -36,7 +40,7 @@ pub(crate) const SHORTCUT_EVENT: &str = "memospot-shortcut";
 /// window events route. Implementations only carry those decisions out
 /// against real windows and plugins, or record them in tests. The
 /// production adapter is [`TauriEventEffects`]; the test adapter lives
-/// with the dispatch tests in `tests.rs`.
+/// with the dispatch tests in `event/tests/support.rs`.
 pub(crate) trait EventEffects {
     /// Whether a main window exists to act on.
     fn has_main_window(&self) -> bool;

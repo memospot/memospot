@@ -5,6 +5,9 @@
 //!
 //! The TypeScript/JavaScript API is defined in `src-ui/src/lib/tauri.ts`.
 
+#[cfg(test)]
+mod tests;
+
 use crate::remote::{RemoteUrlResult, ServerTarget, parse_remote_url};
 use crate::runtime_config::{AppState, ConfigUpdateResult};
 use crate::window::Window;

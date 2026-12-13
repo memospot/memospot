@@ -20,8 +20,6 @@ mod route;
 mod runtime_config;
 mod sqlite;
 mod startup;
-#[cfg(test)]
-mod tests;
 mod updater;
 mod webview;
 mod window;

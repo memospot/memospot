@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use dialog::*;
 use i18n_embed::{
     DefaultLocalizer, LanguageLoader, Localizer,

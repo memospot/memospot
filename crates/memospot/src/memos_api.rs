@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use log::{debug, info, warn};
 use tauri_plugin_http::reqwest;
 use url::Url;

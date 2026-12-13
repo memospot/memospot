@@ -1,0 +1,202 @@
+use crate::managed_server::test_support::*;
+use crate::remote::ServerTarget;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use tempfile::TempDir;
+
+#[tokio::test]
+async fn stop_runs_sequence_and_removes_pid() {
+    // GIVEN a PID file from a started server
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    *harness_
+        .state
+        .pid_file_to_observe
+        .lock()
+        .expect("observe lock") = Some(harness_.pid_file.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN children die first, the PID file outlives
+    // the wait, and it is gone afterwards
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string()
+        ]
+    );
+    assert_eq!(
+        *harness_
+            .state
+            .pid_existed_during_wait
+            .lock()
+            .expect("observed lock"),
+        Some(true)
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_checkpoints_wal_into_main_database() {
+    // GIVEN a WAL database whose only copy of a row lives in the
+    // WAL of a still-open writer connection, as left behind by a
+    // killed server process
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let db_file = dir.path().join("memos.db");
+    let wal_file = db_file.with_extension("db-wal");
+    std::fs::write(&db_file, b"").expect("create database file");
+    let writer = crate::sqlite::get_database_connection(&db_file)
+        .await
+        .expect("writer connection");
+    writer
+        .execute_unprepared("PRAGMA journal_mode=WAL;")
+        .await
+        .expect("enable WAL");
+    writer
+        .execute_unprepared("CREATE TABLE notes (body TEXT NOT NULL);")
+        .await
+        .expect("create table");
+    writer
+        .execute_unprepared("INSERT INTO notes (body) VALUES ('checkpoint-probe-row');")
+        .await
+        .expect("insert row");
+    let main_db_bytes = std::fs::read(&db_file).expect("main database file");
+    assert!(
+        !main_db_bytes
+            .windows(b"checkpoint-probe-row".len())
+            .any(|window| window == b"checkpoint-probe-row"),
+        "row should live only in the WAL before stop"
+    );
+    assert!(
+        std::fs::metadata(&wal_file).expect("WAL file").len() > 0,
+        "WAL should be non-empty before stop"
+    );
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let stop_task = tokio::spawn(async move {
+        server.stop().await;
+    });
+
+    // WHEN stop runs THEN it truncates the WAL while the writer
+    // is still open, which only its checkpoint step can do
+    let mut wal_truncated = false;
+    for _ in 0..500 {
+        if matches!(std::fs::metadata(&wal_file), Ok(metadata) if metadata.len() == 0) {
+            wal_truncated = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    writer.close().await.expect("close writer");
+    stop_task.await.expect("stop task");
+
+    assert!(
+        wal_truncated,
+        "stop should truncate the WAL while the writer is still open"
+    );
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string()
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
+
+    // THEN the row is readable from the main database afterwards
+    let connection = crate::sqlite::get_database_connection(&db_file)
+        .await
+        .expect("reopen database");
+    let row = connection
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT body FROM notes",
+        ))
+        .await
+        .expect("query notes")
+        .expect("inserted row should be present");
+    let body: String = row.try_get("", "body").expect("body column");
+    assert_eq!(body, "checkpoint-probe-row");
+    connection.close().await.expect("close reopened database");
+}
+
+#[tokio::test]
+async fn stop_unmanaged_is_noop() {
+    // GIVEN a remote target with a stale PID file
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let server = bound(
+        &dir,
+        &harness_,
+        ServerTarget::Remote {
+            url: "https://example.com".into(),
+        },
+        previous_memos(),
+        false,
+    );
+
+    // WHEN stop runs THEN nothing is touched
+    server.stop().await;
+
+    assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    assert!(harness_.pid_file.exists());
+}
+
+#[tokio::test]
+async fn stop_before_start_cleans_stale_pid() {
+    // GIVEN a stale PID file and no start in this run
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN the stale PID is still waited out and removed
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string()
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test]
+async fn double_stop_runs_sequence_once() {
+    // GIVEN a PID file from a started server
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs twice THEN the sequence executes exactly once
+    server.stop().await;
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stop_without_pid_file_skips_wait() {
+    // GIVEN no PID file, as after a failed start
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN it kills children and does not wait on a PID
+    server.stop().await;
+
+    assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+}

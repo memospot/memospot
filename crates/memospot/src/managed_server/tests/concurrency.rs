@@ -1,0 +1,332 @@
+use crate::managed_server::test_support::*;
+use config::Config;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_stops_coalesce_to_one_sequence() {
+    // GIVEN a PID file and a gate holding the first stop inside its wait
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242").expect("pid file");
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    *harness_.state.wait_gate.lock().expect("wait gate lock") = Some(gate.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_first = server.clone();
+    let first = tokio::spawn(async move {
+        server_first.stop().await;
+    });
+    for _ in 0..10_000 {
+        if harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "wait_pid_exit:4242")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let server_second = server.clone();
+    let second = tokio::spawn(async move {
+        server_second.stop().await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // WHEN the gate releases THEN both stops finish after one sequence
+    gate.wait().await;
+    first.await.expect("first stop task");
+    second.await.expect("second stop task");
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string()
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_start_waits_then_stops_spawned_server() {
+    // GIVEN a spawn gate holding start inside the fake spawn
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    *harness_.state.spawn_gate.lock().expect("spawn gate lock") = Some(gate.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_start = server.clone();
+    let start_handle = tokio::spawn(async move {
+        let config = Config::default();
+        server_start.start(&config).await
+    });
+    wait_for_spawn_start(&harness_).await;
+
+    // THEN stop waits for the in-flight start instead of racing it.
+    // Poll stop once as a witness: a correct stop registers on the
+    // lifecycle and yields without touching the process, while a stop
+    // that stole the starting claim records its stop sequence first.
+    let mut stop = std::pin::pin!(server.stop());
+    assert!(
+        poll_once(stop.as_mut()).await.is_pending(),
+        "stop must wait for the in-flight start"
+    );
+    assert!(
+        !harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "kill_children"),
+        "stop must not run its stop sequence while start holds the starting claim"
+    );
+
+    // WHEN spawn is released THEN start finishes and stop runs after it
+    gate.wait();
+    let start_result = start_handle.await.expect("start task");
+    assert!(start_result.is_ok());
+    stop.await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string(),
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_migration_waits_then_stops_spawned_server() {
+    // GIVEN a migration gate holding start inside migration
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    *harness_
+        .state
+        .migrate_gate
+        .lock()
+        .expect("migrate gate lock") = Some(gate.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_start = server.clone();
+    let start_handle = tokio::spawn(async move {
+        let config = Config::default();
+        server_start.start(&config).await
+    });
+    wait_for_migration_start(&harness_).await;
+
+    // THEN stop waits for the in-flight migration instead of exiting
+    // mid-migration. Poll stop once as a witness: a correct stop
+    // registers on the lifecycle and yields without touching the
+    // process, while a stop that stole the starting claim records its
+    // stop sequence first.
+    let mut stop = std::pin::pin!(server.stop());
+    assert!(
+        poll_once(stop.as_mut()).await.is_pending(),
+        "stop must wait for the in-flight migration"
+    );
+    assert!(
+        !harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "kill_children"),
+        "stop must not run its stop sequence while start holds the starting claim"
+    );
+
+    // WHEN migration is released THEN spawn runs and stop runs after it
+    gate.wait().await;
+    let start_result = start_handle.await.expect("start task");
+    assert!(start_result.is_ok());
+    stop.await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string(),
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migration_panic_does_not_block_stop() {
+    // GIVEN a migration port that panics, as production setup
+    // dialog failures do
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    *harness_
+        .state
+        .migrate_panics
+        .lock()
+        .expect("panic flag lock") = true;
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_start = server.clone();
+    let start_handle = tokio::spawn(async move {
+        let config = Config::default();
+        server_start.start(&config).await
+    });
+    for _ in 0..10_000 {
+        if harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "migrate")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    // WHEN the start task unwinds THEN the panic surfaces as a join error
+    let start_result = start_handle.await;
+    assert!(start_result.is_err());
+
+    // THEN stop runs its sequence instead of waiting on the dead start
+    tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
+        .await
+        .expect("stop should not hang after a migration panic");
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec!["migrate".to_string(), "kill_children".to_string()]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
+    // GIVEN a spawn port that fails twice then succeeds, and a
+    // migration gate holding each attempt inside migration
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    harness_
+        .state
+        .spawn_results
+        .lock()
+        .expect("spawn results lock")
+        .extend([
+            Err(anyhow::anyhow!("boom")),
+            Err(anyhow::anyhow!("boom again")),
+            Ok(4242),
+        ]);
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    *harness_
+        .state
+        .migrate_gate
+        .lock()
+        .expect("migrate gate lock") = Some(gate.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_first = server.clone();
+    let first = tokio::spawn(async move {
+        let config = Config::default();
+        server_first.start(&config).await
+    });
+    wait_for_migration_start(&harness_).await;
+    let server_second = server.clone();
+    let second = tokio::spawn(async move {
+        let config = Config::default();
+        server_second.start(&config).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // THEN the second start waits for the in-flight attempt
+    assert!(!second.is_finished());
+
+    // WHEN migration releases THEN the first attempt fails both
+    // spawns and the waiter reclaims the claim, re-running migration
+    gate.wait().await;
+    wait_for_migration_start(&harness_).await;
+
+    // AND the failed attempt is fully unwound, guard drop included,
+    // before the witness observes the lifecycle
+    let first_result = first.await.expect("first start task");
+    assert!(first_result.is_err());
+
+    // THEN stop waits for the retry instead of running early: the
+    // failed attempt's guard drop must not clobber the retry's claim.
+    // Poll stop once as a witness: a correct stop registers on the
+    // lifecycle and yields without touching the process, while a stop
+    // that stole the retry's claim records its stop sequence first.
+    let mut stop = std::pin::pin!(server.stop());
+    assert!(
+        poll_once(stop.as_mut()).await.is_pending(),
+        "stop must wait for the retry's starting claim"
+    );
+    assert!(
+        !harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "kill_children"),
+        "stop must not run its stop sequence while the retry holds the starting claim"
+    );
+
+    // WHEN the retry's migration releases THEN it spawns and stop runs after
+    gate.wait().await;
+    let second_result = second.await.expect("second start task");
+    assert!(second_result.is_ok());
+    stop.await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "spawn".to_string(),
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "wait_pid_exit:4242".to_string(),
+        ]
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_starts_spawn_once() {
+    // GIVEN a spawn gate holding the first start inside the fake spawn
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    *harness_.state.spawn_gate.lock().expect("spawn gate lock") = Some(gate.clone());
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    let server_first = server.clone();
+    let first = tokio::spawn(async move {
+        let config = Config::default();
+        server_first.start(&config).await
+    });
+    for _ in 0..10_000 {
+        if harness_
+            .state
+            .journal()
+            .iter()
+            .any(|entry| entry == "spawn")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let server_second = server.clone();
+    let second = tokio::spawn(async move {
+        let config = Config::default();
+        server_second.start(&config).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // WHEN spawn is released THEN both starts succeed after one spawn
+    gate.wait();
+    let first_result = first.await.expect("first start task");
+    let second_result = second.await.expect("second start task");
+
+    assert!(first_result.is_ok());
+    assert!(second_result.is_ok());
+    assert_eq!(
+        harness_.state.journal(),
+        vec!["migrate".to_string(), "spawn".to_string()]
+    );
+}
