@@ -40,6 +40,7 @@ pub(crate) struct FakeState {
     pub(super) migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     migrate_started: tokio::sync::Notify,
     pub(super) migrate_panics: Mutex<bool>,
+    pub(super) kill_panics: Mutex<bool>,
     pub(super) terminate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     terminate_started: tokio::sync::Notify,
 }
@@ -121,6 +122,9 @@ impl ProcessPort for FakeProcessPort {
     }
 
     fn kill_children(&self) {
+        if *self.state.kill_panics.lock().expect("kill panic lock") {
+            panic!("kill children failed");
+        }
         self.state.record("kill_children".into());
         if let Some(path) = self
             .state
