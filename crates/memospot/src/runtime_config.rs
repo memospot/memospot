@@ -8,6 +8,9 @@ pub(crate) mod store;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[cfg(test)]
+mod tests;
+
 pub use store::ConfigStore;
 
 use crate::remote::{RemoteUrlErrorKind, RemoteUrlResult, ServerTarget};
@@ -238,116 +241,4 @@ enum ExportTSBindings {
     ServerTarget(ServerTarget),
     RemoteUrlErrorKind(RemoteUrlErrorKind),
     RemoteUrlResult(RemoteUrlResult),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desired_configuration_and_runtime_context_are_separate() {
-        // Kept as historical name for test output compatibility.
-        let mut current = Config::default();
-        current.memos.port = Some(5230);
-        let mut runtime_memos = current.memos.clone();
-        runtime_memos.port = Some(5231);
-
-        let runtime = RuntimeContext {
-            paths: RuntimePaths {
-                memos_bin: PathBuf::new(),
-                memos_data: PathBuf::new(),
-                memos_db_file: PathBuf::new(),
-                memospot_config_file: PathBuf::new(),
-                memospot_cwd: PathBuf::new(),
-                memospot_data: PathBuf::new(),
-            },
-            active_server: ActiveServer {
-                target: ServerTarget::Managed {
-                    url: "http://localhost:5231/".into(),
-                },
-                user_agent: "test".into(),
-            },
-            memos: runtime_memos,
-        };
-
-        // The active runtime keeps the startup port while the current
-        // configuration stays untouched.
-        assert_eq!(runtime.memos.port, Some(5231));
-        assert_eq!(current.memos.port, Some(5230));
-        assert_eq!(
-            runtime.active_server.target.url(),
-            Some("http://localhost:5231/")
-        );
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn debug_overrides_apply_to_runtime_memos_only() {
-        let mut memos = config::Memos::default();
-        let original_port = memos.port;
-
-        apply_debug_overrides(&mut memos);
-
-        assert_eq!(memos.mode.as_deref(), Some("demo"));
-        assert_eq!(memos.demo, Some(true));
-        assert_eq!(memos.port, Some(original_port.unwrap() + 1));
-    }
-
-    #[test]
-    fn paste_tokens_are_scoped_per_webview_label() {
-        // GIVEN a fresh paste state
-        let state = PasteImageState::default();
-        let first = "a".repeat(32);
-        let second = "b".repeat(32);
-
-        // WHEN tokens are stored for two labels
-        state.store_token("main", first.clone(), 1);
-        state.store_token("settings", second.clone(), 2);
-
-        // THEN each label reads its own token
-        assert_eq!(state.token_for("main"), Some((first, 1)));
-        assert_eq!(state.token_for("settings"), Some((second.clone(), 2)));
-
-        // AND overwriting one label leaves the other alone
-        let third = "c".repeat(32);
-        state.store_token("main", third.clone(), 3);
-        assert_eq!(state.token_for("main"), Some((third, 3)));
-        assert_eq!(state.token_for("settings"), Some((second, 2)));
-
-        // AND removing one label forgets only that token
-        state.remove("main");
-        assert_eq!(state.token_for("main"), None);
-        assert!(state.token_for("settings").is_some());
-    }
-
-    #[test]
-    fn paste_single_flight_releases_on_drop() {
-        // GIVEN a fresh paste state
-        let state = PasteImageState::default();
-
-        // WHEN a claim is held for one label
-        let guard = state.try_acquire("main").expect("first claim should hold");
-
-        // THEN a second claim for the same label fails while another label succeeds
-        assert!(state.try_acquire("main").is_none());
-        let _other = state
-            .try_acquire("settings")
-            .expect("other labels are independent");
-
-        // AND dropping the guard frees the slot
-        drop(guard);
-        assert!(state.try_acquire("main").is_some());
-    }
-
-    #[test]
-    fn paste_epoch_increases_monotonically() {
-        // GIVEN a fresh paste state
-        let state = PasteImageState::default();
-
-        // WHEN epochs are minted THEN each exceeds the last, starting at 1
-        let first = state.next_epoch();
-        let second = state.next_epoch();
-        assert_eq!(first, 1);
-        assert!(second > first);
-    }
 }

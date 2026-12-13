@@ -5,6 +5,9 @@
 //! adapter is [`TauriEventEffects`]; tests substitute a recording
 //! adapter at the same seam, so dispatch behaviour stays covered
 //! without a real opener, updater, or window manager.
+
+#[cfg(test)]
+mod tests;
 use std::path::PathBuf;
 use std::str::FromStr;
 

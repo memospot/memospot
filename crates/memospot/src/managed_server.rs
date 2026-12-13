@@ -30,6 +30,12 @@ use tokio::sync::Notify;
 use url::Url;
 
 mod adapters;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 pub(crate) use adapters::PortFuture;
 pub(crate) use adapters::{MigrationPort, PingPort, ProcessPort, SpawnSpec};
