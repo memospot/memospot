@@ -29,7 +29,7 @@ pub(crate) struct FakeState {
     pub(super) spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
     pub(super) specs: Mutex<Vec<CapturedSpawn>>,
     pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
-    pub(super) pid_existed_during_wait: Mutex<Option<bool>>,
+    pub(super) pid_existed_during_terminate: Mutex<Option<bool>>,
     pub(crate) config_file_to_observe: Mutex<Option<PathBuf>>,
     pub(crate) config_during_kill_children: Mutex<Option<Option<String>>>,
     pub(super) spawn_gate: Mutex<Option<Arc<std::sync::Barrier>>>,
@@ -37,7 +37,7 @@ pub(crate) struct FakeState {
     pub(super) migrate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     migrate_started: tokio::sync::Notify,
     pub(super) migrate_panics: Mutex<bool>,
-    pub(super) wait_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    pub(super) terminate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl FakeState {
@@ -133,13 +133,8 @@ impl ProcessPort for FakeProcessPort {
         }
     }
 
-    fn kill_pid(&self, pid: u32) -> PortFuture<'_> {
-        self.state.record(format!("kill_pid:{pid}"));
-        Box::pin(async {})
-    }
-
-    fn wait_pid_exit(&self, pid: u32) -> PortFuture<'_> {
-        self.state.record(format!("wait_pid_exit:{pid}"));
+    fn terminate_pid(&self, pid: u32) -> PortFuture<'_> {
+        self.state.record(format!("terminate_pid:{pid}"));
         if let Some(path) = self
             .state
             .pid_file_to_observe
@@ -149,13 +144,18 @@ impl ProcessPort for FakeProcessPort {
         {
             *self
                 .state
-                .pid_existed_during_wait
+                .pid_existed_during_terminate
                 .lock()
                 .expect("observed lock") = Some(path.exists());
         }
-        let wait_gate = self.state.wait_gate.lock().expect("wait gate lock").clone();
+        let terminate_gate = self
+            .state
+            .terminate_gate
+            .lock()
+            .expect("terminate gate lock")
+            .clone();
         Box::pin(async move {
-            if let Some(gate) = wait_gate {
+            if let Some(gate) = terminate_gate {
                 gate.wait().await;
             }
         })

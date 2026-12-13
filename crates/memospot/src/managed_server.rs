@@ -55,10 +55,131 @@ struct Inner {
     migration: Arc<dyn MigrationPort>,
     process: Arc<dyn ProcessPort>,
     ping: Arc<dyn PingPort>,
-    // `std` mutex, held only briefly and never across an await, so the
-    // starting guard below can release the claim from `Drop`.
+    lifecycle: Arc<Lifecycle>,
+}
+
+/// Single owner of every lifecycle transition.
+///
+/// Start and stop claim through here instead of locking state inline:
+/// `claim_start` waits out an in-flight start and `claim_stop` waits
+/// out an in-flight start or stop, so the claim-wait protocol exists
+/// once. The `std` mutex is held only briefly and never across an
+/// await, so claim guards can release their claim from `Drop`.
+struct Lifecycle {
     state: Mutex<LifecycleState>,
     changed: Notify,
+}
+
+impl Lifecycle {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(LifecycleState::NotStarted),
+            changed: Notify::new(),
+        }
+    }
+
+    // Recover from poisoning instead of panicking: guards drop during
+    // unwinding, and a panicking `Drop` would abort the process.
+    fn lock(&self) -> std::sync::MutexGuard<'_, LifecycleState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn transition_if(&self, expected: LifecycleState, next: LifecycleState) {
+        {
+            let mut state = self.lock();
+            if *state == expected {
+                *state = next;
+            }
+        }
+        self.changed.notify_waiters();
+    }
+
+    /// Wait until the lifecycle state no longer satisfies `should_wait`.
+    ///
+    /// Each iteration registers for the next state change before
+    /// rechecking the state under the lock, so a transition racing
+    /// the recheck either is observed by it or wakes the registration:
+    /// no lost wakeup. No lock guard is live across the await.
+    async fn wait_until(&self, should_wait: impl Fn(LifecycleState) -> bool) {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            if !should_wait(*self.lock()) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Claim the starting transition, waiting out an in-flight start.
+    ///
+    /// Returns `None` when already running, stopping, or stopped: the
+    /// caller is then a no-op. A waiter whose in-flight attempt failed
+    /// loops around and may claim the start itself.
+    async fn claim_start(self: &Arc<Self>) -> Option<StartingClaim> {
+        loop {
+            // The lock scope ends before any await: `std` guards are
+            // not `Send`, and the futures spun from here must be.
+            let claimed = {
+                let mut state = self.lock();
+                match *state {
+                    LifecycleState::Running
+                    | LifecycleState::Stopping
+                    | LifecycleState::Stopped => return None,
+                    LifecycleState::Starting => false,
+                    LifecycleState::NotStarted => {
+                        *state = LifecycleState::Starting;
+                        true
+                    }
+                }
+            };
+            if claimed {
+                return Some(StartingClaim {
+                    lifecycle: Arc::clone(self),
+                });
+            }
+            self.wait_until(|state| state == LifecycleState::Starting)
+                .await;
+        }
+    }
+
+    /// Claim the stopping transition, waiting out an in-flight start
+    /// or stop.
+    ///
+    /// Returns `None` when already stopped: the caller is then a
+    /// no-op and the first stop's sequence stays the only one.
+    async fn claim_stop(self: &Arc<Self>) -> Option<StopClaim> {
+        loop {
+            // The lock scope ends before any await: `std` guards are
+            // not `Send`, and the futures spun from here must be.
+            let claimed_from = {
+                let mut state = self.lock();
+                match *state {
+                    LifecycleState::Stopped => return None,
+                    LifecycleState::Starting | LifecycleState::Stopping => None,
+                    LifecycleState::NotStarted | LifecycleState::Running => {
+                        let previous = *state;
+                        *state = LifecycleState::Stopping;
+                        Some(previous)
+                    }
+                }
+            };
+            if let Some(restore_on_drop) = claimed_from {
+                return Some(StopClaim {
+                    lifecycle: Arc::clone(self),
+                    restore_on_drop,
+                    is_finished: false,
+                });
+            }
+            self.wait_until(|state| {
+                matches!(state, LifecycleState::Starting | LifecycleState::Stopping)
+            })
+            .await;
+        }
+    }
 }
 
 /// Releases the starting claim when the claiming call returns or unwinds.
@@ -70,23 +191,52 @@ struct Inner {
 /// a retrying waiter reclaim `Starting` before this drop, and the drop
 /// would then clobber the new claim. On the success path the state has
 /// already left `Starting`, so the guard is a no-op there.
-struct StartingGuard {
-    server: ManagedMemosServer,
+struct StartingClaim {
+    lifecycle: Arc<Lifecycle>,
 }
 
-impl Drop for StartingGuard {
+impl StartingClaim {
+    fn mark_running(self) {
+        self.lifecycle
+            .transition_if(LifecycleState::Starting, LifecycleState::Running);
+    }
+}
+
+impl Drop for StartingClaim {
     fn drop(&mut self) {
-        let mut state = self
-            .server
-            .inner
-            .state
-            .lock()
-            .expect("lifecycle state lock poisoned");
-        if *state == LifecycleState::Starting {
-            *state = LifecycleState::NotStarted;
+        self.lifecycle
+            .transition_if(LifecycleState::Starting, LifecycleState::NotStarted);
+    }
+}
+
+/// Owns the stopping claim until `finish`.
+///
+/// A claim dropped without `finish` — the stop future panicking or
+/// being cancelled mid-sequence — restores the state held before the
+/// claim, so a later stop retries the sequence instead of waiting on
+/// `Stopping` forever, while a finished stop stays terminally
+/// `Stopped`. `Stopped` is only ever reached through `finish`, when
+/// termination, checkpoint, and PID removal have all completed.
+struct StopClaim {
+    lifecycle: Arc<Lifecycle>,
+    restore_on_drop: LifecycleState,
+    is_finished: bool,
+}
+
+impl StopClaim {
+    fn finish(mut self) {
+        self.is_finished = true;
+        self.lifecycle
+            .transition_if(LifecycleState::Stopping, LifecycleState::Stopped);
+    }
+}
+
+impl Drop for StopClaim {
+    fn drop(&mut self) {
+        if !self.is_finished {
+            self.lifecycle
+                .transition_if(LifecycleState::Stopping, self.restore_on_drop);
         }
-        drop(state);
-        self.server.inner.changed.notify_waiters();
     }
 }
 
@@ -123,8 +273,7 @@ impl ManagedMemosServer {
                 migration,
                 process,
                 ping,
-                state: Mutex::new(LifecycleState::NotStarted),
-                changed: Notify::new(),
+                lifecycle: Arc::new(Lifecycle::new()),
             }),
         }
     }
@@ -163,7 +312,7 @@ impl ManagedMemosServer {
                         "detected orphaned Memos server (PID: {pid}). \
                          Attempting to terminate…"
                     );
-                    process_.kill_pid(pid).await;
+                    process_.terminate_pid(pid).await;
 
                     // Give some time for the port to be released.
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -187,30 +336,6 @@ impl ManagedMemosServer {
         BoundManagedMemosServer {
             server: self,
             runtime,
-        }
-    }
-
-    /// Wait until the lifecycle state no longer satisfies `should_wait`.
-    ///
-    /// Each iteration registers for the next state change before
-    /// rechecking the state under the lock, so a transition racing
-    /// the recheck either is observed by it or wakes the registration:
-    /// no lost wakeup. No lock guard is live across the await.
-    async fn wait_until(&self, should_wait: impl Fn(LifecycleState) -> bool) {
-        loop {
-            let notified = self.inner.changed.notified();
-            tokio::pin!(notified);
-            let _ = notified.as_mut().enable();
-            if !should_wait(
-                *self
-                    .inner
-                    .state
-                    .lock()
-                    .expect("lifecycle state lock poisoned"),
-            ) {
-                return;
-            }
-            notified.await;
         }
     }
 }
@@ -249,40 +374,10 @@ impl BoundManagedMemosServer {
         if !self.runtime.active_server.target.is_managed() {
             return Ok(());
         }
-        loop {
-            // The lock scope ends before any await: `std` guards are
-            // not `Send`, and the futures spun from here must be.
-            let (claimed, busy) = {
-                let mut state = self
-                    .server
-                    .inner
-                    .state
-                    .lock()
-                    .expect("lifecycle state lock poisoned");
-                match *state {
-                    LifecycleState::Running
-                    | LifecycleState::Stopping
-                    | LifecycleState::Stopped => return Ok(()),
-                    LifecycleState::Starting => (false, true),
-                    LifecycleState::NotStarted => {
-                        *state = LifecycleState::Starting;
-                        (true, false)
-                    }
-                }
-            };
-            if claimed {
-                break;
-            }
-            debug_assert!(busy);
-            self.server
-                .wait_until(|state| state == LifecycleState::Starting)
-                .await;
-        }
-
         // Released on return or unwind (a migration panic propagates
         // through here), so stop never waits on a dead start.
-        let _starting_guard = StartingGuard {
-            server: self.server.clone(),
+        let Some(starting_claim) = self.server.inner.lifecycle.claim_start().await else {
+            return Ok(());
         };
 
         // Migration runs under the starting state claimed above, so
@@ -316,18 +411,7 @@ impl BoundManagedMemosServer {
                 Ok(pid) => {
                     let pid_file = runtime.paths.memospot_data.join("memos.pid");
                     save_pid_file(pid, &pid_file).await;
-                    {
-                        let mut state = self
-                            .server
-                            .inner
-                            .state
-                            .lock()
-                            .expect("lifecycle state lock poisoned");
-                        if *state == LifecycleState::Starting {
-                            *state = LifecycleState::Running;
-                        }
-                    }
-                    self.server.inner.changed.notify_waiters();
+                    starting_claim.mark_running();
                     return Ok(());
                 }
                 Err(e) => {
@@ -356,10 +440,10 @@ impl BoundManagedMemosServer {
         }
 
         warn!("exceeded launch retries limit ({MAX_RETRIES}). Giving up.");
-        // No inline reset here: `_starting_guard` owns releasing the
-        // starting claim on return. Resetting and notifying here too
-        // would let a waiter reclaim `Starting` before the guard
-        // drops, and the guard would then clobber the new claim.
+        // No inline reset here: dropping `starting_claim` on return
+        // owns releasing the starting claim. Resetting and notifying
+        // here too would let a waiter reclaim `Starting` before that
+        // drop, and the drop would then clobber the new claim.
         Err(last_error)
     }
 
@@ -367,9 +451,11 @@ impl BoundManagedMemosServer {
     ///
     /// Infallible. One execution: concurrent and repeat calls
     /// coalesce onto the first run instead of repeating kill,
-    /// checkpoint, and PID removal. Safe to call when start never
-    /// ran; the full sequence still cleans up a stale PID file.
-    /// No-op for unmanaged targets.
+    /// checkpoint, and PID removal — unless that first run is
+    /// interrupted before finishing, in which case a later call
+    /// re-runs the sequence. Safe to call when start never ran; the
+    /// full sequence still cleans up a stale PID file. No-op for
+    /// unmanaged targets.
     pub async fn stop(&self) {
         let runtime = &self.runtime;
         if !runtime.active_server.target.is_managed() {
@@ -377,54 +463,22 @@ impl BoundManagedMemosServer {
             return;
         }
 
-        loop {
-            // The lock scope ends before any await: `std` guards are
-            // not `Send`, and the futures spun from here must be.
-            let (claimed, busy) = {
-                let mut state = self
-                    .server
-                    .inner
-                    .state
-                    .lock()
-                    .expect("lifecycle state lock poisoned");
-                match *state {
-                    LifecycleState::Stopped => return,
-                    LifecycleState::Starting | LifecycleState::Stopping => (false, true),
-                    LifecycleState::NotStarted | LifecycleState::Running => {
-                        *state = LifecycleState::Stopping;
-                        (true, false)
-                    }
-                }
-            };
-            if claimed {
-                break;
-            }
-            debug_assert!(busy);
-            self.server
-                .wait_until(|state| {
-                    matches!(state, LifecycleState::Starting | LifecycleState::Stopping)
-                })
-                .await;
-        }
+        let Some(stopping_claim) = self.server.inner.lifecycle.claim_stop().await else {
+            return;
+        };
 
         debug!("shutting down server…");
         self.server.inner.process.kill_children();
 
         if let Some(pid) = get_last_pid(&runtime.paths.memospot_data) {
-            self.server.inner.process.wait_pid_exit(pid).await;
+            self.server.inner.process.terminate_pid(pid).await;
         }
 
         let db_file = runtime.paths.memos_db_file.as_ref();
         sqlite::wait_checkpoint(db_file).await;
         remove_pid_file(&runtime.paths.memospot_data).await;
 
-        *self
-            .server
-            .inner
-            .state
-            .lock()
-            .expect("lifecycle state lock poisoned") = LifecycleState::Stopped;
-        self.server.inner.changed.notify_waiters();
+        stopping_claim.finish();
         debug!("server shutdown");
     }
 }

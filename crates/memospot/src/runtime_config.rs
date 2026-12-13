@@ -126,7 +126,8 @@ impl AppState {
     /// so the baseline comparison needs no restore step. Safe to run
     /// more than once: the flush drains once, persistence rewrites
     /// identical content, and the server stop coalesces onto its single
-    /// execution.
+    /// execution (unless a previous stop was interrupted, which a
+    /// later stop re-runs).
     pub async fn shutdown(&self) -> Result<(), store::ConfigError> {
         self.window_states.flush().await;
         let result = self.config.finalize_persistence().await;

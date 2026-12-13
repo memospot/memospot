@@ -24,13 +24,13 @@ async fn stop_runs_sequence_and_removes_pid() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
     assert_eq!(
         *harness_
             .state
-            .pid_existed_during_wait
+            .pid_existed_during_terminate
             .lock()
             .expect("observed lock"),
         Some(true)
@@ -101,7 +101,7 @@ async fn stop_checkpoints_wal_into_main_database() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
     assert!(!harness_.pid_file.exists());
@@ -161,7 +161,7 @@ async fn stop_before_start_cleans_stale_pid() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
     assert!(!harness_.pid_file.exists());
@@ -183,19 +183,19 @@ async fn double_stop_runs_sequence_once() {
         harness_.state.journal(),
         vec![
             "kill_children".to_string(),
-            "wait_pid_exit:4242".to_string()
+            "terminate_pid:4242".to_string()
         ]
     );
 }
 
 #[tokio::test]
-async fn stop_without_pid_file_skips_wait() {
+async fn stop_without_pid_file_skips_terminate() {
     // GIVEN no PID file, as after a failed start
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
 
-    // WHEN stop runs THEN it kills children and does not wait on a PID
+    // WHEN stop runs THEN it kills children and terminates no PID
     server.stop().await;
 
     assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
