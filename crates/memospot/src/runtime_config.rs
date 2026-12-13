@@ -16,9 +16,8 @@ pub use store::ConfigStore;
 use crate::remote::{RemoteUrlErrorKind, RemoteUrlResult, ServerTarget};
 use config::Config;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use ts_rs::TS;
 
 /// Runtime paths used throughout the app.
@@ -112,7 +111,7 @@ pub struct AppState {
     ///
     /// Plain synchronized collections only, so every platform carries the
     /// field while only Linux fills it.
-    pub paste: PasteImageState,
+    pub paste: crate::paste_image::PasteImageState,
 }
 
 impl AppState {
@@ -133,85 +132,6 @@ impl AppState {
         let result = self.config.finalize_persistence().await;
         self.managed_memos_server.stop().await;
         result
-    }
-}
-
-/// Synchronized Linux paste-image gate state.
-///
-/// Holds the per-webview page-load token `(nonce, epoch)`, the monotonically
-/// increasing injection epoch, and the set of webview labels with a clipboard
-/// read in flight. All mutation passes through the interior mutexes, so
-/// holders never see a partially updated entry.
-#[derive(Clone, Default)]
-pub struct PasteImageState {
-    tokens: Arc<Mutex<HashMap<String, (String, u64)>>>,
-    epoch: Arc<std::sync::atomic::AtomicU64>,
-    inflight: Arc<Mutex<HashSet<String>>>,
-}
-
-/// Guard releasing one webview's single-flight claim on drop.
-///
-/// The claim always releases on completion, timeout, or error, so one stuck
-/// read can never disable paste until reload.
-pub struct PasteInflightGuard {
-    state: Arc<Mutex<HashSet<String>>>,
-    label: String,
-}
-
-impl Drop for PasteInflightGuard {
-    fn drop(&mut self) {
-        if let Ok(mut inflight) = self.state.lock() {
-            inflight.remove(&self.label);
-        }
-    }
-}
-
-// The token API is live only on Linux (the paste feature is Linux-only),
-// but the state itself stays cross-platform so `AppState` is uniform;
-// allow the resulting never-used methods off Linux rather than
-// cfg-splitting the struct and every construction site.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-impl PasteImageState {
-    /// Mint the next injection epoch, starting at 1.
-    pub fn next_epoch(&self) -> u64 {
-        self.epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .saturating_add(1)
-    }
-
-    /// Record the page-load token for a webview, replacing any previous one.
-    pub fn store_token(&self, label: &str, nonce: String, epoch: u64) {
-        if let Ok(mut tokens) = self.tokens.lock() {
-            tokens.insert(label.to_string(), (nonce, epoch));
-        }
-    }
-
-    /// Read the current page-load token for a webview, if any.
-    pub fn token_for(&self, label: &str) -> Option<(String, u64)> {
-        self.tokens
-            .lock()
-            .ok()
-            .and_then(|tokens| tokens.get(label).cloned())
-    }
-
-    /// Forget a webview's token, e.g. after its window is destroyed.
-    pub fn remove(&self, label: &str) {
-        if let Ok(mut tokens) = self.tokens.lock() {
-            tokens.remove(label);
-        }
-    }
-
-    /// Claim the single-flight slot for a webview, or [`None`] when a read
-    /// for that webview is already running.
-    pub fn try_acquire(&self, label: &str) -> Option<PasteInflightGuard> {
-        let mut inflight = self.inflight.lock().ok()?;
-        if !inflight.insert(label.to_string()) {
-            return None;
-        }
-        Some(PasteInflightGuard {
-            state: Arc::clone(&self.inflight),
-            label: label.to_string(),
-        })
     }
 }
 

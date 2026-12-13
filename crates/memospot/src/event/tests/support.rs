@@ -1,7 +1,8 @@
 use crate::event::EventEffects;
+use crate::paste_image::PasteImageState;
 use crate::remote::ServerTarget;
 use crate::runtime_config::{
-    ActiveServer, AppState, ConfigStore, PasteImageState, RuntimeContext, RuntimePaths,
+    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
 };
 use config::Config;
 use std::path::PathBuf;

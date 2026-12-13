@@ -87,6 +87,7 @@ tempfile = { workspace = true }
 winreg = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+base64 = { workspace = true } # Encodes clipboard images for the paste payload.
 gtk = { workspace = true } # Reads clipboard images that WebKitGTK withholds from paste events.
 mime_guess = { workspace = true } # Types files dropped on the webview.
 
@@ -105,6 +106,7 @@ tauri-utils = { workspace = true, features = [
     "config-toml",
 ] } # Reads Tauri.toml in the installer invariant test.
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] } # Paused-clock timeout tests.
 
 [features]
 unittest = [] # Allows gating code in `build.rs` to run only in test/lint mode.

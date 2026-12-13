@@ -16,6 +16,7 @@ description = "Memospot is a desktop version of Memos, a beautiful, privacy-firs
 [workspace.dependencies]
 anyhow = { version = "1.0.104", default-features = false }
 async_zip = { version = "0.0.18", features = ["tokio-fs", "zstd"] }
+base64 = "0.23.1"
 encoding_rs = "0.8.35"
 figment = { version = "0.10.19", default-features = false }
 gtk = "0.18.2"

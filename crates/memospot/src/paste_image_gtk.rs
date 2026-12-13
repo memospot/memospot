@@ -5,7 +5,7 @@
 //! request starting after the deadline, or a reply arriving after it, is
 //! dropped with the read.
 
-use gtk::{gdk, glib};
+use gtk::gdk;
 use tauri::{AppHandle, Runtime};
 
 use super::paste_image::{
@@ -108,10 +108,4 @@ impl<R: Runtime> ClipboardRead for GtkRead<R> {
         )
         .await
     }
-}
-
-/// Base64-encode clipboard bytes off the main thread. The join error is
-/// preserved for the caller to log; it carries no clipboard content.
-pub(crate) async fn encode_image(bytes: Vec<u8>) -> Result<String, tokio::task::JoinError> {
-    tokio::task::spawn_blocking(move || glib::base64_encode(&bytes).to_string()).await
 }
