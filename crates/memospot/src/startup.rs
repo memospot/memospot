@@ -64,13 +64,16 @@ pub enum StartupError {
     MemosBinaryNotFound,
 }
 
+/// Configuration loader behind [`Ports::load_config`].
+type LoadConfig = dyn Fn(&Path) -> Result<Config, StartupError>;
+
 /// Host effects the plan cannot own: interactive configuration loading,
 /// the free-port probe, and orphaned-server recovery.
 ///
 /// Production closes over the real wiring; tests stub each field. The
 /// probe field accepts `portpicker::find_free_port` directly.
 pub struct Ports {
-    pub load_config: Box<dyn Fn(&Path) -> Result<Config, StartupError>>,
+    pub load_config: Box<LoadConfig>,
     pub find_free_port: Box<dyn Fn(u16) -> Option<u16>>,
     pub recover_orphaned: Box<dyn Fn(&Memos)>,
 }
@@ -526,7 +529,7 @@ mod tests {
         // GIVEN a configured port and debug mode (override adds one)
         let fixture = fixture();
         let config = config_with_port(5230);
-        let ports = stub_ports(config.clone(), |preferred| Some(preferred));
+        let ports = stub_ports(config.clone(), Some);
 
         // WHEN startup resolves in debug mode
         let plan = resolve(inputs(&fixture, ports, true, false)).expect("plan");
@@ -565,7 +568,7 @@ mod tests {
         let mut config = config_with_port(5230);
         config.memospot.remote.enabled = Some(true);
         config.memospot.remote.url = Some("not-a-url".to_string());
-        let ports = stub_ports(config.clone(), |preferred| Some(preferred));
+        let ports = stub_ports(config.clone(), Some);
 
         // WHEN startup resolves
         let plan = resolve(inputs(&fixture, ports, false, true)).expect("plan");
@@ -599,7 +602,7 @@ mod tests {
         let mut config = config_with_port(5230);
         config.memospot.remote.enabled = Some(true);
         config.memospot.remote.url = Some("https://example.com".to_string());
-        let ports = stub_ports(config, |preferred| Some(preferred));
+        let ports = stub_ports(config, Some);
 
         // WHEN startup resolves
         let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
@@ -659,7 +662,7 @@ mod tests {
                     path: path.to_path_buf(),
                 })
             }),
-            find_free_port: Box::new(|preferred| Some(preferred)),
+            find_free_port: Box::new(Some),
             recover_orphaned: Box::new(|_| {}),
         };
 
@@ -680,7 +683,7 @@ mod tests {
         // GIVEN a regular file where the data directory must be created
         let fixture = fixture();
         fs::write(&fixture.memospot_data, b"not a directory").expect("data file");
-        let ports = stub_ports(config_with_port(5230), |preferred| Some(preferred));
+        let ports = stub_ports(config_with_port(5230), Some);
 
         // WHEN startup resolves
         let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
@@ -689,7 +692,7 @@ mod tests {
         assert_eq!(
             error,
             StartupError::DataDirectoryIsFile {
-                path: fixture.memospot_data.clone()
+                path: fixture.memospot_data
             }
         );
     }
@@ -701,7 +704,7 @@ mod tests {
         let mut config = config_with_port(5230);
         let custom = fixture.dir.path().join("custom-missing");
         config.memos.data = Some(custom.to_string_lossy().to_string());
-        let ports = stub_ports(config, |preferred| Some(preferred));
+        let ports = stub_ports(config, Some);
 
         // WHEN startup resolves
         let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
