@@ -1,11 +1,24 @@
+//! Update checks and installation.
+//!
+//! [`check_for_updates`] owns the flow decisions and carries them out
+//! through [`UpdateEffects`]. The production adapter is
+//! [`TauriUpdateEffects`]; tests substitute a recording adapter at the
+//! same seam, so installation outcomes stay covered without a real
+//! updater plugin, dialogs, or installer.
+
+#[cfg(test)]
+mod tests;
+
 use crate::fl;
 use crate::runtime_config::AppState;
 use config::Config;
 use jiff::Timestamp;
 use log::{debug, error, info, warn};
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -65,31 +78,19 @@ pub fn due_at(config: &Config, now_secs: u64) -> bool {
 
 /// Initialize the updater in the background.
 pub fn spawn<R: Runtime>(app: &AppHandle<R>) {
-    let app_ = app.clone();
-    async_runtime::spawn(async move {
-        if let Err(e) = update(app_).await {
-            error!("failed with error {e}");
-        };
-    });
+    spawn_check(app.clone(), false);
 }
 
+/// Run a manual update check.
 pub fn manual_check<R: Runtime>(app: AppHandle<R>) {
+    spawn_check(app, true);
+}
+
+fn spawn_check<R: Runtime>(app: AppHandle<R>, is_manual_check: bool) {
     async_runtime::spawn(async move {
-        match update(app.clone()).await {
-            Err(e) => error!("failed with error {e}"),
-            Ok(update_available) => {
-                if !update_available {
-                    app.dialog()
-                        .message(fl!("dialog-update-no-update"))
-                        .kind(MessageDialogKind::Info)
-                        .title(if cfg!(target_os = "linux") {
-                            "".into()
-                        } else {
-                            fl!("dialog-generic-info")
-                        })
-                        .blocking_show();
-                }
-            }
+        let effects = TauriUpdateEffects::new(app);
+        if let Err(e) = check_for_updates(&effects, is_manual_check).await {
+            error!("failed with error {e}");
         }
     });
 }
@@ -108,66 +109,136 @@ pub(crate) fn shutdown_before_update(state: &AppState) {
     }
 }
 
-/// Check for updates and prompt the user to install them.
-async fn update<R: Runtime>(app: AppHandle<R>) -> tauri_plugin_updater::Result<bool> {
-    debug!("auto-updater is starting");
-    let state_ = (*app.state::<AppState>()).clone();
-    let shutdown_ran = Arc::new(AtomicBool::new(false));
-    let shutdown_ran_ = shutdown_ran.clone();
-    let updater = app
-        .updater_builder()
-        .on_before_exit(move || {
-            info!("preparing to install update");
-            shutdown_ran_.store(true, Ordering::SeqCst);
-            shutdown_before_update(&state_);
-        })
-        .build()?
-        .check()
-        .await?;
+pub(crate) type UpdateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-    let Some(update) = updater else {
-        info!("no update available");
-        return Ok(false);
-    };
+/// Host effects the update flow needs.
+///
+/// [`check_for_updates`] owns every decision: when to prompt, when to
+/// show the no-update message, and when to restart. Implementations
+/// only carry those decisions out against the real updater plugin,
+/// dialogs, and opener, or record them in tests. Checking stashes any
+/// available update inside the implementation, and
+/// `install_available` consumes that stash; `shutdown_ran` then tells
+/// the flow whether the shutdown hook already ran during the install
+/// attempt, so a failed install can restart the current version.
+pub(crate) trait UpdateEffects: Send + Sync {
+    /// Check for an update, stashing it for `install_available`.
+    /// Returns the available version, or `None` when none is.
+    fn find_available(&self) -> UpdateFuture<'_, Result<Option<String>, String>>;
+    /// Ask whether to download and install `version` now.
+    fn confirm_install(&self, version: &str) -> bool;
+    /// Download and install the update stashed by `find_available`.
+    fn install_available(&self) -> UpdateFuture<'_, Result<(), String>>;
+    /// Offer the release page manually after installing `version`
+    /// failed with `error`. Returns whether the user accepted.
+    fn confirm_manual_install(&self, version: &str, error: &str) -> bool;
+    /// Tell the user that no update is available.
+    fn show_no_update(&self);
+    /// Open the latest release page, best effort.
+    fn open_release_page(&self);
+    /// Whether the shutdown hook already ran for this install attempt.
+    fn shutdown_ran(&self) -> bool;
+    /// Restart the application in place.
+    fn restart(&self);
+}
 
-    let new_version = update.version.to_owned();
-    let user_confirmed = app
-        .dialog()
-        .message(fl!("dialog-update-message", version = new_version.clone()).as_str())
-        .title(if cfg!(target_os = "linux") {
-            "".into()
-        } else {
-            fl!("dialog-update-title")
+/// Production [`UpdateEffects`] adapter over a Tauri app handle.
+///
+/// Owns the updater plugin interaction, the dialogs, the opener, the
+/// shutdown hook state, and restart calls, so the flow in
+/// [`check_for_updates`] never touches `AppHandle` directly.
+struct TauriUpdateEffects<R: Runtime> {
+    app: AppHandle<R>,
+    pending: Mutex<Option<tauri_plugin_updater::Update>>,
+    shutdown_ran: Arc<AtomicBool>,
+}
+
+impl<R: Runtime> TauriUpdateEffects<R> {
+    fn new(app: AppHandle<R>) -> Self {
+        Self {
+            app,
+            pending: Mutex::new(None),
+            shutdown_ran: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl<R: Runtime> UpdateEffects for TauriUpdateEffects<R> {
+    fn find_available(&self) -> UpdateFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let state_ = (*self.app.state::<AppState>()).clone();
+            let shutdown_ran_ = self.shutdown_ran.clone();
+            let update = self
+                .app
+                .updater_builder()
+                .on_before_exit(move || {
+                    info!("preparing to install update");
+                    shutdown_ran_.store(true, Ordering::SeqCst);
+                    shutdown_before_update(&state_);
+                })
+                .build()
+                .map_err(|e| e.to_string())?
+                .check()
+                .await
+                .map_err(|e| e.to_string())?;
+
+            let Some(update) = update else {
+                return Ok(None);
+            };
+            let version = update.version.to_owned();
+            *self.pending.lock().expect("pending update lock poisoned") = Some(update);
+            Ok(Some(version))
         })
-        .buttons(MessageDialogButtons::OkCancel)
-        .blocking_show();
-    if !user_confirmed {
-        warn!("user declined update download");
-        return Ok(true);
     }
 
-    info!("downloading update…");
-    let mut downloaded = 0;
-    let update_install = update
-        .download_and_install(
-            |chunk_length, content_length| {
-                downloaded += chunk_length;
-                info!("downloaded {downloaded} from {content_length:?}");
-            },
-            || {
-                info!("download finished");
-            },
-        )
-        .await;
-    if let Err(e) = update_install {
-        error!("failed to auto update to version {new_version}: {e}");
-        let user_confirmed = app
+    fn confirm_install(&self, version: &str) -> bool {
+        self.app
+            .dialog()
+            .message(fl!("dialog-update-message", version = version).as_str())
+            .title(if cfg!(target_os = "linux") {
+                "".into()
+            } else {
+                fl!("dialog-update-title")
+            })
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+    }
+
+    fn install_available(&self) -> UpdateFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let pending = self
+                .pending
+                .lock()
+                .expect("pending update lock poisoned")
+                .take();
+            let Some(update) = pending else {
+                return Err("no update pending installation".to_string());
+            };
+
+            let mut downloaded = 0;
+            update
+                .download_and_install(
+                    |chunk_length, content_length| {
+                        downloaded += chunk_length;
+                        info!("downloaded {downloaded} from {content_length:?}");
+                    },
+                    || {
+                        info!("download finished");
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn confirm_manual_install(&self, version: &str, error: &str) -> bool {
+        self.app
             .dialog()
             .message(
                 fl!(
                     "dialog-update-manually-prompt",
-                    version = new_version,
-                    error = e.to_string()
+                    version = version,
+                    error = error
                 )
                 .as_str(),
             )
@@ -177,18 +248,77 @@ async fn update<R: Runtime>(app: AppHandle<R>) -> tauri_plugin_updater::Result<b
                 fl!("dialog-update-failed-title")
             })
             .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+    }
+
+    fn show_no_update(&self) {
+        self.app
+            .dialog()
+            .message(fl!("dialog-update-no-update"))
+            .kind(MessageDialogKind::Info)
+            .title(if cfg!(target_os = "linux") {
+                "".into()
+            } else {
+                fl!("dialog-generic-info")
+            })
             .blocking_show();
-        if user_confirmed {
-            app.opener().open_url(LATEST_RELEASE_URL, None::<&str>).ok();
+    }
+
+    fn open_release_page(&self) {
+        self.app
+            .opener()
+            .open_url(LATEST_RELEASE_URL, None::<&str>)
+            .ok();
+    }
+
+    fn shutdown_ran(&self) -> bool {
+        self.shutdown_ran.load(Ordering::SeqCst)
+    }
+
+    fn restart(&self) {
+        self.app.request_restart();
+    }
+}
+
+/// Check for updates and prompt the user to install them.
+///
+/// Automatic and manual checks run this same flow; a manual check
+/// additionally shows the no-update message when none is available.
+/// Building or checking for the update fails the flow with that
+/// error; a failed installation is handled inside the flow (manual
+/// prompt, then restart when the shutdown hook already ran).
+pub(crate) async fn check_for_updates(
+    effects: &dyn UpdateEffects,
+    is_manual_check: bool,
+) -> Result<(), String> {
+    debug!("auto-updater is starting");
+    let Some(new_version) = effects.find_available().await? else {
+        info!("no update available");
+        if is_manual_check {
+            effects.show_no_update();
         }
-        if shutdown_ran.load(Ordering::SeqCst) {
+        return Ok(());
+    };
+
+    if !effects.confirm_install(&new_version) {
+        warn!("user declined update download");
+        return Ok(());
+    }
+
+    info!("downloading update…");
+    if let Err(e) = effects.install_available().await {
+        error!("failed to auto update to version {new_version}: {e}");
+        if effects.confirm_manual_install(&new_version, &e) {
+            effects.open_release_page();
+        }
+        if effects.shutdown_ran() {
             warn!("update installation failed after shutdown; restarting application");
-            app.request_restart();
+            effects.restart();
         }
-        return Ok(true);
+        return Ok(());
     }
 
     info!("update installed, restarting application");
-    app.request_restart();
-    Ok(true)
+    effects.restart();
+    Ok(())
 }
