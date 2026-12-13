@@ -7,6 +7,9 @@ appmenu-quit = &Quit
 appmenu-settings = &Settings
 dialog-generic-error = Error
 dialog-generic-info = Information
+dialog-update-check-failed = Failed to check for updates:
+
+    { $error }
 dialog-update-failed-title = Auto-update failed
 dialog-update-manually-prompt = Failed to auto update to version { $version }:
 

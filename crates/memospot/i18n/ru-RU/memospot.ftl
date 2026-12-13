@@ -7,6 +7,10 @@ appmenu-quit = &Выйти
 appmenu-settings = &Настройки
 dialog-generic-error = Ошибка
 dialog-generic-info = Информация
+dialog-update-check-failed =
+    Не удалось проверить наличие обновлений:
+    
+    { $error }
 dialog-update-failed-title = Автообновление не удалось
 dialog-update-manually-prompt =
     Не удалось автоматически обновиться до версии { $version }:

@@ -7,6 +7,10 @@ appmenu-quit = 終了(&Q)
 appmenu-settings = 設定(&S)
 dialog-generic-error = エラー
 dialog-generic-info = 情報
+dialog-update-check-failed =
+    アップデートの確認に失敗しました：
+    
+    { $error }
 dialog-update-failed-title = 自動更新に失敗しました
 dialog-update-manually-prompt =
     { $version }への自動更新に失敗しました :

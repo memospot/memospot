@@ -7,6 +7,10 @@ appmenu-quit = &Quitter
 appmenu-settings = &Paramètres
 dialog-generic-error = Erreur
 dialog-generic-info = Information
+dialog-update-check-failed =
+    Échec de la vérification des mises à jour :
+    
+    { $error }
 dialog-update-failed-title = La mise à jour automatique a échoué
 dialog-update-manually-prompt =
     Échec de la mise à jour automatique vers la version { $version }:

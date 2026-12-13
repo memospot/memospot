@@ -37,6 +37,11 @@ The application SHALL check for updates in the background when automatic updates
 - **WHEN** a check finds no newer version
 - **THEN** no prompt is shown
 
+#### Scenario: Check fails
+
+- **WHEN** an automatic check fails
+- **THEN** no message is shown
+
 #### Scenario: User declines installation
 
 - **WHEN** the user declines the installation prompt
@@ -44,9 +49,14 @@ The application SHALL check for updates in the background when automatic updates
 
 ### Requirement: Manual update check feedback
 
-When no update is available, manually checking for updates SHALL show a no-update message.
+When manually checking for updates, the user SHALL be told the outcome: a no-update message when none is available, and a failure message when the check itself fails.
 
 #### Scenario: Manual check finds no update
 
 - **WHEN** the user manually checks for updates and none is available
 - **THEN** a no-update message is shown
+
+#### Scenario: Manual check fails
+
+- **WHEN** the user manually checks for updates and the check fails
+- **THEN** a failure message is shown

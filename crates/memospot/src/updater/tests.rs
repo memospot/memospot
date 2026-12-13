@@ -82,6 +82,10 @@ impl UpdateEffects for RecordingUpdateEffects {
         self.record("show_no_update".to_string());
     }
 
+    fn show_check_failed(&self, error: &str) {
+        self.record(format!("show_check_failed:{error}"));
+    }
+
     fn open_release_page(&self) {
         self.record("open_release_page".to_string());
     }
@@ -287,9 +291,25 @@ async fn successful_install_restarts() {
 }
 
 #[tokio::test]
-async fn check_failure_propagates_without_further_effects() {
-    // GIVEN a manual check WHEN looking for an update fails THEN the
-    // error propagates and no no-update message is shown.
+async fn automatic_check_failure_propagates_without_further_effects() {
+    // GIVEN an automatic check WHEN looking for an update fails THEN
+    // the error propagates and no message is shown.
+    let effects = RecordingUpdateEffects {
+        check_error: Some("offline".to_string()),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        check_for_updates(&effects, false).await,
+        Err("offline".to_string())
+    );
+    assert_eq!(effects.journal(), vec!["find_available".to_string()]);
+}
+
+#[tokio::test]
+async fn manual_check_failure_shows_feedback_and_propagates_error() {
+    // GIVEN a manual check WHEN looking for an update fails THEN
+    // failure feedback is shown and the error still propagates.
     let effects = RecordingUpdateEffects {
         check_error: Some("offline".to_string()),
         ..Default::default()
@@ -299,5 +319,11 @@ async fn check_failure_propagates_without_further_effects() {
         check_for_updates(&effects, true).await,
         Err("offline".to_string())
     );
-    assert_eq!(effects.journal(), vec!["find_available".to_string()]);
+    assert_eq!(
+        effects.journal(),
+        vec![
+            "find_available".to_string(),
+            "show_check_failed:offline".to_string()
+        ]
+    );
 }
