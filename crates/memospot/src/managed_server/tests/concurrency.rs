@@ -216,7 +216,7 @@ async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
         .extend([
             Err(anyhow::anyhow!("boom")),
             Err(anyhow::anyhow!("boom again")),
-            Ok(4242),
+            Ok(spawned_identity(4242)),
         ]);
     let gate = Arc::new(tokio::sync::Barrier::new(2));
     *harness_

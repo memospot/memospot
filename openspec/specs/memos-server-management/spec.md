@@ -50,12 +50,42 @@ The system SHALL stop managed Memos processes during app shutdown.
 
 ### Requirement: Kill Orphaned Processes
 
-The system SHALL ensure no orphaned Memos processes remain running from previous unclean shutdowns.
+The system SHALL ensure no orphaned Memos processes remain running from previous unclean shutdowns (see Verify Managed Server Process Identity).
 
 #### Scenario: Unclean previous shutdown
 
 - **WHEN** Memospot starts and detects an existing PID file for a Memos server
-- **THEN** it pings the server and kills the process if it is an orphaned instance
+- **THEN** it pings the server and kills the process if it is an orphaned instance (see Verify Managed Server Process Identity)
+
+### Requirement: Verify Managed Server Process Identity
+
+The system SHALL record an identity for the managed Memos server when it spawns, and SHALL terminate a previously recorded process only while the live process holding the recorded PID still matches that identity.
+
+#### Scenario: Recorded process still matches
+
+- **WHEN** shutdown or recovery resolves a previously recorded process
+- **AND** the live process holding the recorded PID matches the recorded identity
+- **THEN** it is terminated
+
+#### Scenario: Recorded PID was reused
+
+- **WHEN** shutdown or recovery resolves a previously recorded process
+- **AND** the recorded PID now belongs to a different process
+- **THEN** that process is left running
+- **AND** the mismatch is logged
+- **AND** the remaining shutdown steps continue
+
+#### Scenario: Record from an older version
+
+- **WHEN** a previously recorded process carries no identity, whether recorded by an older version or not captured when it spawned
+- **AND** the live process holding the recorded PID runs an executable carrying the managed server binary name
+- **THEN** it is terminated
+
+#### Scenario: Older record, unrelated process
+
+- **WHEN** a previously recorded process carries no identity
+- **AND** the recorded PID now belongs to an unrelated process
+- **THEN** that process is left running
 
 ### Requirement: Check API Readiness
 

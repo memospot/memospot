@@ -2,7 +2,7 @@
 
 use crate::managed_server::{
     BoundManagedMemosServer, ManagedMemosServer, MigrationPort, PingPort, PortFuture,
-    ProcessPort, SpawnSpec,
+    ProcessIdentity, ProcessPort, SpawnSpec,
 };
 use crate::remote::ServerTarget;
 use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
@@ -26,7 +26,8 @@ pub(super) struct CapturedSpawn {
 #[derive(Default)]
 pub(crate) struct FakeState {
     journal: Mutex<Vec<String>>,
-    pub(super) spawn_results: Mutex<VecDeque<anyhow::Result<u32>>>,
+    pub(super) spawn_results: Mutex<VecDeque<anyhow::Result<ProcessIdentity>>>,
+    pub(super) terminated_identities: Mutex<Vec<ProcessIdentity>>,
     pub(super) specs: Mutex<Vec<CapturedSpawn>>,
     pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
     pub(super) pid_existed_during_terminate: Mutex<Option<bool>>,
@@ -86,7 +87,7 @@ struct FakeProcessPort {
 }
 
 impl ProcessPort for FakeProcessPort {
-    fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<u32> {
+    fn spawn(&self, spec: &SpawnSpec) -> anyhow::Result<ProcessIdentity> {
         self.state.record("spawn".into());
         self.state.spawn_started.notify_one();
         self.state
@@ -113,7 +114,7 @@ impl ProcessPort for FakeProcessPort {
             .lock()
             .expect("spawn results lock")
             .pop_front()
-            .unwrap_or(Ok(4242))
+            .unwrap_or(Ok(spawned_identity(4242)))
     }
 
     fn kill_children(&self) {
@@ -133,8 +134,13 @@ impl ProcessPort for FakeProcessPort {
         }
     }
 
-    fn terminate_pid(&self, pid: u32) -> PortFuture<'_> {
-        self.state.record(format!("terminate_pid:{pid}"));
+    fn terminate_pid(&self, identity: ProcessIdentity) -> PortFuture<'_> {
+        self.state.record(format!("terminate_pid:{}", identity.pid));
+        self.state
+            .terminated_identities
+            .lock()
+            .expect("terminated lock")
+            .push(identity);
         if let Some(path) = self
             .state
             .pid_file_to_observe
@@ -186,6 +192,14 @@ pub(crate) struct Harness {
     pub(crate) pid_file: PathBuf,
     pub(super) working_dir: PathBuf,
     pub(super) memos_bin: PathBuf,
+}
+
+/// Deterministic identity a fake spawn reports for `pid`.
+pub(crate) fn spawned_identity(pid: u32) -> ProcessIdentity {
+    ProcessIdentity {
+        pid,
+        start_time: Some(1_700_000_000),
+    }
 }
 
 pub(crate) fn harness(dir: &TempDir) -> Harness {
