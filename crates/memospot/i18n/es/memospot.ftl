@@ -120,4 +120,10 @@ viewmenu-zoom-out = A&lejar
 warn-failed-to-backup-database = Error al respaldar la base de datos:
 
     { $error }
+warn-unmanaged-memos-responder = ¡Ya hay un servidor Memos en ejecución en el puerto anterior!
+    Puerto anterior: { $prev_port }
+    Puerto nuevo: { $new_port }
+
+    Memospot usará el puerto nuevo.
+    Si el otro servidor comparte esta base de datos, deténgalo; de lo contrario, actualice los clientes fijados al puerto anterior.
 windowmenu = &Ventana

@@ -52,9 +52,9 @@ fn recover_terminates_recorded_identity_without_ping_response() {
 }
 
 #[test]
-fn recover_not_running_clears_without_ping() {
+fn recover_not_running_with_responder_reports_unmanaged() {
     // GIVEN a leftover PID file whose recorded process is gone, while
-    // something else would still answer on the previous port
+    // a server answers on the previous port
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
@@ -65,19 +65,49 @@ fn recover_not_running_clears_without_ping() {
         .expect("outcome lock") = TerminationOutcome::NotRunning;
     let server = unbound(&harness_, true);
 
-    // WHEN recovery runs THEN it clears without probing the port: a
-    // standalone server there must not block startup
+    // WHEN recovery runs THEN it probes the port and reports the
+    // responder without blocking: the ping alone never blocks startup
+    let outcome = server.recover_orphaned(&previous_memos());
+
+    assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5230 });
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "terminate_pid:4242".to_string(),
+            "ping:http://localhost:5230/:2000".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn recover_not_running_without_responder_clears() {
+    // GIVEN a leftover PID file whose recorded process is gone and
+    // nothing answers on the previous port
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::NotRunning;
+    let server = unbound(&harness_, false);
+
+    // WHEN recovery runs THEN it probes and clears
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::Clear);
     assert_eq!(
         harness_.state.journal(),
-        vec!["terminate_pid:4242".to_string()]
+        vec![
+            "terminate_pid:4242".to_string(),
+            "ping:http://localhost:5230/:2000".to_string(),
+        ]
     );
 }
 
 #[test]
-fn recover_refused_falls_back_to_ping_and_clears() {
+fn recover_refused_with_responder_reports_unmanaged() {
     // GIVEN a leftover PID file whose live process does not match
     // the recorded identity, while a server responds on the
     // previous port
@@ -91,9 +121,35 @@ fn recover_refused_falls_back_to_ping_and_clears() {
         .expect("outcome lock") = TerminationOutcome::Refused;
     let server = unbound(&harness_, true);
 
-    // WHEN recovery runs THEN it terminates first, pings only to
-    // arbitrate the dispute, and still clears: the ping alone
-    // never blocks startup
+    // WHEN recovery runs THEN it terminates first, pings to arbitrate
+    // the dispute, and reports the responder without blocking
+    let outcome = server.recover_orphaned(&previous_memos());
+
+    assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5230 });
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "terminate_pid:4242".to_string(),
+            "ping:http://localhost:5230/:2000".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn recover_refused_without_responder_clears() {
+    // GIVEN a leftover PID file whose live process does not match
+    // and nothing answers on the previous port
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::Refused;
+    let server = unbound(&harness_, false);
+
+    // WHEN recovery runs THEN it pings and clears
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::Clear);
@@ -176,5 +232,78 @@ fn recover_passes_expected_binary_from_previous_settings() {
             .lock()
             .expect("expected binaries lock"),
         vec![Some(custom_binary)]
+    );
+}
+
+#[test]
+fn recover_uses_recorded_port_for_probe() {
+    // GIVEN a JSON record whose bound port differs from the configured
+    // previous port, and a responder on the bound port
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let record = serde_json::json!({
+        "pid": 4242,
+        "start_time": 1_700_000_000u64,
+        "port": 5240,
+    });
+    std::fs::write(&harness_.pid_file, record.to_string()).expect("pid file");
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::NotRunning;
+    let server = unbound(&harness_, true);
+
+    // WHEN recovery runs THEN it probes the recorded port, not the
+    // configured one, and reports that port
+    let outcome = server.recover_orphaned(&previous_memos());
+
+    assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5240 });
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "terminate_pid:4242".to_string(),
+            "ping:http://localhost:5240/:2000".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn recover_prefers_recorded_executable_over_settings() {
+    // GIVEN a JSON record with an executable and previous-run settings
+    // naming a different binary, as after the configuration changed
+    // between runs
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let persisted = dir.path().join("persisted-memos");
+    let record = serde_json::json!({
+        "pid": 4242,
+        "executable": persisted.to_string_lossy(),
+    });
+    std::fs::write(&harness_.pid_file, record.to_string()).expect("pid file");
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::NotRunning;
+    let server = unbound(&harness_, false);
+    let configured = dir.path().join("configured-memos");
+    let previous = Memos {
+        binary_path: Some(configured.to_string_lossy().to_string()),
+        ..previous_memos()
+    };
+
+    // WHEN recovery runs THEN termination receives the recorded
+    // executable, which is what the orphan actually runs
+    let outcome = server.recover_orphaned(&previous);
+
+    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        *harness_
+            .state
+            .terminated_expected_binaries
+            .lock()
+            .expect("expected binaries lock"),
+        vec![Some(persisted)]
     );
 }

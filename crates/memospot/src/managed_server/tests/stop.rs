@@ -288,3 +288,33 @@ async fn stop_with_malformed_pid_file_skips_termination_and_removes_file() {
     assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
     assert!(!harness_.pid_file.exists());
 }
+
+#[tokio::test]
+async fn stop_prefers_recorded_executable_over_runtime() {
+    // GIVEN a JSON record with an executable differing from the
+    // runtime binary, as after the binary moved mid-run
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let persisted = dir.path().join("persisted-memos");
+    let record = serde_json::json!({
+        "pid": 4242,
+        "start_time": 1_700_000_000u64,
+        "port": 5230,
+        "executable": persisted.to_string_lossy(),
+    });
+    std::fs::write(&harness_.pid_file, record.to_string()).expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN termination receives the recorded
+    // executable, which is what the server actually runs
+    server.stop().await;
+
+    assert_eq!(
+        *harness_
+            .state
+            .terminated_expected_binaries
+            .lock()
+            .expect("expected binaries lock"),
+        vec![Some(persisted)]
+    );
+}

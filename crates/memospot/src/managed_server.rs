@@ -15,8 +15,9 @@ use config::Config;
 use homedir::HomeDirExt;
 #[cfg(unix)]
 use log::info;
-use log::{debug, error, warn};
+use log::{debug, warn};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -24,10 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 
 mod adapters;
+mod pid_file;
 mod recovery;
 
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub(crate) use adapters::{
 #[cfg(test)]
 pub(crate) use adapters::{PortFuture, TerminationFuture};
 use adapters::{ProductionMigrationPort, ProductionPingPort, ProductionProcessPort};
+use pid_file::{RecordedServer, get_recorded_server, remove_pid_file, save_pid_file};
 pub use recovery::RecoveryOutcome;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,7 +369,19 @@ impl BoundManagedMemosServer {
             match self.server.inner.process.spawn(&spec) {
                 Ok(identity) => {
                     let pid_file = runtime.paths.memospot_data.join("memos.pid");
-                    save_pid_file(identity, &pid_file).await;
+                    // Normalize through lossy UTF-8 so serialization
+                    // never fails: a mangled path then simply never
+                    // matches its live executable and termination
+                    // refuses instead of killing the wrong process.
+                    let record = RecordedServer {
+                        pid: identity.pid,
+                        start_time: identity.start_time,
+                        port: runtime.memos.port.filter(|port| *port != 0),
+                        executable: Some(PathBuf::from(
+                            runtime.paths.memos_bin.to_string_lossy().into_owned(),
+                        )),
+                    };
+                    save_pid_file(&record, &pid_file).await;
                     starting_claim.mark_running();
                     return Ok(());
                 }
@@ -436,12 +450,17 @@ impl BoundManagedMemosServer {
         // the record is what lets the next launch recover or block
         // instead of spawning a second server on the same database.
         let mut server_may_survive = false;
-        if let Some(identity) = get_recorded_identity(&runtime.paths.memospot_data) {
+        if let Some(record) = get_recorded_server(&runtime.paths.memospot_data) {
+            let identity = record.identity();
+            let expected_binary = record
+                .executable
+                .as_deref()
+                .or(Some(runtime.paths.memos_bin.as_path()));
             match self
                 .server
                 .inner
                 .process
-                .terminate_pid(identity, Some(runtime.paths.memos_bin.as_path()))
+                .terminate_pid(identity, expected_binary)
                 .await
             {
                 TerminationOutcome::Exited => {
@@ -476,142 +495,6 @@ impl BoundManagedMemosServer {
 
         stopping_claim.finish();
         debug!("server shutdown");
-    }
-}
-
-/// Get the last known Memos process identity.
-///
-/// Should return None if it had a graceful shutdown. Files written
-/// by older versions hold a bare PID; those parse as an identity
-/// without a start time.
-fn get_recorded_identity(memospot_data: &Path) -> Option<ProcessIdentity> {
-    let pid_file = memospot_data.join("memos.pid");
-    if pid_file.is_file() {
-        return match fs::read_to_string(&pid_file) {
-            Ok(content) => match parse_pid_file(&content) {
-                Some(identity) => Some(identity),
-                None => {
-                    warn!(
-                        "failed to parse PID from file {pid_file:#?}: {:?}",
-                        content.trim()
-                    );
-                    None
-                }
-            },
-            Err(e) => {
-                debug!("failed to read PID file {pid_file:#?}: {e}");
-                None
-            }
-        };
-    }
-    debug!("PID file does not exist: {pid_file:#?}");
-    None
-}
-
-fn parse_pid_file(content: &str) -> Option<ProcessIdentity> {
-    let mut fields = content.split_whitespace();
-    let pid = fields.next()?.parse::<u32>().ok()?;
-    let start_time = match fields.next() {
-        None => None,
-        Some(field) => Some(field.parse::<u64>().ok()?),
-    };
-    if fields.next().is_some() {
-        return None;
-    }
-    match start_time {
-        Some(0) => None,
-        start_time => Some(ProcessIdentity { pid, start_time }),
-    }
-}
-
-/// Save the recorded process identity.
-///
-/// Stores the identity so we can use this to track and recover from ungraceful shutdowns.
-///
-/// Only a single identity is ever stored.
-async fn save_pid_file(identity: ProcessIdentity, file_path: &Path) {
-    if file_path.is_dir() {
-        error!("unable to save pid file: provided file path is a directory");
-        return;
-    }
-
-    let file_contents = match identity.start_time {
-        Some(start_time) => format!("{} {start_time}", identity.pid),
-        None => identity.pid.to_string(),
-    };
-    let time_start = tokio::time::Instant::now();
-
-    let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
-    let mut last_error: String = "".into();
-    loop {
-        interval.tick().await;
-        if time_start.elapsed() > tokio::time::Duration::from_secs(5) {
-            warn!("timed out after 5 seconds while trying to write pid file");
-            break;
-        }
-
-        let mut file = match tokio::fs::File::create(file_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                let error = e.to_string();
-                if last_error != error {
-                    warn!("unable to create pid file: {error}");
-                    last_error = error;
-                }
-                continue;
-            }
-        };
-
-        if let Err(e) = file.write_all(file_contents.as_bytes()).await {
-            let error = e.to_string();
-            if last_error != error {
-                warn!("unable to write pid file: {error}");
-                last_error = error;
-            }
-            continue;
-        }
-
-        if let Err(e) = file.flush().await {
-            let error = e.to_string();
-            if last_error != error {
-                warn!("unable to flush pid file: {error}");
-                last_error = error;
-            }
-            continue;
-        }
-
-        break;
-    }
-}
-
-async fn remove_pid_file(memospot_data: &Path) {
-    let pid_file = memospot_data.join("memos.pid");
-    let time_start = tokio::time::Instant::now();
-    let timeout = tokio::time::Duration::from_secs(5);
-
-    let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
-    let mut last_error: String = "".into();
-    loop {
-        interval.tick().await;
-        if time_start.elapsed() > timeout {
-            warn!("timed out after 5 seconds while trying to remove pid file");
-            break;
-        }
-
-        if let Err(e) = tokio::fs::remove_file(&pid_file).await {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                debug!("pid file already gone");
-                break;
-            }
-            let error = e.to_string();
-            if last_error != error {
-                warn!("unable to remove pid file: {error}");
-                last_error = error;
-            }
-            continue;
-        }
-        debug!("pid file removed");
-        break;
     }
 }
 
