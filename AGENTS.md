@@ -30,6 +30,7 @@ When sources disagree: specs for intent, code/config for current behavior, this 
 - Do NOT add general product or user-facing documentation to the docs/ folder — `docs/` holds only redirects to the separate `memospot.github.io` repository plus `docs/CODING_STANDARDS.md`, `docs/SECURITY.md`, `docs/adr/*.md`, and future `docs/GLOSSARY.md` when created per the Specs gate.
 - When running long commands (e.g. `just test`) be patient and never kill them via PID. Rust lock contention can slow execution — this is expected.
 - Tests and features must support Linux, macOS, and Windows unless the feature is explicitly OS-specific.
+- Tests must synchronize on deterministic signals (a `Notify`, channel, or gate from the harness), never on bounded busy-wait loops like `for _ in 0..N { yield_now().await }` that fall through silently when exhausted: under CI load the awaited task may never be scheduled within the bound, so the test proceeds as if it had and fails later with a misleading assertion. Bound every wait with a timeout that fails loudly.
 - Prefer deep interface and integration coverage through public seams; keep unit tests only for pure domain logic. Rust integration lives in `crates/<name>/tests/` exercising the crate public API with real temp dirs; Tauri-command integration stays in the `memospot` package via `MockRuntime` as in `crates/memospot/src/cmd/tests.rs`; TypeScript integration exercises real logic and mocks only at the system boundary.
 
 ## Coding Standards

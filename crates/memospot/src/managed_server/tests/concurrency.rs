@@ -20,17 +20,7 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
     let first = tokio::spawn(async move {
         server_first.stop().await;
     });
-    for _ in 0..10_000 {
-        if harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "terminate_pid:4242")
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_for_terminate_start(&harness_).await;
     let server_second = server.clone();
     let second = tokio::spawn(async move {
         server_second.stop().await;
@@ -175,17 +165,7 @@ async fn migration_panic_does_not_block_stop() {
         let config = Config::default();
         server_start.start(&config).await
     });
-    for _ in 0..10_000 {
-        if harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "migrate")
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_for_migration_start(&harness_).await;
 
     // WHEN the start task unwinds THEN the panic surfaces as a join error
     let start_result = start_handle.await;
@@ -304,17 +284,7 @@ async fn concurrent_starts_spawn_once() {
         let config = Config::default();
         server_first.start(&config).await
     });
-    for _ in 0..10_000 {
-        if harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "spawn")
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_for_spawn_start(&harness_).await;
     let server_second = server.clone();
     let second = tokio::spawn(async move {
         let config = Config::default();
@@ -352,17 +322,7 @@ async fn interrupted_stop_restores_claim_so_retry_completes() {
     let first = tokio::spawn(async move {
         server_.stop().await;
     });
-    for _ in 0..10_000 {
-        if harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "terminate_pid:4242")
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    wait_for_terminate_start(&harness_).await;
 
     // WHEN the first stop is aborted mid-sequence THEN its claim
     // drops unfinished and the PID file survives for the retry
