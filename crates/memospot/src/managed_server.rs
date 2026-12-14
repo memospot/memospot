@@ -12,7 +12,6 @@ use crate::runtime_config::RuntimeContext;
 use crate::sqlite;
 use anyhow::{Result, anyhow};
 use config::Config;
-use homedir::HomeDirExt;
 #[cfg(unix)]
 use log::info;
 use log::{debug, warn};
@@ -21,7 +20,7 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
@@ -631,8 +630,9 @@ fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
     if let Some(working_dir) = &runtime.memos.working_dir
         && !working_dir.trim().is_empty()
     {
-        match Path::new(working_dir).expand_home() {
-            Ok(expanded) => match PathResolver::from_env().absolute(expanded) {
+        let resolver = PathResolver::from_env();
+        match resolver.expand_home(working_dir) {
+            Ok(expanded) => match resolver.absolute(expanded) {
                 Ok(absolute) => search_paths.push(absolute),
                 Err(error) => warn!("failed to resolve Memos working directory: {error}"),
             },

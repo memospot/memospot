@@ -32,7 +32,6 @@ use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
 use crate::updater;
 use config::{Config, Memos};
 use dialog::*;
-use homedir::HomeDirExt;
 use log::{debug, info, warn};
 use std::env;
 use std::env::consts::OS;
@@ -316,19 +315,18 @@ fn memos_data_dir(memos: &Memos, memospot_data: &Path) -> Result<PathBuf, Startu
         return Ok(memospot_data.to_path_buf());
     }
 
-    let expanded_path = match PathBuf::from(data_str).expand_home() {
+    let resolver = PathResolver::from_env();
+    let expanded_path = match resolver.expand_home(data_str) {
         Ok(path) => path,
         Err(error) => {
             warn!("failed to expand the Memos data directory: {error}");
             return Ok(memospot_data.to_path_buf());
         }
     };
-    let path = PathResolver::from_env()
-        .absolute(expanded_path)
-        .unwrap_or_else(|error| {
-            warn!("failed to resolve the Memos data directory: {error}");
-            memospot_data.to_path_buf()
-        });
+    let path = resolver.absolute(expanded_path).unwrap_or_else(|error| {
+        warn!("failed to resolve the Memos data directory: {error}");
+        memospot_data.to_path_buf()
+    });
     if path.exists() && path.is_dir() {
         return Ok(path);
     }
@@ -425,6 +423,8 @@ fn find_memos(
         }
     }
 
+    let resolver = PathResolver::from_env();
+
     let mut search_paths: Vec<PathBuf> =
         Vec::from([memospot_cwd.to_path_buf(), memospot_data.to_path_buf()]);
 
@@ -444,7 +444,7 @@ fn find_memos(
         "linux" => {
             search_paths.push(PathBuf::from("/usr/bin"));
             search_paths.push(PathBuf::from("/usr/local/bin"));
-            match PathBuf::from("~/.local/bin").expand_home() {
+            match resolver.expand_home("~/.local/bin") {
                 Ok(path) => search_paths.push(path),
                 Err(error) => warn!("failed to expand the local binary directory: {error}"),
             }
