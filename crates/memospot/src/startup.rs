@@ -402,24 +402,12 @@ fn find_memos(
     }
 
     // Prefer path from the configuration file if it's valid.
-    if let Some(binary_path) = &memos.binary_path {
-        let yaml_bin = binary_path.as_str().trim();
-        if !yaml_bin.is_empty() {
-            match Path::new(yaml_bin).expand_home() {
-                Ok(expanded_path) => {
-                    let path = PathResolver::from_env()
-                        .absolute(expanded_path)
-                        .unwrap_or_else(|error| {
-                            warn!("failed to resolve the Memos binary path: {error}");
-                            PathBuf::new()
-                        });
-                    if path.exists() && path.is_file() {
-                        return Ok(path);
-                    }
-                }
-                Err(error) => warn!("failed to expand the Memos binary path: {error}"),
-            }
-        }
+    if let Some(path) =
+        PathResolver::from_env().configured_binary_path(memos.binary_path.as_deref())
+        && path.exists()
+        && path.is_file()
+    {
+        return Ok(path);
     }
 
     let mut search_paths: Vec<PathBuf> =
@@ -618,6 +606,35 @@ mod tests {
             unmanaged_responder_port: None,
         };
         assert_eq!(plan, expected);
+    }
+
+    #[test]
+    fn configured_binary_path_resolves_like_recovery() {
+        // GIVEN a configured binary path padded with whitespace and a
+        // redundant segment, pointing at an existing file
+        let fixture = fixture();
+        let custom = fixture.dir.path().join("custom-memos");
+        fs::write(&custom, b"custom").expect("custom binary");
+        let padded = format!(
+            "  {}  ",
+            fixture
+                .dir
+                .path()
+                .join("sub")
+                .join("..")
+                .join("custom-memos")
+                .display()
+        );
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(padded);
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN the plan uses the trimmed, absolutized configured binary,
+        // the same resolution recovery applies to previous settings
+        assert_eq!(plan.runtime.paths.memos_bin, custom);
     }
 
     #[test]

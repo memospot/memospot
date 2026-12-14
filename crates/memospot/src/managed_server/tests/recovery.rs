@@ -203,8 +203,9 @@ fn recover_unterminable_verified_orphan_blocks_and_preserves_pid_file() {
 
 #[test]
 fn recover_passes_expected_binary_from_previous_settings() {
-    // GIVEN previous-run settings naming a custom Memos binary and a
-    // recorded process that is no longer running
+    // GIVEN previous-run settings naming a custom Memos binary with
+    // surrounding whitespace and a redundant segment, and a recorded
+    // process that is no longer running
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242").expect("pid file");
@@ -215,13 +216,22 @@ fn recover_passes_expected_binary_from_previous_settings() {
         .expect("outcome lock") = TerminationOutcome::NotRunning;
     let server = unbound(&harness_, false);
     let custom_binary = dir.path().join("custom-memos");
+    let padded = format!(
+        "  {}  ",
+        dir.path()
+            .join("sub")
+            .join("..")
+            .join("custom-memos")
+            .display()
+    );
     let previous = Memos {
-        binary_path: Some(custom_binary.to_string_lossy().to_string()),
+        binary_path: Some(padded),
         ..previous_memos()
     };
 
     // WHEN recovery runs THEN termination receives that binary as
-    // the expected executable for the legacy record
+    // the expected executable for the legacy record, the same
+    // resolution startup applies to a configured path
     let outcome = server.recover_orphaned(&previous);
 
     assert_eq!(outcome, RecoveryOutcome::Clear);
