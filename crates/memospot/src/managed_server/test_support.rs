@@ -41,6 +41,7 @@ pub(crate) struct FakeState {
     migrate_started: tokio::sync::Notify,
     pub(super) migrate_panics: Mutex<bool>,
     pub(super) terminate_gate: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    terminate_started: tokio::sync::Notify,
 }
 
 impl FakeState {
@@ -142,6 +143,7 @@ impl ProcessPort for FakeProcessPort {
         expected_binary: Option<&Path>,
     ) -> TerminationFuture<'_> {
         self.state.record(format!("terminate_pid:{}", identity.pid));
+        self.state.terminate_started.notify_one();
         self.state
             .terminated_identities
             .lock()
@@ -257,6 +259,17 @@ pub(super) async fn wait_for_spawn_start(harness_: &Harness) {
     )
     .await
     .expect("spawn should start within the timeout");
+}
+
+/// Wait for the next termination attempt to start. Bounded so a missing
+/// attempt fails the test instead of hanging it.
+pub(super) async fn wait_for_terminate_start(harness_: &Harness) {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        harness_.state.terminate_started.notified(),
+    )
+    .await
+    .expect("termination should start within the timeout");
 }
 
 /// Poll `future` exactly once and return that poll's result.
