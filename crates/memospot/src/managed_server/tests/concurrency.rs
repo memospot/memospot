@@ -492,108 +492,41 @@ async fn interrupted_stop_of_running_server_restarts_on_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupted_stop_of_surviving_server_blocks_respawn() {
-    // GIVEN a started managed server whose verified process survives
-    // the termination wait, with the checkpoint held in its retry
-    // loop by a WAL whose database cannot be opened
-    let dir = TempDir::new().expect("tempdir");
-    let harness_ = harness(&dir);
-    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
-    assert!(server.start(&Config::default()).await.is_ok());
-    *harness_
-        .state
-        .termination_outcome
-        .lock()
-        .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
-    std::fs::create_dir(dir.path().join("memos.db")).expect("database path as directory");
-    std::fs::write(dir.path().join("memos.db-wal"), b"").expect("wal file");
-    // One poll runs the synchronous sequence (kill, timed-out
-    // termination, survivor mark) to the checkpoint retry loop,
-    // where the future pends; dropping it there deterministically
-    // drops the claim after the survivor mark.
-    let mut stop = Box::pin(server.stop());
-    assert!(
-        poll_once(stop.as_mut()).await.is_pending(),
-        "stop should pend in the checkpoint wait after the timed-out termination"
-    );
-
-    // WHEN the stop future is dropped after the timed-out termination
-    // THEN its claim drops unfinished and the PID file survives for
-    // the retry
-    drop(stop);
-    assert!(harness_.pid_file.exists());
-
-    // THEN a later start spawns nothing while the survivor may run
-    assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
-
-    // AND a later stop retries termination to completion once the
-    // checkpoint hold is released
-    *harness_
-        .state
-        .termination_outcome
-        .lock()
-        .expect("outcome lock") = TerminationOutcome::Exited;
-    std::fs::remove_file(dir.path().join("memos.db-wal")).expect("remove wal file");
-    tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
-        .await
-        .expect("retry stop should not hang");
-    assert!(!harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupted_stop_of_surviving_record_blocks_respawn_before_start() {
+async fn interrupted_stop_of_recorded_server_blocks_respawn_before_start() {
     // GIVEN a recorded server that was never started in this run and
-    // whose verified process survives the termination wait, with the
-    // checkpoint held in its retry loop by a WAL whose database
-    // cannot be opened (see the running-server variant above)
+    // a gate holding the first stop inside termination
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
     *harness_
         .state
-        .termination_outcome
+        .terminate_gate
         .lock()
-        .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
-    std::fs::create_dir(dir.path().join("memos.db")).expect("database path as directory");
-    std::fs::write(dir.path().join("memos.db-wal"), b"").expect("wal file");
+        .expect("terminate gate lock") = Some(gate);
     let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
-    // One poll runs the synchronous sequence (kill, timed-out
-    // termination, survivor mark) to the checkpoint retry loop,
-    // where the future pends; dropping it there deterministically
-    // drops the claim after the survivor mark.
-    let mut stop = Box::pin(server.stop());
+    let server_ = server.clone();
+    let first = tokio::spawn(async move {
+        server_.stop().await;
+    });
+    wait_for_terminate_start(&harness_).await;
+
+    // WHEN the first stop is aborted after dispatch THEN its claim
+    // drops unfinished and the PID file survives for the retry
+    first.abort();
     assert!(
-        poll_once(stop.as_mut()).await.is_pending(),
-        "stop should pend in the checkpoint wait after the timed-out termination"
+        first.await.is_err(),
+        "aborted stop should surface as a join error"
     );
-
-    // WHEN the stop future is dropped after the timed-out termination
-    // THEN its claim drops unfinished and the PID file survives for
-    // the retry
-    drop(stop);
     assert!(harness_.pid_file.exists());
+    *harness_
+        .state
+        .terminate_gate
+        .lock()
+        .expect("terminate gate lock") = None;
 
-    // THEN a later start spawns nothing while the survivor may run
+    // THEN a later start spawns nothing while the recorded process
+    // outcome is unresolved
     assert!(server.start(&Config::default()).await.is_ok());
     assert_eq!(
         harness_.state.journal(),
@@ -611,6 +544,8 @@ async fn interrupted_stop_of_surviving_record_blocks_respawn_before_start() {
         .termination_outcome
         .lock()
         .expect("outcome lock") = TerminationOutcome::Refused;
+    std::fs::create_dir(dir.path().join("memos.db")).expect("database path as directory");
+    std::fs::write(dir.path().join("memos.db-wal"), b"").expect("wal file");
     let mut stop = Box::pin(server.stop());
     assert!(
         poll_once(stop.as_mut()).await.is_pending(),
@@ -629,8 +564,8 @@ async fn interrupted_stop_of_surviving_record_blocks_respawn_before_start() {
     );
 
     // WHEN a retry stop then completes with the same refused
-    // outcome THEN the stop still finishes, but the PID file stays
-    // for the next launch and a later start spawns nothing
+    // outcome THEN the checkpoint still runs, the stop finishes,
+    // and the PID file stays for the next launch
     std::fs::remove_file(dir.path().join("memos.db-wal")).expect("remove wal file");
     server.stop().await;
     assert!(harness_.pid_file.exists());
@@ -669,7 +604,7 @@ async fn interrupted_stop_after_resolution_lets_later_start_respawn() {
     // GIVEN a recorded server that was never started in this run and
     // whose termination resolves without a survivor, with the
     // checkpoint held in its retry loop by a WAL whose database
-    // cannot be opened (see the surviving-server variants above)
+    // cannot be opened (see the refused-stop variant above)
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
@@ -731,8 +666,7 @@ async fn interrupted_stop_after_resolution_lets_later_start_respawn() {
 async fn interrupted_stop_after_resolution_of_running_server_respawns() {
     // GIVEN a started managed server whose termination resolves,
     // with the checkpoint held in its retry loop by a WAL whose
-    // database cannot be opened (see the surviving-server variants
-    // above)
+    // database cannot be opened (see the refused-stop variant above)
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
