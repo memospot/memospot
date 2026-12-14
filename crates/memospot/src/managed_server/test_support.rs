@@ -2,14 +2,14 @@
 
 use crate::managed_server::{
     BoundManagedMemosServer, ManagedMemosServer, MigrationPort, PingPort, PortFuture,
-    ProcessIdentity, ProcessPort, SpawnSpec,
+    ProcessIdentity, ProcessPort, SpawnSpec, TerminationFuture, TerminationOutcome,
 };
 use crate::remote::ServerTarget;
 use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
 use config::{Config, Memos};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -28,6 +28,8 @@ pub(crate) struct FakeState {
     journal: Mutex<Vec<String>>,
     pub(super) spawn_results: Mutex<VecDeque<anyhow::Result<ProcessIdentity>>>,
     pub(super) terminated_identities: Mutex<Vec<ProcessIdentity>>,
+    pub(super) terminated_expected_binaries: Mutex<Vec<Option<PathBuf>>>,
+    pub(super) termination_outcome: Mutex<TerminationOutcome>,
     pub(super) specs: Mutex<Vec<CapturedSpawn>>,
     pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
     pub(super) pid_existed_during_terminate: Mutex<Option<bool>>,
@@ -134,13 +136,28 @@ impl ProcessPort for FakeProcessPort {
         }
     }
 
-    fn terminate_pid(&self, identity: ProcessIdentity) -> PortFuture<'_> {
+    fn terminate_pid(
+        &self,
+        identity: ProcessIdentity,
+        expected_binary: Option<&Path>,
+    ) -> TerminationFuture<'_> {
         self.state.record(format!("terminate_pid:{}", identity.pid));
         self.state
             .terminated_identities
             .lock()
             .expect("terminated lock")
             .push(identity);
+        self.state
+            .terminated_expected_binaries
+            .lock()
+            .expect("expected binaries lock")
+            .push(expected_binary.map(Path::to_path_buf));
+        let outcome = self
+            .state
+            .termination_outcome
+            .lock()
+            .expect("termination outcome lock")
+            .clone();
         if let Some(path) = self
             .state
             .pid_file_to_observe
@@ -164,6 +181,7 @@ impl ProcessPort for FakeProcessPort {
             if let Some(gate) = terminate_gate {
                 gate.wait().await;
             }
+            outcome
         })
     }
 }

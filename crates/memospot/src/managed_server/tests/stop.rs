@@ -1,3 +1,4 @@
+use crate::managed_server::TerminationOutcome;
 use crate::managed_server::test_support::*;
 use crate::remote::ServerTarget;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
@@ -239,6 +240,37 @@ async fn stop_passes_recorded_identity_to_termination() {
         vec![spawned_identity(4242)]
     );
     assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test]
+async fn stop_with_unterminable_server_keeps_pid_file() {
+    // GIVEN a PID file whose matching server survives the
+    // termination wait
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN the sequence runs but the PID file stays
+    // in place for the next launch to recover or block on
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string()
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+        "4242 1700000000"
+    );
 }
 
 #[tokio::test]

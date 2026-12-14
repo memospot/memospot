@@ -12,10 +12,10 @@ use crate::memos_log;
 use crate::runtime_config::RuntimePaths;
 use anyhow::Result;
 use config::Config;
-use log::{debug, warn};
+use log::warn;
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 use sysinfo::{Pid, ProcessStatus, System};
@@ -42,29 +42,62 @@ pub(crate) type PortFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// epoch, captured right after spawn. `None` marks a legacy record
 /// (a PID file written before identities were recorded, or a capture
 /// that found no process): termination then falls back to checking
-/// that the live executable is the Memos server binary.
+/// that the live executable is the Memos server binary or the
+/// expected binary supplied by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProcessIdentity {
     pub pid: u32,
     pub start_time: Option<u64>,
 }
 
+/// How a termination attempt ended.
+///
+/// Callers own the response to each outcome: logging, and — during
+/// orphan recovery — whether startup may proceed. `TimedOut` is the
+/// only outcome that proves a verified orphan is still running: it is
+/// returned only after the live process matched the recorded identity
+/// (by recorded start time, or by the legacy executable check) and
+/// stayed alive past the bounded wait. `Refused` proves nothing about
+/// ownership: the live process did not match, or its identity could
+/// not be inspected at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TerminationOutcome {
+    /// The process exited, or was already dead (including zombie).
+    #[default]
+    Exited,
+    /// No process holds the recorded PID.
+    NotRunning,
+    /// The live process does not match the recorded identity, or its
+    /// identity could not be inspected; nothing was killed.
+    Refused,
+    /// A matching process was still alive when the wait timed out.
+    /// Carries the live executable when it could be read.
+    TimedOut { executable: Option<PathBuf> },
+}
+
+pub(crate) type TerminationFuture<'a> =
+    Pin<Box<dyn Future<Output = TerminationOutcome> + Send + 'a>>;
+
 /// Process operations the lifecycle depends on.
 ///
 /// `terminate_pid` is the single explicit termination operation:
 /// callers may rely on it ending the process when the live process
 /// still matches the recorded identity and returning only after exit
-/// or a bounded timeout, after which production warns and returns
-/// anyway. When the live process does not match the recorded
-/// identity — the recorded PID was recycled by another process — it
-/// warns and returns without killing. It never merely waits on a
-/// live process. The production adapter sends the kill and polls for
-/// exit; the test fake records the call instead of touching a real
-/// process.
+/// or a bounded timeout with the outcome in [`TerminationOutcome`].
+/// It never merely waits on a live process. The production adapter
+/// sends the kill and polls for exit; the test fake records the call
+/// and returns a configured outcome instead of touching a real
+/// process. `expected_binary` is the Memos executable the recorded
+/// process is expected to run; it only widens the legacy check for
+/// records without a start time.
 pub(crate) trait ProcessPort: Send + Sync {
     fn spawn(&self, spec: &SpawnSpec) -> Result<ProcessIdentity>;
     fn kill_children(&self);
-    fn terminate_pid(&self, identity: ProcessIdentity) -> PortFuture<'_>;
+    fn terminate_pid(
+        &self,
+        identity: ProcessIdentity,
+        expected_binary: Option<&Path>,
+    ) -> TerminationFuture<'_>;
 }
 
 /// Reachability probe for orphan recovery.
@@ -129,7 +162,12 @@ impl ProcessPort for ProductionProcessPort {
         sidecar::kill_children();
     }
 
-    fn terminate_pid(&self, identity: ProcessIdentity) -> PortFuture<'_> {
+    fn terminate_pid(
+        &self,
+        identity: ProcessIdentity,
+        expected_binary: Option<&Path>,
+    ) -> TerminationFuture<'_> {
+        let expected_binary_ = expected_binary.map(Path::to_path_buf);
         Box::pin(async move {
             let pid = Pid::from_u32(identity.pid);
             let timeout = Duration::from_secs(5);
@@ -142,63 +180,72 @@ impl ProcessPort for ProductionProcessPort {
             let mut sys = match System::new() {
                 Ok(sys) => sys,
                 Err(e) => {
+                    // Ownership cannot be inspected, let alone
+                    // verified; the caller only sees the refusal, so
+                    // the cause is logged here.
                     warn!(
-                        "unable to initialize system information: {e}. Unable to terminate pid {pid}"
+                        "unable to initialize system information: {e}. \
+                         Unable to terminate pid {pid}"
                     );
-                    return;
+                    return TerminationOutcome::Refused;
                 }
             };
             let mut kill_sent = false;
             let mut kill_failure_warned = false;
+            let mut matched_executable: Option<PathBuf> = None;
             let mut interval = tokio::time::interval(Duration::from_millis(50));
             loop {
                 interval.tick().await;
-                if time_start.elapsed() > timeout {
-                    warn!("timed out after {timeout:?} terminating pid {pid}");
-                    break;
-                }
-
                 sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
                 match sys.process(pid) {
                     None => {
-                        if kill_sent {
-                            let elapsed = time_start.elapsed().as_millis();
-                            warn!("terminated pid {pid} after {elapsed} ms");
+                        return if kill_sent {
+                            TerminationOutcome::Exited
                         } else {
-                            debug!("pid {pid} is not running anymore");
-                        }
-                        break;
+                            TerminationOutcome::NotRunning
+                        };
                     }
                     Some(process) => match process.status() {
                         ProcessStatus::Zombie | ProcessStatus::Dead => {
-                            if kill_sent {
-                                let elapsed = time_start.elapsed().as_millis();
-                                warn!("terminated pid {pid} after {elapsed} ms");
-                            }
-                            break;
+                            return TerminationOutcome::Exited;
                         }
-                        _ if !process_matches(process, &identity) => {
-                            if kill_sent {
-                                let elapsed = time_start.elapsed().as_millis();
-                                warn!("terminated pid {pid} after {elapsed} ms");
+                        _ if !process_matches(
+                            process,
+                            &identity,
+                            expected_binary_.as_deref(),
+                        ) =>
+                        {
+                            // A mismatch after a sent kill means the
+                            // recorded process exited and its PID was
+                            // recycled mid-poll; before any kill it
+                            // means the live process is not ours.
+                            return if kill_sent {
+                                TerminationOutcome::Exited
                             } else {
-                                warn!(
-                                    "refusing to terminate pid {pid}: process does \
-                                     not match the recorded Memos server identity"
-                                );
-                            }
-                            break;
+                                TerminationOutcome::Refused
+                            };
                         }
-                        _ if !kill_sent => {
-                            if process.kill() {
-                                kill_sent = true;
-                            } else if !kill_failure_warned {
-                                kill_failure_warned = true;
-                                warn!("unable to kill pid {pid}");
+                        _ => {
+                            matched_executable =
+                                process.exe().map(Path::to_path_buf).or(matched_executable);
+                            if !kill_sent {
+                                if process.kill() {
+                                    kill_sent = true;
+                                } else if !kill_failure_warned {
+                                    kill_failure_warned = true;
+                                    warn!("unable to kill pid {pid}");
+                                }
                             }
                         }
-                        _ => {}
                     },
+                }
+                // The timeout is judged only after a fresh snapshot:
+                // a process that exited during the last poll interval
+                // is reported as exited above, never as timed out.
+                if time_start.elapsed() > timeout {
+                    return TerminationOutcome::TimedOut {
+                        executable: matched_executable,
+                    };
                 }
             }
         })
@@ -220,12 +267,43 @@ fn capture_start_time(pid: u32) -> Option<u64> {
 /// Whether a live process is the process a recorded identity refers
 /// to. With a recorded start time, the live start time must match
 /// exactly. Without one (legacy PID file), the live executable must
-/// be the Memos server binary; an unreadable executable never
-/// matches.
-fn process_matches(process: &sysinfo::Process, identity: &ProcessIdentity) -> bool {
+/// be the Memos server binary or match the expected binary from the
+/// previous run's settings, which covers custom `binary_path` names;
+/// an unreadable executable never matches.
+fn process_matches(
+    process: &sysinfo::Process,
+    identity: &ProcessIdentity,
+    expected_binary: Option<&Path>,
+) -> bool {
     match identity.start_time {
         Some(start_time) => process.start_time() == start_time,
-        None => process.exe().is_some_and(is_memos_executable),
+        None => process.exe().is_some_and(|exe| {
+            is_memos_executable(exe)
+                || expected_binary
+                    .is_some_and(|expected| executable_matches_expected(exe, expected))
+        }),
+    }
+}
+
+/// Whether a live executable is the expected binary: the same
+/// path, or the same file after resolving links. A binary that was
+/// replaced on disk reports a ` (deleted)` suffix on Linux, which
+/// is stripped before comparing. The file name alone never proves
+/// ownership: another directory may hold an unrelated binary that
+/// happens to share the configured name.
+fn executable_matches_expected(exe: &Path, expected: &Path) -> bool {
+    let exe = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(" (deleted)"))
+        .map(|stripped| exe.with_file_name(stripped))
+        .unwrap_or_else(|| exe.to_path_buf());
+    if exe == expected {
+        return true;
+    }
+    match (std::fs::canonicalize(&exe), std::fs::canonicalize(expected)) {
+        (Ok(exe), Ok(expected)) => exe == expected,
+        _ => false,
     }
 }
 
@@ -262,7 +340,10 @@ impl PingPort for ProductionPingPort {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProcessIdentity, ProcessPort, ProductionProcessPort, capture_start_time};
+    use super::{
+        ProcessIdentity, ProcessPort, ProductionProcessPort, TerminationOutcome,
+        capture_start_time,
+    };
     use std::time::Duration;
 
     fn missing_identity() -> ProcessIdentity {
@@ -275,13 +356,15 @@ mod tests {
     #[tokio::test]
     async fn terminate_pid_returns_promptly_for_missing_pid() {
         // GIVEN a PID that is not running
-        // WHEN termination runs THEN it returns instead of timing out
-        tokio::time::timeout(
+        // WHEN termination runs THEN it reports not running instead
+        // of timing out
+        let outcome = tokio::time::timeout(
             Duration::from_secs(2),
-            ProductionProcessPort.terminate_pid(missing_identity()),
+            ProductionProcessPort.terminate_pid(missing_identity(), None),
         )
         .await
         .expect("missing PID should return promptly");
+        assert_eq!(outcome, TerminationOutcome::NotRunning);
     }
 
     #[cfg(unix)]
@@ -323,12 +406,15 @@ mod tests {
         // WHEN termination runs THEN the child is killed, not merely waited on
         let termination = tokio::time::timeout(
             Duration::from_secs(5),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let exited_on_return = child.try_wait().expect("poll sleep").is_some();
         assert_killed(&mut child).await;
-        termination.expect("termination should finish well before the timeout");
+        assert_eq!(
+            termination.expect("termination should finish well before the timeout"),
+            TerminationOutcome::Exited
+        );
         assert!(
             exited_on_return,
             "termination must return only after the child has exited"
@@ -352,13 +438,16 @@ mod tests {
         // unrelated process is left running
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let still_running = child.try_wait().expect("poll sleep").is_none();
         let _ = child.kill();
         let _ = child.wait();
-        result.expect("mismatched identity should return promptly");
+        assert_eq!(
+            result.expect("mismatched identity should return promptly"),
+            TerminationOutcome::Refused
+        );
         assert!(still_running, "unrelated process must not be killed");
     }
 
@@ -377,13 +466,16 @@ mod tests {
         // unrelated process is left running
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let still_running = child.try_wait().expect("poll sleep").is_none();
         let _ = child.kill();
         let _ = child.wait();
-        result.expect("legacy identity should return promptly");
+        assert_eq!(
+            result.expect("legacy identity should return promptly"),
+            TerminationOutcome::Refused
+        );
         assert!(still_running, "unrelated process must not be killed");
     }
 
@@ -433,12 +525,15 @@ mod tests {
         // WHEN termination runs THEN the child is killed
         let termination = tokio::time::timeout(
             Duration::from_secs(5),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let exited_on_return = child.try_wait().expect("poll child").is_some();
         assert_killed(&mut child).await;
-        termination.expect("termination should finish well before the timeout");
+        assert_eq!(
+            termination.expect("termination should finish well before the timeout"),
+            TerminationOutcome::Exited
+        );
         assert!(
             exited_on_return,
             "termination must return only after the child has exited"
@@ -463,12 +558,15 @@ mod tests {
         // WHEN termination runs THEN the child is killed
         let termination = tokio::time::timeout(
             Duration::from_secs(5),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let exited_on_return = child.try_wait().expect("poll child").is_some();
         assert_killed(&mut child).await;
-        termination.expect("termination should finish well before the timeout");
+        assert_eq!(
+            termination.expect("termination should finish well before the timeout"),
+            TerminationOutcome::Exited
+        );
         assert!(
             exited_on_return,
             "termination must return only after the child has exited"
@@ -490,13 +588,109 @@ mod tests {
         // unrelated process is left running
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            ProductionProcessPort.terminate_pid(identity),
+            ProductionProcessPort.terminate_pid(identity, None),
         )
         .await;
         let still_running = child.try_wait().expect("poll child").is_none();
         let _ = child.kill();
         let _ = child.wait();
-        result.expect("legacy identity should return promptly");
+        assert_eq!(
+            result.expect("legacy identity should return promptly"),
+            TerminationOutcome::Refused
+        );
+        assert!(still_running, "unrelated process must not be killed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_pid_without_recorded_identity_kills_expected_binary_process() {
+        // GIVEN a live process running from a custom-named executable
+        // that the previous run's settings name as the Memos binary,
+        // and a legacy identity carrying no start time
+        let (dir, mut child) = spawn_named_sleep("custom-memos-server");
+        let expected = dir.path().join("custom-memos-server");
+        let identity = ProcessIdentity {
+            pid: child.id(),
+            start_time: None,
+        };
+
+        // WHEN termination runs with that expected binary THEN the
+        // child is killed
+        let termination = tokio::time::timeout(
+            Duration::from_secs(5),
+            ProductionProcessPort.terminate_pid(identity, Some(&expected)),
+        )
+        .await;
+        let exited_on_return = child.try_wait().expect("poll child").is_some();
+        assert_killed(&mut child).await;
+        assert_eq!(
+            termination.expect("termination should finish well before the timeout"),
+            TerminationOutcome::Exited
+        );
+        assert!(
+            exited_on_return,
+            "termination must return only after the child has exited"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_pid_without_recorded_identity_skips_same_named_process_elsewhere() {
+        // GIVEN a live process whose executable shares the expected
+        // binary's file name but lives in a different directory, and
+        // a legacy identity carrying no start time
+        let (_dir, mut child) = spawn_named_sleep("custom-memos-server");
+        let other_dir = tempfile::TempDir::new().expect("tempdir");
+        let expected = other_dir.path().join("custom-memos-server");
+        let identity = ProcessIdentity {
+            pid: child.id(),
+            start_time: None,
+        };
+
+        // WHEN termination runs THEN it refuses: the name alone does
+        // not prove the process is the configured binary
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            ProductionProcessPort.terminate_pid(identity, Some(&expected)),
+        )
+        .await;
+        let still_running = child.try_wait().expect("poll sleep").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            result.expect("legacy identity should return promptly"),
+            TerminationOutcome::Refused
+        );
+        assert!(still_running, "unrelated process must not be killed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_pid_without_recorded_identity_skips_process_outside_expected_binary() {
+        // GIVEN a live process running from a custom-named executable
+        // that matches neither the Memos name nor the expected binary
+        // from the previous run's settings, and a legacy identity
+        let (dir, mut child) = spawn_named_sleep("custom-memos-server");
+        let expected = dir.path().join("other-server");
+        let identity = ProcessIdentity {
+            pid: child.id(),
+            start_time: None,
+        };
+
+        // WHEN termination runs THEN it refuses and the process is
+        // left running
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            ProductionProcessPort.terminate_pid(identity, Some(&expected)),
+        )
+        .await;
+        let still_running = child.try_wait().expect("poll sleep").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            result.expect("legacy identity should return promptly"),
+            TerminationOutcome::Refused
+        );
         assert!(still_running, "unrelated process must not be killed");
     }
 }

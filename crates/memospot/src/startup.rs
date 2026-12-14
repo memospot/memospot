@@ -7,7 +7,9 @@
 //!
 //! Ordering invariants the caller must not reorder:
 //! - orphaned-server recovery runs before port resolution, with the
-//!   effective settings (including debug overrides),
+//!   effective settings (including debug overrides); a blocked
+//!   recovery aborts resolution only once the resolved target is
+//!   known to be managed,
 //! - the resolved port is persisted into the current configuration only
 //!   when `is_debug` is false; debug overrides never reach the file,
 //! - `initial_config` is cloned from the loaded configuration before any
@@ -21,6 +23,7 @@
 //! search during the plan.
 
 use crate::init::check_writable;
+use crate::managed_server::RecoveryOutcome;
 use crate::paths::PathResolver;
 use crate::remote::{ServerTarget, resolve_server_target};
 #[cfg(any(debug_assertions, test))]
@@ -60,6 +63,15 @@ pub enum StartupError {
     DatabaseFileNotWritable { path: PathBuf, error: String },
     /// No free port is available.
     NoFreePort,
+    /// A verified orphaned Memos server from a previous run is still
+    /// running on the same database and could not be terminated, so
+    /// no second managed server may be spawned.
+    OrphanedServerUnterminable {
+        port: u16,
+        pid: u32,
+        executable: PathBuf,
+        config_path: PathBuf,
+    },
     /// The Memos server binary was not found in any searched location.
     MemosBinaryNotFound,
 }
@@ -75,7 +87,7 @@ type LoadConfig = dyn Fn(&Path) -> Result<Config, StartupError>;
 pub struct Ports {
     pub load_config: Box<LoadConfig>,
     pub find_free_port: Box<dyn Fn(u16) -> Option<u16>>,
-    pub recover_orphaned: Box<dyn Fn(&Memos)>,
+    pub recover_orphaned: Box<dyn Fn(&Memos) -> RecoveryOutcome>,
 }
 
 /// Host-derived values the plan needs but does not produce.
@@ -145,7 +157,7 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
 
     // Cleanup orphaned Memos processes using the effective startup port.
     // Recovery runs here, before port resolution below replaces it.
-    (ports.recover_orphaned)(&effective_memos);
+    let recovery = (ports.recover_orphaned)(&effective_memos);
 
     let preferred_port = effective_memos.port.unwrap_or_default();
     let effective_port =
@@ -158,9 +170,34 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         current_config.memos.port = Some(effective_port);
     }
 
+    let server_target = resolve_server_target(&current_config, effective_port);
+    // Fail closed only for a managed target: a verified orphan that
+    // survived recovery would share its database with the server
+    // about to spawn. Remote and invalid targets spawn no local
+    // server, so the orphan never blocks them. Returning here keeps
+    // the PID file and the configuration file untouched.
+    if let RecoveryOutcome::Blocked {
+        pid,
+        port,
+        executable,
+    } = recovery
+    {
+        if server_target.is_managed() {
+            return Err(StartupError::OrphanedServerUnterminable {
+                port,
+                pid,
+                executable,
+                config_path,
+            });
+        }
+        warn!(
+            "orphaned Memos server (PID: {pid}) could not be terminated, \
+             but no local server will be spawned for this target. Leaving it running…"
+        );
+    }
+
     let memos_data = memos_data_dir(&effective_memos, &memospot_data)?;
     let memos_db_file = database_file(&effective_memos, &memos_data)?;
-    let server_target = resolve_server_target(&current_config, effective_port);
 
     let user_agent = current_config
         .memospot
@@ -454,7 +491,7 @@ mod tests {
         Ports {
             load_config: Box::new(move |_| Ok(config.clone())),
             find_free_port: Box::new(probe),
-            recover_orphaned: Box::new(|_| {}),
+            recover_orphaned: Box::new(|_| RecoveryOutcome::Clear),
         }
     }
 
@@ -639,6 +676,7 @@ mod tests {
                     .lock()
                     .expect("calls lock")
                     .push(format!("recover:{}", memos.port.unwrap_or_default()));
+                RecoveryOutcome::Clear
             }),
         };
 
@@ -663,7 +701,7 @@ mod tests {
                 })
             }),
             find_free_port: Box::new(Some),
-            recover_orphaned: Box::new(|_| {}),
+            recover_orphaned: Box::new(|_| RecoveryOutcome::Clear),
         };
 
         // WHEN startup resolves
@@ -713,6 +751,62 @@ mod tests {
         assert_eq!(
             error,
             StartupError::CustomMemosDataDirectory { path: custom }
+        );
+    }
+
+    fn blocked_ports(config: Config) -> Ports {
+        Ports {
+            load_config: Box::new(move |_| Ok(config.clone())),
+            find_free_port: Box::new(Some),
+            recover_orphaned: Box::new(|_| RecoveryOutcome::Blocked {
+                pid: 4242,
+                port: 5230,
+                executable: PathBuf::from("/opt/memos/custom-memos"),
+            }),
+        }
+    }
+
+    #[test]
+    fn blocked_recovery_aborts_managed_startup() {
+        // GIVEN a verified orphan that survived recovery and a
+        // managed target
+        let fixture = fixture();
+        let ports = blocked_ports(config_with_port(5230));
+
+        // WHEN startup resolves THEN it fails closed with the
+        // orphan's port, PID, executable, and the config path
+        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+
+        assert_eq!(
+            error,
+            StartupError::OrphanedServerUnterminable {
+                port: 5230,
+                pid: 4242,
+                executable: PathBuf::from("/opt/memos/custom-memos"),
+                config_path: fixture.memospot_data.join("memospot.yaml"),
+            }
+        );
+    }
+
+    #[test]
+    fn blocked_recovery_does_not_abort_remote_startup() {
+        // GIVEN a verified orphan that survived recovery and a
+        // remote target, which never spawns a local server
+        let fixture = fixture();
+        let mut config = config_with_port(5230);
+        config.memospot.remote.enabled = Some(true);
+        config.memospot.remote.url = Some("https://example.com".to_string());
+        let ports = blocked_ports(config);
+
+        // WHEN startup resolves THEN the plan still resolves to the
+        // remote target
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::Remote {
+                url: "https://example.com/".to_string()
+            }
         );
     }
 

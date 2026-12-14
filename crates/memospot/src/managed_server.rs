@@ -11,7 +11,7 @@ use crate::paths::PathResolver;
 use crate::runtime_config::RuntimeContext;
 use crate::sqlite;
 use anyhow::{Result, anyhow};
-use config::{Config, Memos};
+use config::Config;
 use homedir::HomeDirExt;
 #[cfg(unix)]
 use log::info;
@@ -22,24 +22,26 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::async_runtime;
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
-use url::Url;
 
 mod adapters;
+mod recovery;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) use adapters::{
+    MigrationPort, PingPort, ProcessIdentity, ProcessPort, SpawnSpec, TerminationOutcome,
+};
 #[cfg(test)]
-pub(crate) use adapters::PortFuture;
-pub(crate) use adapters::{MigrationPort, PingPort, ProcessIdentity, ProcessPort, SpawnSpec};
+pub(crate) use adapters::{PortFuture, TerminationFuture};
 use adapters::{ProductionMigrationPort, ProductionPingPort, ProductionProcessPort};
+pub use recovery::RecoveryOutcome;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LifecycleState {
@@ -278,52 +280,6 @@ impl ManagedMemosServer {
         }
     }
 
-    /// Recover from an unclean previous shutdown.
-    ///
-    /// Synchronous and infallible: failures are logged inside.
-    /// Must be called before port resolution, with the previous run
-    /// effective settings (including debug-only overrides), so the
-    /// probe targets the port the orphaned server actually holds.
-    /// The PID file is deliberately left in place; the next start
-    /// overwrites it and stop removes it.
-    ///
-    /// NOTE: there's a serious bug that prevents the `ExitRequested`
-    /// event from running on macOS when the app is closed via the
-    /// dock context menu.
-    /// See: <https://github.com/tauri-apps/tauri/issues/9198>
-    ///
-    /// This causes Memos to stay as an orphaned process, and it also
-    /// makes the UI hang while Memospot tries to checkpoint a
-    /// database locked by a process it no longer controls.
-    pub fn recover_orphaned(&self, previous_memos: &Memos) {
-        if let Some(identity) = get_recorded_identity(&self.inner.memospot_data) {
-            debug!("unclean shutdown detected");
-            let prev_port = previous_memos.port.unwrap_or_default();
-            let prev_url = format!("http://localhost:{prev_port}/");
-            let Ok(prev_url) = Url::parse(&prev_url) else {
-                return;
-            };
-
-            let ping_ = self.inner.ping.clone();
-            let process_ = self.inner.process.clone();
-            async_runtime::block_on(async move {
-                if ping_.ping(&prev_url, 2_000, "").await {
-                    warn!(
-                        "detected orphaned Memos server (PID: {}). \
-                         Attempting to terminate…",
-                        identity.pid
-                    );
-                    process_.terminate_pid(identity).await;
-
-                    // Give some time for the port to be released.
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    return;
-                }
-                debug!("got no response from {prev_url}. No action taken.");
-            });
-        }
-    }
-
     /// Capture the startup runtime snapshot for start and stop.
     ///
     /// Consumes the unbound handle so recovery-before-bind ordering
@@ -455,7 +411,9 @@ impl BoundManagedMemosServer {
     /// checkpoint, and PID removal — unless that first run is
     /// interrupted before finishing, in which case a later call
     /// re-runs the sequence. Safe to call when start never ran; the
-    /// full sequence still cleans up a stale PID file. No-op for
+    /// full sequence still cleans up a stale PID file — except when
+    /// the recorded server survives termination, where the PID file
+    /// stays for the next launch to recover or block on. No-op for
     /// unmanaged targets.
     pub async fn stop(&self) {
         let runtime = &self.runtime;
@@ -471,13 +429,50 @@ impl BoundManagedMemosServer {
         debug!("shutting down server…");
         self.server.inner.process.kill_children();
 
+        // Shutdown continues on every outcome: a mismatched or
+        // unterminable process is logged and left running while the
+        // checkpoint still runs. Only a timed-out termination keeps
+        // the PID file: the verified server is still running, and
+        // the record is what lets the next launch recover or block
+        // instead of spawning a second server on the same database.
+        let mut server_may_survive = false;
         if let Some(identity) = get_recorded_identity(&runtime.paths.memospot_data) {
-            self.server.inner.process.terminate_pid(identity).await;
+            match self
+                .server
+                .inner
+                .process
+                .terminate_pid(identity, Some(runtime.paths.memos_bin.as_path()))
+                .await
+            {
+                TerminationOutcome::Exited => {
+                    debug!("terminated pid {}", identity.pid);
+                }
+                TerminationOutcome::NotRunning => {
+                    debug!("pid {} is not running anymore", identity.pid);
+                }
+                TerminationOutcome::Refused => {
+                    warn!(
+                        "refusing to terminate pid {}: process does not match \
+                         the recorded Memos server identity",
+                        identity.pid
+                    );
+                }
+                TerminationOutcome::TimedOut { .. } => {
+                    server_may_survive = true;
+                    warn!(
+                        "timed out terminating pid {}. Leaving the PID file \
+                         in place so the next launch can recover it…",
+                        identity.pid
+                    );
+                }
+            }
         }
 
         let db_file = runtime.paths.memos_db_file.as_ref();
         sqlite::wait_checkpoint(db_file).await;
-        remove_pid_file(&runtime.paths.memospot_data).await;
+        if !server_may_survive {
+            remove_pid_file(&runtime.paths.memospot_data).await;
+        }
 
         stopping_claim.finish();
         debug!("server shutdown");

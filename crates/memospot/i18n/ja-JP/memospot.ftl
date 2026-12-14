@@ -95,6 +95,14 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     ログ設定ファイルの書き込みに失敗しました:
     { $file }
+panic-orphaned-server-unterminable = 前回の実行時の Memos サーバーがまだ実行中で、停止できませんでした！
+    ポート: { $port }
+    PID: { $pid }
+    実行ファイル: { $executable }
+    設定: { $config }
+
+    そのプロセスを手動で停止してから、Memospot を再起動してください。
+    同じデータベースで2つ目のサーバーを起動しないよう防止しました。
 panic-portpicker-error = メモをバインドするフリーポートが見つかりませんでした！
 panic-unable-to-create-backup-directory =
     バックアップディレクトリを作成できません！

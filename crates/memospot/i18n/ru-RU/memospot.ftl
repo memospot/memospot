@@ -97,6 +97,14 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Не удалось записать файл конфигурации журнала:
     { $file }
+panic-orphaned-server-unterminable = Сервер Memos из предыдущего запуска всё ещё работает и не может быть остановлен!
+    Порт: { $port }
+    PID: { $pid }
+    Исполняемый файл: { $executable }
+    Конфигурация: { $config }
+
+    Остановите этот процесс вручную и перезапустите Memospot.
+    Запуск второго сервера с той же базой данных был предотвращён.
 panic-portpicker-error = Не удалось найти свободный порт для привязки Memos!
 panic-unable-to-create-backup-directory =
     Не удалось создать каталог резервной копии!

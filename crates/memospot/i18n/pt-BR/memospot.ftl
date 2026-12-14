@@ -97,6 +97,14 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Falha ao gravar o arquivo de configuração de log:
     { $file }
+panic-orphaned-server-unterminable = Um servidor Memos de uma execução anterior ainda está em execução e não pôde ser encerrado!
+    Porta: { $port }
+    PID: { $pid }
+    Executável: { $executable }
+    Configuração: { $config }
+
+    Encerre esse processo manualmente e reinicie o Memospot.
+    A inicialização de um segundo servidor no mesmo banco de dados foi impedida.
 panic-portpicker-error = Falha ao encontrar uma porta livre para o Memos escutar!
 panic-unable-to-create-backup-directory =
     Não foi possível criar o diretório de backup!
