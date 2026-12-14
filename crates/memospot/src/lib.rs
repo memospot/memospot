@@ -165,6 +165,7 @@ pub fn run() {
         current_config,
         updater_due: should_run_updater,
         main_title,
+        unmanaged_responder_port,
     } = plan;
 
     init::set_env_vars(&current_config);
@@ -198,6 +199,15 @@ pub fn run() {
             info!("running in recovery mode for invalid server target `{display}`");
         }
         ServerTarget::Managed { .. } => {}
+    }
+
+    if let Some(prev_port) = unmanaged_responder_port {
+        let new_port = runtime.memos.port.unwrap_or_default();
+        warn_dialog!(fl!(
+            "warn-unmanaged-memos-responder",
+            prev_port = prev_port.to_string(),
+            new_port = new_port.to_string()
+        ));
     }
 
     let windows = &mut tauri_ctx.config_mut().app.windows;

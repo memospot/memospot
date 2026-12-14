@@ -124,6 +124,13 @@ pub struct StartupPlan {
     pub current_config: Config,
     pub updater_due: bool,
     pub main_title: String,
+    /// Previous port with an unmanaged Memos responder, when startup
+    /// will spawn the managed server on a different port.
+    ///
+    /// `Some` only for a managed target whose effective port differs
+    /// from the previous port that answered; the caller owns reporting
+    /// it as a non-blocking warning naming both ports.
+    pub unmanaged_responder_port: Option<u16>,
 }
 
 /// Resolve the startup plan from the host inputs.
@@ -176,24 +183,36 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
     // about to spawn. Remote and invalid targets spawn no local
     // server, so the orphan never blocks them. Returning here keeps
     // the PID file and the configuration file untouched.
-    if let RecoveryOutcome::Blocked {
-        pid,
-        port,
-        executable,
-    } = recovery
-    {
-        if server_target.is_managed() {
-            return Err(StartupError::OrphanedServerUnterminable {
-                port,
-                pid,
-                executable,
-                config_path,
-            });
+    let mut unmanaged_responder_port = None;
+    match recovery {
+        RecoveryOutcome::Blocked {
+            pid,
+            port,
+            executable,
+        } => {
+            if server_target.is_managed() {
+                return Err(StartupError::OrphanedServerUnterminable {
+                    port,
+                    pid,
+                    executable,
+                    config_path,
+                });
+            }
+            warn!(
+                "orphaned Memos server (PID: {pid}) could not be terminated, \
+                 but no local server will be spawned for this target. Leaving it running…"
+            );
         }
-        warn!(
-            "orphaned Memos server (PID: {pid}) could not be terminated, \
-             but no local server will be spawned for this target. Leaving it running…"
-        );
+        RecoveryOutcome::UnmanagedResponder { port: prev_port } => {
+            if server_target.is_managed() && prev_port != 0 && prev_port != effective_port {
+                unmanaged_responder_port = Some(prev_port);
+            } else {
+                debug!(
+                    "unmanaged Memos responder on port {prev_port} needs no warning for this target"
+                );
+            }
+        }
+        RecoveryOutcome::Clear => {}
     }
 
     let memos_data = memos_data_dir(&effective_memos, &memospot_data)?;
@@ -258,6 +277,7 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         current_config,
         updater_due,
         main_title,
+        unmanaged_responder_port,
     })
 }
 
@@ -557,6 +577,7 @@ mod tests {
             current_config,
             updater_due: true,
             main_title: "Memospot".to_string(),
+            unmanaged_responder_port: None,
         };
         assert_eq!(plan, expected);
     }
@@ -594,6 +615,7 @@ mod tests {
             current_config,
             updater_due: true,
             main_title: "Memospot - DEBUG".to_string(),
+            unmanaged_responder_port: None,
         };
         assert_eq!(plan, expected);
     }
@@ -628,6 +650,7 @@ mod tests {
             current_config: config,
             updater_due: false,
             main_title: "Memospot".to_string(),
+            unmanaged_responder_port: None,
         };
         assert_eq!(plan, expected);
     }
@@ -808,6 +831,64 @@ mod tests {
                 url: "https://example.com/".to_string()
             }
         );
+    }
+
+    fn unmanaged_ports(
+        config: Config,
+        probe: impl Fn(u16) -> Option<u16> + Send + 'static,
+    ) -> Ports {
+        Ports {
+            load_config: Box::new(move |_| Ok(config.clone())),
+            find_free_port: Box::new(probe),
+            recover_orphaned: Box::new(|_| RecoveryOutcome::UnmanagedResponder { port: 5230 }),
+        }
+    }
+
+    #[test]
+    fn unmanaged_responder_with_managed_target_preserved_in_plan() {
+        // GIVEN an unmanaged responder on the previous port and a
+        // managed target that resolves to a different port
+        let fixture = fixture();
+        let ports = unmanaged_ports(config_with_port(5230), |_| Some(4243));
+
+        // WHEN startup resolves THEN the plan carries the previous
+        // port for the caller's warning alongside the new port
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        assert_eq!(plan.unmanaged_responder_port, Some(5230));
+        assert_eq!(plan.runtime.memos.port, Some(4243));
+    }
+
+    #[test]
+    fn unmanaged_responder_with_remote_target_discarded() {
+        // GIVEN an unmanaged responder and a remote target, which
+        // never spawns a local server
+        let fixture = fixture();
+        let mut config = config_with_port(5230);
+        config.memospot.remote.enabled = Some(true);
+        config.memospot.remote.url = Some("https://example.com".to_string());
+        let ports = unmanaged_ports(config, |_| Some(4243));
+
+        // WHEN startup resolves THEN no warning is preserved
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        assert_eq!(plan.unmanaged_responder_port, None);
+    }
+
+    #[test]
+    fn unmanaged_responder_with_same_port_discarded() {
+        // GIVEN an unmanaged responder on a port the probe then
+        // reuses, as when the responder exited between recovery and
+        // the probe
+        let fixture = fixture();
+        let ports = unmanaged_ports(config_with_port(5230), Some);
+
+        // WHEN startup resolves THEN no warning is preserved: there
+        // is no drift to report
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        assert_eq!(plan.unmanaged_responder_port, None);
+        assert_eq!(plan.runtime.memos.port, Some(5230));
     }
 
     #[test]

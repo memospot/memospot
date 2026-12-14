@@ -77,6 +77,14 @@ The system SHALL ensure no second managed Memos server is spawned on a database 
 - **THEN** startup continues and that process is left running
 - **AND** a server answering on the previous port alone never aborts startup
 
+#### Scenario: Unmanaged responder on the previous port
+
+- **WHEN** Memospot starts and the recorded PID is not running, or the live process holding it does not match the recorded identity (see Verify Managed Server Process Identity)
+- **AND** a Memos server answers on the previous port
+- **AND** the resolved server target is the managed local server
+- **THEN** startup continues on a new port
+- **AND** a non-blocking warning names the previous and new ports
+
 #### Scenario: Unterminable orphan with a remote target
 
 - **WHEN** Memospot starts with a verified orphan that cannot be terminated
@@ -85,7 +93,7 @@ The system SHALL ensure no second managed Memos server is spawned on a database 
 
 ### Requirement: Verify Managed Server Process Identity
 
-The system SHALL record an identity for the managed Memos server when it spawns, and SHALL terminate a previously recorded process only while the live process holding the recorded PID still matches that identity.
+The system SHALL record an identity and executable for the managed Memos server when it spawns, and SHALL terminate a previously recorded process only while the live process holding the recorded PID still matches that identity.
 
 #### Scenario: Recorded process still matches
 
@@ -104,7 +112,7 @@ The system SHALL record an identity for the managed Memos server when it spawns,
 #### Scenario: Record from an older version
 
 - **WHEN** a previously recorded process carries no identity, whether recorded by an older version or not captured when it spawned
-- **AND** the live process holding the recorded PID runs an executable carrying the managed server binary name, or matching the Memos binary path configured in the previous run's settings
+- **AND** the live process holding the recorded PID runs an executable carrying the managed server binary name, matching the executable recorded when it spawned, or matching the Memos binary path configured in the previous run's settings when no executable was recorded
 - **THEN** it is terminated
 
 #### Scenario: Older record, unrelated process

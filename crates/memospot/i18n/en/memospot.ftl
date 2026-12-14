@@ -120,4 +120,10 @@ viewmenu-zoom-out = Zoom &Out
 warn-failed-to-backup-database = Failed to backup database:
 
     { $error }
+warn-unmanaged-memos-responder = A Memos server is already running on the previous port!
+    Previous port: { $prev_port }
+    New port: { $new_port }
+
+    Memospot will use the new port.
+    If the other server shares this database, stop it; otherwise update any clients pinned to the old port.
 windowmenu = &Window

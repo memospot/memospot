@@ -143,4 +143,10 @@ warn-failed-to-backup-database =
     Falha ao fazer backup do banco de dados:
     
     { $error }
+warn-unmanaged-memos-responder = Já há um servidor Memos em execução na porta anterior!
+    Porta anterior: { $prev_port }
+    Porta nova: { $new_port }
+
+    O Memospot usará a porta nova.
+    Se o outro servidor compartilha este banco de dados, pare-o; caso contrário, atualize os clientes fixados na porta antiga.
 windowmenu = Jane&la

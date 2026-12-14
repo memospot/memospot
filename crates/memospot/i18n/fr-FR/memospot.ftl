@@ -143,4 +143,10 @@ warn-failed-to-backup-database =
     Échec de la sauvegarde de la base de données :
     
     { $error }
+warn-unmanaged-memos-responder = Un serveur Memos est déjà en cours d'exécution sur le port précédent !
+    Port précédent : { $prev_port }
+    Nouveau port : { $new_port }
+
+    Memospot utilisera le nouveau port.
+    Si l'autre serveur partage cette base de données, arrêtez-le ; sinon mettez à jour les clients liés à l'ancien port.
 windowmenu = &Fenêtre

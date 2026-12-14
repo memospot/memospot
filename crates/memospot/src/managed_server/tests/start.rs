@@ -49,9 +49,18 @@ async fn start_records_spec_and_saves_pid() {
     );
     assert_eq!(captured.envs.get("CUSTOM_X").map(String::as_str), Some("1"));
     assert!(!captured.stream_logs);
+    let actual: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+    )
+    .expect("pid file should be JSON");
     assert_eq!(
-        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242 1700000000"
+        actual,
+        serde_json::json!({
+            "pid": 4242,
+            "start_time": 1_700_000_000u64,
+            "port": 5230,
+            "executable": harness_.memos_bin.to_string_lossy(),
+        })
     );
 }
 
@@ -91,10 +100,19 @@ async fn start_retries_after_failure_and_repairs_permissions() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o755);
-    // AND the successful PID is saved
+    // AND the successful record is saved with its port and executable
+    let actual: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+    )
+    .expect("pid file should be JSON");
     assert_eq!(
-        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242 1700000000"
+        actual,
+        serde_json::json!({
+            "pid": 4242,
+            "start_time": 1_700_000_000u64,
+            "port": 5230,
+            "executable": harness_.memos_bin.to_string_lossy(),
+        })
     );
 }
 
@@ -192,7 +210,7 @@ async fn start_twice_spawns_once() {
 }
 
 #[tokio::test]
-async fn start_saves_bare_pid_when_no_start_time_recorded() {
+async fn start_saves_record_without_start_time_when_capture_missed() {
     // GIVEN a spawn port that could not record a start time
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
@@ -207,12 +225,21 @@ async fn start_saves_bare_pid_when_no_start_time_recorded() {
             start_time: None,
         }));
 
-    // WHEN start runs THEN the PID file holds the bare PID
+    // WHEN start runs THEN the record holds the PID with its port and
+    // executable but no start time
     let result = server.start(&Config::default()).await;
 
     assert!(result.is_ok());
+    let actual: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+    )
+    .expect("pid file should be JSON");
     assert_eq!(
-        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242"
+        actual,
+        serde_json::json!({
+            "pid": 4242,
+            "port": 5230,
+            "executable": harness_.memos_bin.to_string_lossy(),
+        })
     );
 }

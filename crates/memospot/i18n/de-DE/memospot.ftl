@@ -143,4 +143,10 @@ warn-failed-to-backup-database =
     Sicherung der Datenbank fehlgeschlagen:
     
     { $error }
+warn-unmanaged-memos-responder = Auf dem vorherigen Port läuft bereits ein Memos-Server!
+    Vorheriger Port: { $prev_port }
+    Neuer Port: { $new_port }
+
+    Memospot wird den neuen Port verwenden.
+    Wenn der andere Server dieselbe Datenbank nutzt, beenden Sie ihn; aktualisieren Sie andernfalls alle Clients, die an den alten Port gebunden sind.
 windowmenu = &Fenster
