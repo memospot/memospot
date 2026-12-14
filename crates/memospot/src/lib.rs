@@ -10,7 +10,6 @@ mod managed_server;
 mod memos_api;
 mod memos_log;
 mod menu;
-#[cfg(target_os = "linux")]
 mod paste_image;
 #[cfg(target_os = "linux")]
 mod paste_image_gtk;
@@ -242,7 +241,7 @@ pub fn run() {
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
         window_states: crate::window_state::WindowStateQueue::new(config, maximized),
-        paste: crate::runtime_config::PasteImageState::default(),
+        paste: crate::paste_image::PasteImageState::default(),
     };
 
     if app_state.runtime.active_server.target.is_managed() {

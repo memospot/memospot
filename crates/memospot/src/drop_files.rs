@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use log::warn;
 use serde::Serialize;
 use tauri::{Runtime, WebviewWindow};
@@ -91,7 +92,7 @@ fn read_file(path: &Path) -> std::io::Result<Option<DroppedFile>> {
         mime: mime_guess::from_path(path)
             .first_or_octet_stream()
             .to_string(),
-        base64: gtk::glib::base64_encode(&bytes).to_string(),
+        base64: STANDARD.encode(&bytes),
     }))
 }
 
@@ -104,7 +105,7 @@ mod tests {
         // GIVEN a drop holding an image, a link, a directory, a missing path, and an oversize file
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("cat.png");
-        std::fs::write(&image, b"png").unwrap();
+        std::fs::write(&image, b"pn").unwrap();
         let oversize = dir.path().join("huge.bin");
         std::fs::File::create(&oversize)
             .unwrap()
@@ -128,7 +129,7 @@ mod tests {
                 files: vec![DroppedFile {
                     name: "cat.png".into(),
                     mime: "image/png".into(),
-                    base64: "cG5n".into(),
+                    base64: "cG4=".into(),
                 }],
                 text: "https://example.com/a".into(),
             }

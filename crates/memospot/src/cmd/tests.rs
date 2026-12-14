@@ -55,7 +55,7 @@ fn app_state(store: &ConfigStore) -> AppState {
         memos_version: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
         window_states: crate::window_state::WindowStateQueue::new(store.clone(), maximized),
-        paste: crate::runtime_config::PasteImageState::default(),
+        paste: crate::paste_image::PasteImageState::default(),
     }
 }
 
