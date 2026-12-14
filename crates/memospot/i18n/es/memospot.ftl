@@ -91,6 +91,11 @@ panic-portpicker-error = ¡No se pudo encontrar un puerto libre para vincular Me
 panic-unable-to-create-backup-directory = ¡No se pudo crear el directorio de respaldo!
     { $dir }
 panic-unable-to-find-memos-binary = ¡No se pudo encontrar el binario del servidor Memos!
+panic-unable-to-resolve-custom-binary-path = ¡Error al resolver la ruta del binario personalizado de Memos!
+    { $path }
+
+    Asegúrese de que la ruta exista como un archivo, o elimine la
+    configuración `memos.binary_path` para usar la búsqueda predeterminada de binarios.
 panic-unable-to-resolve-custom-data-directory = ¡Error al resolver el directorio de datos personalizado de Memos!
     { $dir }
 

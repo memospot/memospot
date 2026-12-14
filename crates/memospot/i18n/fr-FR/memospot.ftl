@@ -110,6 +110,12 @@ panic-unable-to-create-backup-directory =
     Impossible de créer le répertoire de sauvegarde!
     { $dir }
 panic-unable-to-find-memos-binary = Impossible de trouver le binaire du serveur Memos !
+panic-unable-to-resolve-custom-binary-path =
+    Échec de la résolution du chemin du binaire Memos personnalisé!
+    { $path }
+
+    Assurez-vous que le chemin existe en tant que fichier, ou supprimez le paramètre
+    `memos.binary_path` pour utiliser la recherche par défaut du binaire.
 panic-unable-to-resolve-custom-data-directory =
     Échec de la résolution du répertoire de données des mémos personnalisés!
     { $dir }

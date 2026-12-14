@@ -86,10 +86,20 @@ The system SHALL resolve the Memos data directory and server binary before start
 - **WHEN** the configured Memos data directory does not exist or is a file
 - **THEN** startup reports the error
 
-#### Scenario: Binary path is empty or invalid
+#### Scenario: Binary path is unset or blank
 
-- **WHEN** no valid Memos binary path is configured
+- **WHEN** no Memos binary path is configured or the configured value is blank
 - **THEN** the application directory, data directory, and standard installation locations are searched and the first existing binary is used
+
+#### Scenario: Configured binary path is usable
+
+- **WHEN** a non-blank configured Memos binary path resolves to an existing file
+- **THEN** startup uses that binary instead of searching the fallback locations
+
+#### Scenario: Configured binary path cannot be used
+
+- **WHEN** a non-blank configured Memos binary path cannot be resolved, does not exist, or is not a file
+- **THEN** startup reports the error naming the configured path and does not continue
 
 #### Scenario: No binary found
 

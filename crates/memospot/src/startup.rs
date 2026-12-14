@@ -59,6 +59,8 @@ pub enum StartupError {
     ConfigNotWritable { path: PathBuf, error: String },
     /// A configured custom Memos data directory could not be resolved.
     CustomMemosDataDirectory { path: PathBuf },
+    /// A configured custom Memos binary path could not be resolved or is not a file.
+    CustomMemosBinaryPath { path: PathBuf },
     /// An existing Memos database file is not writable.
     DatabaseFileNotWritable { path: PathBuf, error: String },
     /// No free port is available.
@@ -372,17 +374,39 @@ fn database_file(memos: &Memos, memos_data: &Path) -> Result<PathBuf, StartupErr
 /// Locate the Memos server binary.
 ///
 /// Look for Memos server binary in the following order:
-/// 1. Provided Memos binary path from the configuration file.
-/// 2. Memospot current working directory.
-/// 3. Memospot data directory.
-/// 4. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
-/// 5. /Applications/Memospot.app/Contents/MacOS (macOS).
-/// 6. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
+/// 1. Provided Memos binary path from the configuration file; a non-blank
+///    path must resolve to an existing file or startup fails instead of
+///    falling through to the search locations.
+/// 2. Development server-dist binary (debug builds only).
+/// 3. Memospot current working directory.
+/// 4. Memospot data directory.
+/// 5. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
+/// 6. /Applications/Memospot.app/Contents/MacOS (macOS).
+/// 7. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
 fn find_memos(
     memos: &Memos,
     memospot_data: &Path,
     memospot_cwd: &Path,
 ) -> Result<PathBuf, StartupError> {
+    // A configured binary path is authoritative: it must resolve to an
+    // existing file instead of silently falling back to the search paths.
+    if let Some(configured) = memos
+        .binary_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        let path = PathResolver::from_env()
+            .configured_binary_path(Some(configured))
+            .ok_or_else(|| StartupError::CustomMemosBinaryPath {
+                path: PathBuf::from(configured),
+            })?;
+        if !path.exists() || !path.is_file() {
+            return Err(StartupError::CustomMemosBinaryPath { path });
+        }
+        return Ok(path);
+    }
+
     #[cfg(debug_assertions)]
     {
         // cwd is target/debug/ on dev.
@@ -399,15 +423,6 @@ fn find_memos(
             warn!("Using Memos server from {binary:?}");
             return Ok(binary);
         }
-    }
-
-    // Prefer path from the configuration file if it's valid.
-    if let Some(path) =
-        PathResolver::from_env().configured_binary_path(memos.binary_path.as_deref())
-        && path.exists()
-        && path.is_file()
-    {
-        return Ok(path);
     }
 
     let mut search_paths: Vec<PathBuf> =
@@ -635,6 +650,80 @@ mod tests {
         // THEN the plan uses the trimmed, absolutized configured binary,
         // the same resolution recovery applies to previous settings
         assert_eq!(plan.runtime.paths.memos_bin, custom);
+    }
+
+    #[test]
+    fn missing_configured_binary_path_fails_instead_of_falling_back() {
+        // GIVEN a configured binary path that does not exist, while a
+        // fallback binary exists in the current working directory
+        let fixture = fixture();
+        let missing = fixture.dir.path().join("missing-memos");
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(missing.to_string_lossy().to_string());
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+
+        // THEN startup fails naming the configured path instead of using
+        // the binary found during search
+        assert_eq!(error, StartupError::CustomMemosBinaryPath { path: missing });
+    }
+
+    #[test]
+    fn configured_binary_path_that_is_a_directory_fails_resolution() {
+        // GIVEN a configured binary path pointing at a directory
+        let fixture = fixture();
+        let directory = fixture.dir.path().join("not-a-binary");
+        fs::create_dir_all(&directory).expect("binary directory");
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(directory.to_string_lossy().to_string());
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+
+        // THEN startup fails naming the configured directory
+        assert_eq!(
+            error,
+            StartupError::CustomMemosBinaryPath { path: directory }
+        );
+    }
+
+    #[test]
+    fn unresolvable_configured_binary_path_fails_with_configured_value() {
+        // GIVEN a configured path whose user home cannot be expanded
+        let fixture = fixture();
+        let configured = "~memospot-missing-user-378/memos";
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(configured.to_string());
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+
+        // THEN startup fails naming the configured value
+        assert_eq!(
+            error,
+            StartupError::CustomMemosBinaryPath {
+                path: PathBuf::from(configured)
+            }
+        );
+    }
+
+    #[test]
+    fn blank_configured_binary_path_falls_back_to_search() {
+        // GIVEN a blank configured binary path
+        let fixture = fixture();
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some("   ".to_string());
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN the binary from the search locations is used
+        assert_eq!(plan.runtime.paths.memos_bin, fixture.memos_bin);
     }
 
     #[test]

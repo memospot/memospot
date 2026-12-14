@@ -91,6 +91,11 @@ panic-portpicker-error = Failed to find a free port to bind Memos to!
 panic-unable-to-create-backup-directory = Unable to create backup directory!
     { $dir }
 panic-unable-to-find-memos-binary = Unable to find Memos server binary!
+panic-unable-to-resolve-custom-binary-path = Failed to resolve custom Memos binary path!
+    { $path }
+
+    Ensure the path exists as a file, or remove the
+    setting `memos.binary_path` to use the default binary search.
 panic-unable-to-resolve-custom-data-directory = Failed to resolve custom Memos data directory!
     { $dir }
 

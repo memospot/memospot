@@ -110,6 +110,12 @@ panic-unable-to-create-backup-directory =
     无法创建备份目录！
     { $dir }
 panic-unable-to-find-memos-binary = 找不到 Memos 服务器二进制！
+panic-unable-to-resolve-custom-binary-path =
+    无法解析自定义 Memos 二进制文件路径！
+    { $path }
+
+    确保路径作为文件存在，或删除
+    设置 `memos.binary_path` 以使用默认二进制搜索。
 panic-unable-to-resolve-custom-data-directory =
     无法解析自定义Memos 数据目录！
     { $dir }

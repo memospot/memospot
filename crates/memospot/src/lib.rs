@@ -131,6 +131,12 @@ pub fn run() {
                 dir = path.to_string_lossy()
             ))
         }
+        startup::StartupError::CustomMemosBinaryPath { path } => {
+            panic_dialog!(fl!(
+                "panic-unable-to-resolve-custom-binary-path",
+                path = path.to_string_lossy()
+            ))
+        }
         startup::StartupError::DatabaseFileNotWritable { path, error } => {
             panic_dialog!(fl!(
                 "panic-database-file-is-not-writable",

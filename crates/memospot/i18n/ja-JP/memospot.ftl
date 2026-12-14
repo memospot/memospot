@@ -108,6 +108,12 @@ panic-unable-to-create-backup-directory =
     バックアップディレクトリを作成できません！
     { $dir }
 panic-unable-to-find-memos-binary = メモサーバーのバイナリが見つかりません！
+panic-unable-to-resolve-custom-binary-path =
+    カスタムメモスバイナリパスの解決に失敗しました！
+    { $path }
+
+    パスがファイルとして存在することを確認するか、
+    設定の `memos.binary_path` を削除してデフォルトのバイナリ検索を使用します。
 panic-unable-to-resolve-custom-data-directory =
     カスタムメモスデータディレクトリの解決に失敗しました！
     { $dir }
