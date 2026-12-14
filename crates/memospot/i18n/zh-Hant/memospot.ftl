@@ -97,6 +97,14 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     無法寫入日誌配置文件：
     { $file }
+panic-orphaned-server-unterminable = 上一次執行的 Memos 伺服器仍在執行且無法停止！
+    連接埠：{ $port }
+    PID：{ $pid }
+    執行檔：{ $executable }
+    設定：{ $config }
+
+    請手動停止該程序，然後重新啟動 Memospot。
+    已阻止在同一個資料庫上啟動第二個伺服器。
 panic-portpicker-error = 無法找到可用的端口來綁定 Memos！
 panic-unable-to-create-backup-directory =
     無法創建備份目錄！

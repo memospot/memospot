@@ -145,6 +145,20 @@ pub fn run() {
         startup::StartupError::MemosBinaryNotFound => {
             panic_dialog!(fl!("panic-unable-to-find-memos-binary"))
         }
+        startup::StartupError::OrphanedServerUnterminable {
+            port,
+            pid,
+            executable,
+            config_path,
+        } => {
+            panic_dialog!(fl!(
+                "panic-orphaned-server-unterminable",
+                port = port.to_string(),
+                pid = pid.to_string(),
+                executable = executable.to_string_lossy(),
+                config = config_path.to_string_lossy()
+            ))
+        }
     });
     let startup::StartupPlan {
         runtime,

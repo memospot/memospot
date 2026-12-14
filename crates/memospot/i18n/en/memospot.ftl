@@ -79,6 +79,14 @@ panic-log-config-reset-error = Failed to reset the log configuration file:
     Please delete it and restart the application.
 panic-log-config-write-error = Failed to write log configuration file:
     { $file }
+panic-orphaned-server-unterminable = A Memos server from a previous run is still running and could not be stopped!
+    Port: { $port }
+    PID: { $pid }
+    Executable: { $executable }
+    Configuration: { $config }
+
+    Stop that process manually, then restart Memospot.
+    Starting a second server on the same database was prevented.
 panic-portpicker-error = Failed to find a free port to bind Memos to!
 panic-unable-to-create-backup-directory = Unable to create backup directory!
     { $dir }

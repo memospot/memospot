@@ -48,14 +48,40 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **WHEN** a stop is cancelled or panics before finishing its sequence
 - **THEN** a later stop runs the sequence to completion instead of waiting forever
 
+#### Scenario: Server survives shutdown termination
+
+- **WHEN** Memospot exits and the managed Memos server is still running after the termination attempt
+- **THEN** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
+
 ### Requirement: Kill Orphaned Processes
 
-The system SHALL ensure no orphaned Memos processes remain running from previous unclean shutdowns (see Verify Managed Server Process Identity).
+The system SHALL ensure no second managed Memos server is spawned on a database while an orphaned Memos server from a previous unclean shutdown is verified to still run on it (see Verify Managed Server Process Identity).
 
-#### Scenario: Unclean previous shutdown
+#### Scenario: Orphaned server still matches its recorded identity
 
 - **WHEN** Memospot starts and detects an existing PID file for a Memos server
-- **THEN** it pings the server and kills the process if it is an orphaned instance (see Verify Managed Server Process Identity)
+- **AND** the live process holding the recorded PID matches the recorded identity (see Verify Managed Server Process Identity)
+- **THEN** it terminates that process before spawning a new server, whether or not the orphan answers on the previous port
+
+#### Scenario: Verified orphan cannot be terminated
+
+- **WHEN** Memospot starts and the live process matching the recorded identity is still running after the termination attempt
+- **AND** the resolved server target is the managed local server
+- **THEN** startup aborts with a dialog naming the previous port, the PID, the executable, and the configuration file path
+- **AND** no second server is spawned
+- **AND** the PID file and the configuration file are left untouched
+
+#### Scenario: Recorded process is gone or not the recorded server
+
+- **WHEN** Memospot starts and the recorded PID is not running, or the live process holding it does not match the recorded identity (see Verify Managed Server Process Identity)
+- **THEN** startup continues and that process is left running
+- **AND** a server answering on the previous port alone never aborts startup
+
+#### Scenario: Unterminable orphan with a remote target
+
+- **WHEN** Memospot starts with a verified orphan that cannot be terminated
+- **AND** the resolved server target is a remote server
+- **THEN** startup continues in remote mode and no local server is spawned
 
 ### Requirement: Verify Managed Server Process Identity
 
@@ -78,7 +104,7 @@ The system SHALL record an identity for the managed Memos server when it spawns,
 #### Scenario: Record from an older version
 
 - **WHEN** a previously recorded process carries no identity, whether recorded by an older version or not captured when it spawned
-- **AND** the live process holding the recorded PID runs an executable carrying the managed server binary name
+- **AND** the live process holding the recorded PID runs an executable carrying the managed server binary name, or matching the Memos binary path configured in the previous run's settings
 - **THEN** it is terminated
 
 #### Scenario: Older record, unrelated process

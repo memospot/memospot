@@ -79,6 +79,14 @@ panic-log-config-reset-error = Error al restablecer el archivo de configuración
     Por favor, elimínelo y reinicie la aplicación.
 panic-log-config-write-error = Error al escribir el archivo de configuración de registros:
     { $file }
+panic-orphaned-server-unterminable = ¡Un servidor Memos de una ejecución anterior sigue en ejecución y no se pudo detener!
+    Puerto: { $port }
+    PID: { $pid }
+    Ejecutable: { $executable }
+    Configuración: { $config }
+
+    Detenga ese proceso manualmente y reinicie Memospot.
+    Se impidió iniciar un segundo servidor en la misma base de datos.
 panic-portpicker-error = ¡No se pudo encontrar un puerto libre para vincular Memos!
 panic-unable-to-create-backup-directory = ¡No se pudo crear el directorio de respaldo!
     { $dir }
