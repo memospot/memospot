@@ -48,10 +48,40 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **WHEN** a stop is cancelled or panics before finishing its sequence
 - **THEN** a later stop runs the sequence to completion instead of waiting forever
 
+#### Scenario: Interrupted shutdown of a spawned server
+
+- **WHEN** a stop that signalled termination to a server this run spawned is cancelled or panics while its termination outcome was still in flight or unverified, no earlier stop has been interrupted after termination was dispatched since that spawn, and the stop does not finish
+- **THEN** a later start spawns a new managed Memos server instead of doing nothing (see Spawn Managed Memos Server)
+- **AND** a later stop still checkpoints SQLite WAL state and removes the PID file when the server does not survive that stop
+
+#### Scenario: Interrupted shutdown after termination resolved
+
+- **WHEN** a stop is cancelled or panics after termination of a recorded process resolved without a surviving server, or with no PID record, but before the stop finishes
+- **THEN** a later start spawns a new managed Memos server instead of doing nothing (see Spawn Managed Memos Server)
+- **AND** a later stop still checkpoints SQLite WAL state and removes the PID file when the server does not survive that stop
+
+#### Scenario: Interrupted shutdown with a surviving server
+
+- **WHEN** a stop is cancelled or panics after termination timed out with the managed Memos server still running
+- **THEN** a later start does not spawn a second managed Memos server (see Kill Orphaned Processes)
+- **AND** a later stop retries termination (see Interrupted shutdown)
+
+#### Scenario: Interrupted shutdown while terminating a recorded server
+
+- **WHEN** a stop is cancelled or panics after termination was dispatched to a recorded Memos server while its outcome is still in flight or unobserved or unverified, other than the first stop interrupted after termination was dispatched since this run spawned that server
+- **THEN** a later start does not spawn a second managed Memos server (see Kill Orphaned Processes)
+- **AND** a later stop retries termination (see Interrupted shutdown)
+
 #### Scenario: Server survives shutdown termination
 
 - **WHEN** Memospot exits and the managed Memos server is still running after the termination attempt
 - **THEN** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
+
+#### Scenario: Retry stop ends with an unverified recorded server
+
+- **WHEN** Memospot exits and a retry stop that was claimed after an earlier interrupted stop blocked startup ends with the recorded server's termination unverified
+- **THEN** the checkpoint still runs
+- **AND** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
 
 ### Requirement: Kill Orphaned Processes
 

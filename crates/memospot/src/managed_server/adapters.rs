@@ -80,6 +80,9 @@ pub(crate) type TerminationFuture<'a> =
 
 /// Process operations the lifecycle depends on.
 ///
+/// `kill_children` returning normally means the termination signal
+/// and kill attempt have been dispatched to every child spawned by
+/// this process.
 /// `terminate_pid` is the single explicit termination operation:
 /// callers may rely on it ending the process when the live process
 /// still matches the recorded identity and returning only after exit
