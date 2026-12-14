@@ -144,4 +144,11 @@ warn-failed-to-backup-database =
     备份数据库失败：
     
     { $error }
+warn-unmanaged-memos-responder =
+    上一个端口上已有一个 Memos 服务器在运行！
+    上一个端口：{ $prev_port }
+    新端口：{ $new_port }
+    
+    Memospot 将使用新端口。
+    如果另一个服务器共享此数据库，请将其停止；否则请更新固定到旧端口的客户端。
 windowmenu = 窗口
