@@ -21,6 +21,33 @@ pub(crate) enum Platform {
     Other,
 }
 
+/// Failure to expand a leading tilde in a user path.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HomeExpansionError {
+    /// The named user does not exist in the user database.
+    #[error("the user {0} does not exist in the user database")]
+    MissingUser(String),
+    /// The current user has no user-database entry.
+    #[error("the current user (numeric id {0}) does not exist in the user database")]
+    CurrentUserMissing(u32),
+    /// No source could provide the home directory.
+    #[error("could not determine the user home directory")]
+    HomeUnavailable,
+    /// The adapter reported another expansion failure.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<homedir::Error> for HomeExpansionError {
+    fn from(error: homedir::Error) -> Self {
+        match error {
+            homedir::Error::MissingEntry(user) => Self::MissingUser(user),
+            homedir::Error::CurrentUserDoesNotExist(uid) => Self::CurrentUserMissing(uid),
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 /// Environment and filesystem capabilities needed to resolve user paths.
 ///
 /// The production adapter is [`SystemPathEnv`]. Tests implement this trait
@@ -29,6 +56,12 @@ pub(crate) enum Platform {
 pub(crate) trait PathEnv {
     /// Current user home directory.
     fn home(&self) -> Option<PathBuf>;
+    /// Expand a leading `~` in a user path.
+    ///
+    /// Bare `~` resolves against the current user's home directory.
+    /// `~user` support depends on the adapter; adapters without a user
+    /// database reject it. Paths without a leading tilde are unchanged.
+    fn expand_home(&self, path: &Path) -> Result<PathBuf, HomeExpansionError>;
     /// Environment variable value by name.
     fn var(&self, name: &str) -> Option<String>;
     /// Whether the path exists, as a file or directory.
@@ -59,6 +92,10 @@ pub(crate) struct SystemPathEnv;
 impl PathEnv for SystemPathEnv {
     fn home(&self) -> Option<PathBuf> {
         home::home_dir()
+    }
+
+    fn expand_home(&self, path: &Path) -> Result<PathBuf, HomeExpansionError> {
+        path.expand_home().map_err(HomeExpansionError::from)
     }
 
     fn var(&self, name: &str) -> Option<String> {
@@ -282,21 +319,28 @@ impl<E: PathEnv> PathResolver<E> {
         }
     }
 
+    /// Expand a leading `~` through the injected [`PathEnv`].
+    pub(crate) fn expand_home(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<PathBuf, HomeExpansionError> {
+        self.env.expand_home(path.as_ref())
+    }
+
     /// Resolve a configured Memos binary path to an absolute path.
     ///
     /// Trims whitespace, expands a leading `~`, and absolutizes against
     /// the working directory. Returns `None` when nothing is configured,
     /// the value is blank, or expansion or absolutization fails; failures
     /// are logged as warnings. Existence is never checked: the caller
-    /// owns its fallback policy. Tilde expansion reads the process
-    /// environment (including `~user` lookups) rather than the injected
-    /// `PathEnv`.
+    /// owns its fallback policy. Tilde expansion runs through the injected
+    /// [`PathEnv`].
     pub(crate) fn configured_binary_path(&self, binary_path: Option<&str>) -> Option<PathBuf> {
         let trimmed = binary_path?.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let expanded = match Path::new(trimmed).expand_home() {
+        let expanded = match self.expand_home(trimmed) {
             Ok(expanded) => expanded,
             Err(error) => {
                 warn!("failed to expand the Memos binary path: {error}");
@@ -442,6 +486,7 @@ fn expand_windows_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> O
 mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+    use std::path::Component;
 
     struct FakePathEnv {
         home: Option<PathBuf>,
@@ -521,6 +566,31 @@ mod tests {
     impl PathEnv for FakePathEnv {
         fn home(&self) -> Option<PathBuf> {
             self.home.clone()
+        }
+
+        fn expand_home(&self, path: &Path) -> Result<PathBuf, HomeExpansionError> {
+            let mut components = path.components();
+            let mut expanded = PathBuf::new();
+            match components.next() {
+                Some(Component::Normal(component)) => {
+                    match component.to_str().and_then(|name| name.strip_prefix('~')) {
+                        Some("") => {
+                            expanded
+                                .push(self.home().ok_or(HomeExpansionError::HomeUnavailable)?);
+                        }
+                        Some(user) => {
+                            return Err(HomeExpansionError::MissingUser(user.to_string()));
+                        }
+                        None => expanded.push(component),
+                    }
+                }
+                Some(component) => expanded.push(component),
+                None => return Ok(expanded),
+            }
+            for component in components {
+                expanded.push(component);
+            }
+            Ok(expanded)
         }
 
         fn var(&self, name: &str) -> Option<String> {
@@ -1022,6 +1092,69 @@ mod tests {
             resolver(FakePathEnv::with_home("/home/alice")).absolute("relative"),
             Err(PathError::CurrentDir)
         ));
+    }
+
+    #[test]
+    fn expand_home_uses_injected_home_for_bare_tilde() {
+        // GIVEN a fake environment with an injected home directory
+        let home = std::env::current_dir().expect("test cwd").join("home");
+        let env = FakePathEnv::with_home(&home.to_string_lossy());
+
+        // WHEN expanding a tilde-prefixed path
+        // THEN the injected home replaces the tilde
+        assert_eq!(
+            resolver(env)
+                .expand_home("~/bin/memos")
+                .expect("home is injected"),
+            home.join("bin").join("memos")
+        );
+
+        // AND paths without a leading tilde are unchanged
+        assert_eq!(
+            resolver(FakePathEnv::default()).expand_home("data/~/memos"),
+            Ok(PathBuf::from("data").join("~").join("memos"))
+        );
+    }
+
+    #[test]
+    fn expand_home_reports_missing_user_and_missing_home() {
+        // GIVEN a fake environment with an injected home
+        let home = std::env::current_dir().expect("test cwd").join("home");
+
+        // WHEN expanding a named user's home
+        // THEN it fails deliberately instead of reading the user database
+        assert_eq!(
+            resolver(FakePathEnv::with_home(&home.to_string_lossy())).expand_home("~bob/memos"),
+            Err(HomeExpansionError::MissingUser("bob".to_string()))
+        );
+
+        // AND expanding a bare tilde without an injected home fails
+        assert_eq!(
+            resolver(FakePathEnv::default()).expand_home("~/memos"),
+            Err(HomeExpansionError::HomeUnavailable)
+        );
+    }
+
+    #[test]
+    fn configured_binary_path_expands_tilde_through_injected_env() {
+        // GIVEN a fake environment with an injected home and a padded
+        // tilde-prefixed binary path
+        let home = std::env::current_dir().expect("test cwd").join("home");
+        let env = FakePathEnv::with_home(&home.to_string_lossy());
+
+        // WHEN resolving the configured binary path
+        // THEN it expands against the injected home
+        assert_eq!(
+            resolver(env).configured_binary_path(Some("  ~/bin/memos  ")),
+            Some(home.join("bin").join("memos"))
+        );
+
+        // AND a named-user path fails without consulting the real environment
+        let env = FakePathEnv::with_home(&home.to_string_lossy());
+        assert_eq!(
+            resolver(env).configured_binary_path(Some("~bob/memos")),
+            None
+        );
     }
 
     #[test]
