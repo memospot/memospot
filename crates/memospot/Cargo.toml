@@ -87,7 +87,7 @@ tempfile = { workspace = true }
 winreg = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-base64 = { workspace = true } # Encodes clipboard images for the paste payload.
+base64 = { workspace = true } # Encodes clipboard images and dropped files for their payloads.
 gtk = { workspace = true } # Reads clipboard images that WebKitGTK withholds from paste events.
 mime_guess = { workspace = true } # Types files dropped on the webview.
 
