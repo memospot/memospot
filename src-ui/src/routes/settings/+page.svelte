@@ -9,8 +9,9 @@ import { Toaster } from "#lib/components/ui/sonner";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
 import {
+    createDomSearchNavigationPorts,
+    createSearchNavigator,
     mergeCollectedSections,
-    navigateToSearchResult,
     type SettingSearchEntry
 } from "#lib/settingsSearch";
 import type { OnSectionActionsChange, SectionActions } from "#lib/settingsUi.svelte";
@@ -38,8 +39,6 @@ let activeSection: string = $state(
 let contentPane: HTMLElement | undefined = $state(undefined);
 let sectionActions: Record<string, SectionActions> = $state({});
 let entriesBySection: Record<string, SettingSearchEntry[]> = $state({});
-let highlightedElement: HTMLElement | null = null;
-let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 
 const allSearchEntries = $derived(Object.values(entriesBySection).flat());
 
@@ -104,23 +103,18 @@ function reporterForSection(sectionId: string): OnSectionActionsChange {
     return reporter;
 }
 
-async function handleSearchResultSelect(entry: SettingSearchEntry) {
-    const nextHighlightState = await navigateToSearchResult({
-        entry,
-        contentPane,
-        reduceAnimation,
-        tick,
+const searchNavigator = createSearchNavigator(
+    createDomSearchNavigationPorts({
+        getContentPane: () => contentPane,
         updateSection: async (sectionId) =>
             await updateSectionWithOptions(sectionId, { scrollTop: false, animate: false }),
-        highlightState: { highlightedElement, highlightTimer },
-        onHighlightCleared: () => {
-            highlightedElement = null;
-            highlightTimer = undefined;
-        }
-    });
+        tick
+    }),
+    { reduceAnimation }
+);
 
-    highlightedElement = nextHighlightState.highlightedElement;
-    highlightTimer = nextHighlightState.highlightTimer;
+async function handleSearchResultSelect(entry: SettingSearchEntry) {
+    await searchNavigator.navigateTo(entry);
 }
 
 function setContentPane(node: HTMLElement) {
