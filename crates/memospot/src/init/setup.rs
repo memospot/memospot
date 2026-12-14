@@ -12,7 +12,6 @@ use crate::startup::StartupError;
 use crate::zip;
 use config::Config;
 use dialog::*;
-use homedir::HomeDirExt;
 use log::{debug, info, warn};
 use migration::{Migrator, MigratorTraitSelf};
 use std::fs;
@@ -58,13 +57,12 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
     let path: PathBuf = if cfg_path.is_empty() || cfg_path == "." || cfg_path == folder_name {
         default_path
     } else {
-        match PathBuf::from(cfg_path).expand_home() {
-            Ok(expanded_path) => PathResolver::from_env()
-                .absolute(expanded_path)
-                .unwrap_or_else(|error| {
-                    warn!("failed to resolve the backup directory: {error}");
-                    default_path
-                }),
+        let resolver = PathResolver::from_env();
+        match resolver.expand_home(cfg_path) {
+            Ok(expanded_path) => resolver.absolute(expanded_path).unwrap_or_else(|error| {
+                warn!("failed to resolve the backup directory: {error}");
+                default_path
+            }),
             Err(error) => {
                 warn!("failed to expand the backup directory: {error}");
                 default_path
