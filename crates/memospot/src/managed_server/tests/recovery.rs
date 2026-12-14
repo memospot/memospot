@@ -55,3 +55,33 @@ fn recover_ping_true_terminates_recorded_pid() {
         ]
     );
 }
+
+#[test]
+fn recover_ping_true_passes_recorded_identity() {
+    // GIVEN a leftover PID file holding a recorded process identity
+    // whose server still responds
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    let server = unbound(&harness_, true);
+
+    // WHEN recovery runs THEN it pings, then terminates the recorded
+    // identity
+    server.recover_orphaned(&previous_memos());
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "ping:http://localhost:5230/:2000".to_string(),
+            "terminate_pid:4242".to_string(),
+        ]
+    );
+    assert_eq!(
+        *harness_
+            .state
+            .terminated_identities
+            .lock()
+            .expect("terminated lock"),
+        vec![spawned_identity(4242)]
+    );
+}

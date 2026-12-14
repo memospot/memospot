@@ -1,3 +1,4 @@
+use crate::managed_server::ProcessIdentity;
 use crate::managed_server::test_support::*;
 use crate::remote::ServerTarget;
 use config::{Config, Memos};
@@ -24,7 +25,7 @@ async fn start_records_spec_and_saves_pid() {
         .spawn_results
         .lock()
         .expect("spawn results lock")
-        .push_back(Ok(4242));
+        .push_back(Ok(spawned_identity(4242)));
 
     // WHEN start runs THEN it spawns once and saves the PID file
     let result = server.start(&Config::default()).await;
@@ -50,7 +51,7 @@ async fn start_records_spec_and_saves_pid() {
     assert!(!captured.stream_logs);
     assert_eq!(
         std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242"
+        "4242 1700000000"
     );
 }
 
@@ -70,7 +71,7 @@ async fn start_retries_after_failure_and_repairs_permissions() {
         .spawn_results
         .lock()
         .expect("spawn results lock")
-        .extend([Err(anyhow::anyhow!("boom")), Ok(4242)]);
+        .extend([Err(anyhow::anyhow!("boom")), Ok(spawned_identity(4242))]);
 
     // WHEN start runs THEN it repairs permissions and retries
     let result = server.start(&Config::default()).await;
@@ -93,7 +94,7 @@ async fn start_retries_after_failure_and_repairs_permissions() {
     // AND the successful PID is saved
     assert_eq!(
         std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242"
+        "4242 1700000000"
     );
 }
 
@@ -187,5 +188,31 @@ async fn start_twice_spawns_once() {
     assert_eq!(
         harness_.state.journal(),
         vec!["migrate".to_string(), "spawn".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn start_saves_bare_pid_when_no_start_time_recorded() {
+    // GIVEN a spawn port that could not record a start time
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    harness_
+        .state
+        .spawn_results
+        .lock()
+        .expect("spawn results lock")
+        .push_back(Ok(ProcessIdentity {
+            pid: 4242,
+            start_time: None,
+        }));
+
+    // WHEN start runs THEN the PID file holds the bare PID
+    let result = server.start(&Config::default()).await;
+
+    assert!(result.is_ok());
+    assert_eq!(
+        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
+        "4242"
     );
 }

@@ -35,6 +35,16 @@ async fn stop_runs_sequence_and_removes_pid() {
             .expect("observed lock"),
         Some(true)
     );
+    let mut legacy_identity = spawned_identity(4242);
+    legacy_identity.start_time = None;
+    assert_eq!(
+        *harness_
+            .state
+            .terminated_identities
+            .lock()
+            .expect("terminated lock"),
+        vec![legacy_identity]
+    );
     assert!(!harness_.pid_file.exists());
 }
 
@@ -199,4 +209,50 @@ async fn stop_without_pid_file_skips_terminate() {
     server.stop().await;
 
     assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+}
+
+#[tokio::test]
+async fn stop_passes_recorded_identity_to_termination() {
+    // GIVEN a PID file holding a recorded process identity
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN termination receives the recorded identity
+    // and the PID file is removed afterwards
+    server.stop().await;
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string()
+        ]
+    );
+    assert_eq!(
+        *harness_
+            .state
+            .terminated_identities
+            .lock()
+            .expect("terminated lock"),
+        vec![spawned_identity(4242)]
+    );
+    assert!(!harness_.pid_file.exists());
+}
+
+#[tokio::test]
+async fn stop_with_malformed_pid_file_skips_termination_and_removes_file() {
+    // GIVEN a PID file whose recorded identity cannot be parsed
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 not-a-start-time").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+
+    // WHEN stop runs THEN nothing is terminated and the file is
+    // still removed
+    server.stop().await;
+
+    assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+    assert!(!harness_.pid_file.exists());
 }

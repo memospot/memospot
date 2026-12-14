@@ -38,7 +38,7 @@ mod tests;
 pub(crate) mod test_support;
 #[cfg(test)]
 pub(crate) use adapters::PortFuture;
-pub(crate) use adapters::{MigrationPort, PingPort, ProcessPort, SpawnSpec};
+pub(crate) use adapters::{MigrationPort, PingPort, ProcessIdentity, ProcessPort, SpawnSpec};
 use adapters::{ProductionMigrationPort, ProductionPingPort, ProductionProcessPort};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -296,7 +296,7 @@ impl ManagedMemosServer {
     /// makes the UI hang while Memospot tries to checkpoint a
     /// database locked by a process it no longer controls.
     pub fn recover_orphaned(&self, previous_memos: &Memos) {
-        if let Some(pid) = get_last_pid(&self.inner.memospot_data) {
+        if let Some(identity) = get_recorded_identity(&self.inner.memospot_data) {
             debug!("unclean shutdown detected");
             let prev_port = previous_memos.port.unwrap_or_default();
             let prev_url = format!("http://localhost:{prev_port}/");
@@ -309,10 +309,11 @@ impl ManagedMemosServer {
             async_runtime::block_on(async move {
                 if ping_.ping(&prev_url, 2_000, "").await {
                     warn!(
-                        "detected orphaned Memos server (PID: {pid}). \
-                         Attempting to terminate…"
+                        "detected orphaned Memos server (PID: {}). \
+                         Attempting to terminate…",
+                        identity.pid
                     );
-                    process_.terminate_pid(pid).await;
+                    process_.terminate_pid(identity).await;
 
                     // Give some time for the port to be released.
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -408,9 +409,9 @@ impl BoundManagedMemosServer {
 
         for _ in 1..=MAX_RETRIES {
             match self.server.inner.process.spawn(&spec) {
-                Ok(pid) => {
+                Ok(identity) => {
                     let pid_file = runtime.paths.memospot_data.join("memos.pid");
-                    save_pid_file(pid, &pid_file).await;
+                    save_pid_file(identity, &pid_file).await;
                     starting_claim.mark_running();
                     return Ok(());
                 }
@@ -470,8 +471,8 @@ impl BoundManagedMemosServer {
         debug!("shutting down server…");
         self.server.inner.process.kill_children();
 
-        if let Some(pid) = get_last_pid(&runtime.paths.memospot_data) {
-            self.server.inner.process.terminate_pid(pid).await;
+        if let Some(identity) = get_recorded_identity(&runtime.paths.memospot_data) {
+            self.server.inner.process.terminate_pid(identity).await;
         }
 
         let db_file = runtime.paths.memos_db_file.as_ref();
@@ -483,17 +484,22 @@ impl BoundManagedMemosServer {
     }
 }
 
-/// Get the last known Memos PID.
+/// Get the last known Memos process identity.
 ///
-/// Should return None if it had a graceful shutdown.
-fn get_last_pid(memospot_data: &Path) -> Option<u32> {
+/// Should return None if it had a graceful shutdown. Files written
+/// by older versions hold a bare PID; those parse as an identity
+/// without a start time.
+fn get_recorded_identity(memospot_data: &Path) -> Option<ProcessIdentity> {
     let pid_file = memospot_data.join("memos.pid");
     if pid_file.is_file() {
         return match fs::read_to_string(&pid_file) {
-            Ok(content) => match content.trim().parse::<u32>() {
-                Ok(pid) => Some(pid),
-                Err(e) => {
-                    warn!("failed to parse PID from file {pid_file:#?}: {e}");
+            Ok(content) => match parse_pid_file(&content) {
+                Some(identity) => Some(identity),
+                None => {
+                    warn!(
+                        "failed to parse PID from file {pid_file:#?}: {:?}",
+                        content.trim()
+                    );
                     None
                 }
             },
@@ -507,18 +513,37 @@ fn get_last_pid(memospot_data: &Path) -> Option<u32> {
     None
 }
 
-/// Save PID.
+fn parse_pid_file(content: &str) -> Option<ProcessIdentity> {
+    let mut fields = content.split_whitespace();
+    let pid = fields.next()?.parse::<u32>().ok()?;
+    let start_time = match fields.next() {
+        None => None,
+        Some(field) => Some(field.parse::<u64>().ok()?),
+    };
+    if fields.next().is_some() {
+        return None;
+    }
+    match start_time {
+        Some(0) => None,
+        start_time => Some(ProcessIdentity { pid, start_time }),
+    }
+}
+
+/// Save the recorded process identity.
 ///
-/// Stores the PID so we can use this to track and recover from ungraceful shutdowns.
+/// Stores the identity so we can use this to track and recover from ungraceful shutdowns.
 ///
-/// Only a single PID is ever stored.
-async fn save_pid_file(pid: u32, file_path: &Path) {
+/// Only a single identity is ever stored.
+async fn save_pid_file(identity: ProcessIdentity, file_path: &Path) {
     if file_path.is_dir() {
         error!("unable to save pid file: provided file path is a directory");
         return;
     }
 
-    let file_contents = pid.to_string();
+    let file_contents = match identity.start_time {
+        Some(start_time) => format!("{} {start_time}", identity.pid),
+        None => identity.pid.to_string(),
+    };
     let time_start = tokio::time::Instant::now();
 
     let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
