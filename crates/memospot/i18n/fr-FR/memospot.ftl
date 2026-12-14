@@ -97,6 +97,15 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Impossible d'écrire le fichier de configuration du journal :
     { $file }
+panic-orphaned-server-unterminable =
+    Un serveur Memos d'une exécution précédente est toujours en cours d'exécution et n'a pas pu être arrêté !
+    Port : { $port }
+    PID : { $pid }
+    Exécutable : { $executable }
+    Configuration : { $config }
+    
+    Arrêtez ce processus manuellement, puis redémarrez Memospot.
+    Le démarrage d'un second serveur sur la même base de données a été empêché.
 panic-portpicker-error = Impossible de trouver un port libre auquel lier les mémos !
 panic-unable-to-create-backup-directory =
     Impossible de créer le répertoire de sauvegarde!
