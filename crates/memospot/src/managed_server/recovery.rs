@@ -10,9 +10,8 @@
 use super::{ManagedMemosServer, TerminationOutcome, pid_file::get_recorded_server};
 use crate::paths::PathResolver;
 use config::Memos;
-use homedir::HomeDirExt;
 use log::{debug, warn};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tauri::async_runtime;
 use url::Url;
 
@@ -80,7 +79,9 @@ impl ManagedMemosServer {
         debug!("unclean shutdown detected");
         let identity = record.identity();
         let prev_port = record.port.or(previous_memos.port).unwrap_or_default();
-        let expected_binary = record.executable.or(expected_binary_path(previous_memos));
+        let configured = PathResolver::from_env()
+            .configured_binary_path(previous_memos.binary_path.as_deref());
+        let expected_binary = record.executable.or(configured);
 
         let ping_ = self.inner.ping.clone();
         let process_ = self.inner.process.clone();
@@ -151,29 +152,5 @@ impl ManagedMemosServer {
                 }
             }
         })
-    }
-}
-
-/// The Memos binary the previous run's settings configured, resolved
-/// the same way startup locates it, or `None` when none was
-/// configured. Legacy records without a recorded executable use it to
-/// prove ownership of a process running from a custom `binary_path`.
-fn expected_binary_path(previous_memos: &Memos) -> Option<PathBuf> {
-    let binary_path = previous_memos.binary_path.as_deref()?.trim();
-    if binary_path.is_empty() {
-        return None;
-    }
-    match Path::new(binary_path).expand_home() {
-        Ok(expanded) => match PathResolver::from_env().absolute(expanded) {
-            Ok(absolute) => Some(absolute),
-            Err(error) => {
-                warn!("failed to resolve the previous Memos binary path: {error}");
-                None
-            }
-        },
-        Err(error) => {
-            warn!("failed to expand the previous Memos binary path: {error}");
-            None
-        }
     }
 }

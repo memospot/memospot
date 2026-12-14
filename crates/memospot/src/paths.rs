@@ -4,6 +4,8 @@
 //! tests substitute a fake adapter and exercise the same seam callers cross.
 //! Failures are returned, never silently turned into an empty path.
 
+use homedir::HomeDirExt;
+use log::warn;
 use path_clean::PathClean;
 use std::path::{Path, PathBuf};
 
@@ -277,6 +279,36 @@ impl<E: PathEnv> PathResolver<E> {
             Ok(resolved)
         } else {
             Err(PathError::CurrentDir)
+        }
+    }
+
+    /// Resolve a configured Memos binary path to an absolute path.
+    ///
+    /// Trims whitespace, expands a leading `~`, and absolutizes against
+    /// the working directory. Returns `None` when nothing is configured,
+    /// the value is blank, or expansion or absolutization fails; failures
+    /// are logged as warnings. Existence is never checked: the caller
+    /// owns its fallback policy. Tilde expansion reads the process
+    /// environment (including `~user` lookups) rather than the injected
+    /// `PathEnv`.
+    pub(crate) fn configured_binary_path(&self, binary_path: Option<&str>) -> Option<PathBuf> {
+        let trimmed = binary_path?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let expanded = match Path::new(trimmed).expand_home() {
+            Ok(expanded) => expanded,
+            Err(error) => {
+                warn!("failed to expand the Memos binary path: {error}");
+                return None;
+            }
+        };
+        match self.absolute(expanded) {
+            Ok(absolute) => Some(absolute),
+            Err(error) => {
+                warn!("failed to resolve the Memos binary path: {error}");
+                None
+            }
         }
     }
 }
