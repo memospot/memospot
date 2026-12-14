@@ -142,4 +142,11 @@ warn-failed-to-backup-database =
     データベースのバックアップに失敗しました:
     
     { $error }
+warn-unmanaged-memos-responder =
+    前のポートで既に Memos サーバーが実行中です！
+    前のポート: { $prev_port }
+    新しいポート: { $new_port }
+    
+    Memospot は新しいポートを使用します。
+    他のサーバーがこのデータベースを共有している場合は停止し、そうでない場合は古いポートに固定されたクライアントを更新してください。
 windowmenu = ウィンドウ(&W)
