@@ -7,6 +7,10 @@ appmenu-quit = &退出
 appmenu-settings = &設置
 dialog-generic-error = 錯誤
 dialog-generic-info = 資訊
+dialog-update-check-failed =
+    檢查更新失敗：
+    
+    { $error }
 dialog-update-failed-title = 自動更新失敗
 dialog-update-manually-prompt =
     自動更新到版本 { $version } 失敗：

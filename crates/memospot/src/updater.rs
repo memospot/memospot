@@ -114,8 +114,9 @@ pub(crate) type UpdateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a
 /// Host effects the update flow needs.
 ///
 /// [`check_for_updates`] owns every decision: when to prompt, when to
-/// show the no-update message, and when to restart. Implementations
-/// only carry those decisions out against the real updater plugin,
+/// show the no-update and check-failed messages, and when to restart.
+/// Implementations only carry those decisions out against the real
+/// updater plugin,
 /// dialogs, and opener, or record them in tests. Checking stashes any
 /// available update inside the implementation, and
 /// `install_available` consumes that stash; `shutdown_ran` then tells
@@ -134,6 +135,9 @@ pub(crate) trait UpdateEffects: Send + Sync {
     fn confirm_manual_install(&self, version: &str, error: &str) -> bool;
     /// Tell the user that no update is available.
     fn show_no_update(&self);
+    /// Tell the user that checking failed with `error`. The flow only
+    /// invokes this for manual checks, then still returns the error.
+    fn show_check_failed(&self, error: &str);
     /// Open the latest release page, best effort.
     fn open_release_page(&self);
     /// Whether the shutdown hook already ran for this install attempt.
@@ -264,6 +268,19 @@ impl<R: Runtime> UpdateEffects for TauriUpdateEffects<R> {
             .blocking_show();
     }
 
+    fn show_check_failed(&self, error: &str) {
+        self.app
+            .dialog()
+            .message(fl!("dialog-update-check-failed", error = error).as_str())
+            .kind(MessageDialogKind::Error)
+            .title(if cfg!(target_os = "linux") {
+                "".into()
+            } else {
+                fl!("dialog-generic-error")
+            })
+            .blocking_show();
+    }
+
     fn open_release_page(&self) {
         self.app
             .opener()
@@ -283,21 +300,32 @@ impl<R: Runtime> UpdateEffects for TauriUpdateEffects<R> {
 /// Check for updates and prompt the user to install them.
 ///
 /// Automatic and manual checks run this same flow; a manual check
-/// additionally shows the no-update message when none is available.
-/// Building or checking for the update fails the flow with that
-/// error; a failed installation is handled inside the flow (manual
-/// prompt, then restart when the shutdown hook already ran).
+/// additionally shows the no-update message when none is available
+/// and a failure message when checking itself fails. Building or
+/// checking for the update fails the flow with that error, after any
+/// manual-check feedback; a failed installation is handled inside
+/// the flow (manual prompt, then restart when the shutdown hook
+/// already ran).
 pub(crate) async fn check_for_updates(
     effects: &dyn UpdateEffects,
     is_manual_check: bool,
 ) -> Result<(), String> {
     debug!("auto-updater is starting");
-    let Some(new_version) = effects.find_available().await? else {
-        info!("no update available");
-        if is_manual_check {
-            effects.show_no_update();
+    let new_version = match effects.find_available().await {
+        Ok(Some(version)) => version,
+        Ok(None) => {
+            info!("no update available");
+            if is_manual_check {
+                effects.show_no_update();
+            }
+            return Ok(());
         }
-        return Ok(());
+        Err(error) => {
+            if is_manual_check {
+                effects.show_check_failed(&error);
+            }
+            return Err(error);
+        }
     };
 
     if !effects.confirm_install(&new_version) {

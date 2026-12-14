@@ -7,6 +7,10 @@ appmenu-quit = &Sair
 appmenu-settings = &Configurações
 dialog-generic-error = Erro
 dialog-generic-info = Informação
+dialog-update-check-failed =
+    Falha ao verificar atualizações:
+    
+    { $error }
 dialog-update-failed-title = Auto-atualização falhou
 dialog-update-manually-prompt =
     Falha ao atualizar automaticamente para a versão { $version }:
