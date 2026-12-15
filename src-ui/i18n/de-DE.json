@@ -5,7 +5,7 @@
   "loaderConnected": "Verbunden.",
   "loaderErrRemoteServerNotReachable": "Überprüfen Sie Ihre Einstellungen und stellen Sie sicher, dass Memos unter der angegebenen URL erreichbar sind.",
   "loaderInvalidMemosBinary": "Ungültiger Memos-Binärpfad",
-  "loaderInvalidMemosBinaryHint": "Der konfigurierte Pfad verweist nicht auf eine vorhandene Datei. Öffnen Sie die Einstellungen, um ihn zu korrigieren oder zu leeren, und starten Sie Memospot neu.",
+  "loaderInvalidMemosBinaryHint": "Der konfigurierte Pfad verweist nicht auf eine ausführbare Datei. Öffnen Sie die Einstellungen, um ihn zu korrigieren oder zu leeren, und starten Sie Memospot neu.",
   "loaderInvalidServerUrl": "Ungültige URL des Remote-Servers",
   "loaderInvalidServerUrlCredentials": "Die URL darf keine Anmeldedaten enthalten.",
   "loaderInvalidServerUrlGeneric": "Die URL ist ungültig.",

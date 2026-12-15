@@ -5,7 +5,7 @@
   "loaderConnected": "Conectado.",
   "loaderErrRemoteServerNotReachable": "Verifique suas configurações e certifique-se de que o Memos está acessível na URL informada.",
   "loaderInvalidMemosBinary": "Caminho do binário do Memos inválido",
-  "loaderInvalidMemosBinaryHint": "O caminho configurado não aponta para um arquivo existente. Abra as configurações para corrigir ou limpar o campo e reinicie o Memospot.",
+  "loaderInvalidMemosBinaryHint": "O caminho configurado não aponta para um arquivo executável. Abra as configurações para corrigir ou limpar o campo e reinicie o Memospot.",
   "loaderInvalidServerUrl": "URL do servidor remoto inválida",
   "loaderInvalidServerUrlCredentials": "A URL não deve conter credenciais.",
   "loaderInvalidServerUrlGeneric": "A URL é inválida.",

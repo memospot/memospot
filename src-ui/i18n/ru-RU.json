@@ -5,7 +5,7 @@
   "loaderConnected": "Подключено.",
   "loaderErrRemoteServerNotReachable": "Проверьте настройки и убедитесь, что Memos доступен по указанному URL.",
   "loaderInvalidMemosBinary": "Недопустимый путь к исполняемому файлу Memos",
-  "loaderInvalidMemosBinaryHint": "Настроенный путь не указывает на существующий файл. Откройте настройки, чтобы исправить или очистить его, затем перезапустите Memospot.",
+  "loaderInvalidMemosBinaryHint": "Настроенный путь не указывает на исполняемый файл. Откройте настройки, чтобы исправить или очистить его, затем перезапустите Memospot.",
   "loaderInvalidServerUrl": "Недопустимый URL удалённого сервера",
   "loaderInvalidServerUrlCredentials": "URL не должен содержать учётные данные.",
   "loaderInvalidServerUrlGeneric": "URL недействителен.",

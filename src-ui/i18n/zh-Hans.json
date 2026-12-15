@@ -5,7 +5,7 @@
   "loaderConnected": "已连接。",
   "loaderErrRemoteServerNotReachable": "检查您的设置并确保Memos可以在提供的URL上访问。",
   "loaderInvalidMemosBinary": "Memos 二进制文件路径无效",
-  "loaderInvalidMemosBinaryHint": "配置的路径未指向现有文件。打开设置进行更正或清除，然后重新启动 Memospot。",
+  "loaderInvalidMemosBinaryHint": "配置的路径未指向可执行文件。打开设置进行更正或清除，然后重新启动 Memospot。",
   "loaderInvalidServerUrl": "远程服务器 URL 无效",
   "loaderInvalidServerUrlCredentials": "URL 不得包含凭据。",
   "loaderInvalidServerUrlGeneric": "URL 无效。",

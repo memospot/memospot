@@ -5,7 +5,7 @@
   "loaderConnected": "Connecté.",
   "loaderErrRemoteServerNotReachable": "Vérifiez vos paramètres et assurez-vous que les mémos sont accessibles à l'URL fournie.",
   "loaderInvalidMemosBinary": "Chemin du binaire Memos non valide",
-  "loaderInvalidMemosBinaryHint": "Le chemin configuré ne pointe pas vers un fichier existant. Ouvrez les paramètres pour le corriger ou l'effacer, puis redémarrez Memospot.",
+  "loaderInvalidMemosBinaryHint": "Le chemin configuré ne pointe pas vers un fichier exécutable. Ouvrez les paramètres pour le corriger ou l'effacer, puis redémarrez Memospot.",
   "loaderInvalidServerUrl": "URL de serveur distant non valide",
   "loaderInvalidServerUrlCredentials": "L'URL ne doit pas contenir d'identifiants.",
   "loaderInvalidServerUrlGeneric": "L'URL n'est pas valide.",

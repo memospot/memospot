@@ -384,12 +384,32 @@ enum MemosBinaryLookup {
     ConfiguredInvalid(PathBuf),
 }
 
+/// Whether `path` is a regular file with executable permission bits on
+/// platforms that expose them.
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// Locate the Memos server binary.
 ///
 /// Look for Memos server binary in the following order:
 /// 1. Provided Memos binary path from the configuration file; a non-blank
-///    path that cannot resolve to an existing file is reported as invalid
-///    instead of falling through to the search locations.
+///    path that cannot resolve to an existing executable file is reported
+///    as invalid instead of falling through to the search locations.
 /// 2. Development server-dist binary (debug builds only).
 /// 3. Memospot current working directory.
 /// 4. Memospot data directory.
@@ -404,7 +424,8 @@ fn find_memos(
     let resolver = PathResolver::from_env();
 
     // A configured binary path is authoritative: it must resolve to an
-    // existing file instead of silently falling back to the search paths.
+    // existing executable file instead of silently falling back to the
+    // search paths.
     if let Some(configured) = memos
         .binary_path
         .as_deref()
@@ -416,7 +437,7 @@ fn find_memos(
                 configured,
             )));
         };
-        if !path.exists() || !path.is_file() {
+        if !is_executable_file(&path) {
             return Ok(MemosBinaryLookup::ConfiguredInvalid(path));
         }
         return Ok(MemosBinaryLookup::Usable(path));
@@ -513,6 +534,18 @@ mod tests {
             memos_bin,
             dir,
         }
+    }
+
+    fn make_executable(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(path, permissions).expect("executable permissions");
+        }
+        #[cfg(not(unix))]
+        let _ = path;
     }
 
     fn config_with_port(port: u16) -> Config {
@@ -645,6 +678,7 @@ mod tests {
         let fixture = fixture();
         let custom = fixture.dir.path().join("custom-memos");
         fs::write(&custom, b"custom").expect("custom binary");
+        make_executable(&custom);
         let padded = format!(
             "  {}  ",
             fixture
@@ -665,6 +699,12 @@ mod tests {
         // THEN the plan uses the trimmed, absolutized configured binary,
         // the same resolution recovery applies to previous settings
         assert_eq!(plan.runtime.paths.memos_bin, custom);
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::Managed {
+                url: "http://localhost:5230/".to_string()
+            }
+        );
     }
 
     #[test]
@@ -687,6 +727,30 @@ mod tests {
             plan.runtime.active_server.target,
             ServerTarget::InvalidBinary {
                 path: missing.to_string_lossy().into_owned()
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_binary_path_that_is_not_executable_reports_invalid_binary() {
+        // GIVEN a configured binary path pointing at a non-executable file
+        let fixture = fixture();
+        let binary = fixture.dir.path().join("not-executable-memos");
+        fs::write(&binary, b"binary").expect("binary file");
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(binary.to_string_lossy().to_string());
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN the target reports the configured path as an invalid binary
+        assert_eq!(plan.runtime.paths.memos_bin, binary);
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: binary.to_string_lossy().into_owned()
             }
         );
     }
