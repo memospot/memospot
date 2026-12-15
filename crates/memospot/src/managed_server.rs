@@ -247,9 +247,9 @@ enum StopProgress {
 /// selects (see `StopProgress`), so a later stop retries the
 /// sequence instead of waiting on `Stopping` forever, while a
 /// finished stop stays terminally `Stopped`. `Stopped` is only ever
-/// reached through `finish`, when termination and checkpoint have
-/// completed and the PID record was removed unless retained (see
-/// `keep_pid_record`).
+/// reached through `finish`, when termination and any required
+/// checkpoint have completed and the PID record was removed unless
+/// retained (see `keep_pid_record`).
 struct StopClaim {
     lifecycle: Arc<Lifecycle>,
     claimed_from: LifecycleState,
@@ -281,10 +281,9 @@ impl StopClaim {
     /// Record that a verified server is still running after
     /// termination timed out.
     ///
-    /// Restoring `Blocked` keeps a later `start` from spawning a
-    /// second server on the same database while the survivor still
-    /// runs. The PID file stays in place, and a retry stop
-    /// re-attempts termination.
+    /// Restoring `Blocked` on unwind keeps a later `start` from
+    /// spawning a second server on the same database while the
+    /// survivor still runs. The PID file stays in place.
     fn mark_server_may_survive(&mut self) {
         self.progress = StopProgress::SurvivorPossible;
     }
@@ -315,9 +314,10 @@ impl Drop for StopClaim {
     fn drop(&mut self) {
         if !self.is_finished {
             let restore_target = match self.progress {
-                // A verified survivor may still run: block `start`
-                // and let a retry stop re-attempt termination,
-                // whatever the state before this claim was.
+                // A verified survivor may still run: on unwind,
+                // block `start` and let a retry stop re-attempt
+                // termination, whatever the state before this claim
+                // was.
                 StopProgress::SurvivorPossible => LifecycleState::Blocked,
                 StopProgress::Resolved => LifecycleState::NotStarted,
                 // Termination dispatched but outcome unresolved:
@@ -516,7 +516,8 @@ impl BoundManagedMemosServer {
         Err(last_error)
     }
 
-    /// Stop the Managed Memos server and checkpoint the database.
+    /// Stop the Managed Memos server and checkpoint the database
+    /// unless the server survives termination.
     ///
     /// Infallible. One execution: concurrent and repeat calls
     /// coalesce onto the first run instead of repeating kill,
@@ -550,9 +551,11 @@ impl BoundManagedMemosServer {
         self.server.inner.process.kill_children();
         stopping_claim.mark_termination_dispatched();
 
-        // Shutdown continues on every outcome: a mismatched or
-        // unterminable process is logged and left running while the
-        // checkpoint still runs. The PID file is kept only for a
+        // Shutdown continues on every outcome: a mismatched process
+        // is logged and left running while the checkpoint still runs.
+        // A timed-out verified survivor still owns the WAL, so
+        // checkpointing against it would delay exit for no benefit;
+        // skip it. The PID file is kept only for a
         // timed-out verified survivor, or when a stop claimed from
         // `Blocked` ends without resolving: in both cases the record
         // is what lets the next launch recover or block instead of
@@ -598,8 +601,10 @@ impl BoundManagedMemosServer {
             stopping_claim.mark_termination_resolved();
         }
 
-        let db_file = runtime.paths.memos_db_file.as_ref();
-        sqlite::wait_checkpoint(db_file).await;
+        if !stopping_claim.server_may_survive() {
+            let db_file = runtime.paths.memos_db_file.as_ref();
+            sqlite::wait_checkpoint(db_file).await;
+        }
         if !stopping_claim.keep_pid_record() {
             remove_pid_file(&runtime.paths.memospot_data).await;
         }

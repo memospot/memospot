@@ -1,6 +1,7 @@
 use crate::managed_server::TerminationOutcome;
 use crate::managed_server::test_support::*;
 use crate::remote::ServerTarget;
+use config::Config;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use tempfile::TempDir;
 
@@ -243,34 +244,41 @@ async fn stop_passes_recorded_identity_to_termination() {
 }
 
 #[tokio::test]
-async fn stop_with_unterminable_server_keeps_pid_file() {
-    // GIVEN a PID file whose matching server survives the
-    // termination wait
+async fn stop_with_unterminable_server_skips_checkpoint_and_keeps_pid_file() {
+    // GIVEN a started managed server whose matching process survives
+    // the termination wait, with a WAL that would hold the checkpoint
+    // in its retry loop
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
-    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
     *harness_
         .state
         .termination_outcome
         .lock()
         .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
-    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    std::fs::create_dir(dir.path().join("memos.db")).expect("database path as directory");
+    std::fs::write(dir.path().join("memos.db-wal"), b"").expect("wal file");
 
-    // WHEN stop runs THEN the sequence runs but the PID file stays
-    // in place for the next launch to recover or block on
-    server.stop().await;
+    // WHEN stop runs THEN it finishes without entering the checkpoint
+    // wait and leaves the PID file for the next launch to recover or
+    // block on
+    let mut stop = Box::pin(server.stop());
+    assert!(
+        matches!(poll_once(stop.as_mut()).await, std::task::Poll::Ready(())),
+        "stop should skip the checkpoint wait after timed-out termination"
+    );
 
     assert_eq!(
         harness_.state.journal(),
         vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
             "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
+            "terminate_pid:4242".to_string(),
         ]
     );
-    assert_eq!(
-        std::fs::read_to_string(&harness_.pid_file).expect("pid file contents"),
-        "4242 1700000000"
-    );
+    assert!(harness_.pid_file.exists());
 }
 
 #[tokio::test]
