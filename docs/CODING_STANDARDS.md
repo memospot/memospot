@@ -70,10 +70,18 @@ Canonical coding standards for AI agents working on this codebase.
 - Prefer method references over closures and inline format args (`format!("{var}")`).
 - Never ship `todo!` or `dbg!`. Remove them before linting.
 - Prefer `assert_eq!()` on entire objects, not individual fields.
+- Keep one test placement shape: declare `#[cfg(test)] mod tests;` in the owning module and put the tests in `foo/tests.rs` beside `foo.rs` (`src/tests.rs` for `lib.rs`). Never inline test bodies in the production file.
+- Keep `foo.rs` as the module root. Do not convert it to `foo/mod.rs` to host tests; the `foo/` directory exists only for child modules.
+- Gate the declaration once, in the parent. Never add `cfg(test)` gating inside a test file; platform `cfg` gates stay with the code they guard. Never declare `mod tests;` ungated.
+- Treat the tests module as a child of the module under test: it keeps private access. Only `crates/<name>/tests/` is integration and public-API-only.
+- Split `foo/tests.rs` into `foo/tests/{topic}.rs` with `tests.rs` as a declaration index when the suite covers distinct topics or grows past about 500 lines.
+- Put helpers shared by two or more modules' suites in `foo/test_support.rs` (gated, narrowest visibility). Keep helpers used by one suite in `foo/tests/support.rs`.
+- Put integration tests in `crates/<name>/tests/`, exercising the crate public API with real temp directories.
 
 ## TypeScript
 
 - Do not use `any` for TypeScript types.
 - Keep linter and formatter separate. Never run a second formatter beside the project formatter.
 - Never hand-edit generated code: change the source and regenerate.
+- Exercise real logic in integration tests and mock only at the system boundary.
 - When a linter rule is broken for framework components, disable it scoped with a why-comment instead of loosening the whole config.

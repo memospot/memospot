@@ -1,7 +1,6 @@
-#[cfg(test)]
+use crate::Config;
 use anyhow::bail;
-#[cfg(test)]
-use {crate::Config, std::env, std::fs, std::process::Command};
+use std::{env, fs, process::Command};
 
 /// Test that provided config is merged with
 /// default config in case of missing fields.

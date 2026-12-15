@@ -7,6 +7,7 @@
 //!
 
 mod async_runtime;
+#[cfg(test)]
 mod tests;
 
 use anyhow::{Result, format_err};
