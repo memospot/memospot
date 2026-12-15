@@ -86,7 +86,7 @@ fn create_webview(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRunt
 
 fn local_request_url() -> Url {
     let url = if cfg!(any(windows, target_os = "android")) {
-        "https://tauri.localhost"
+        "http://tauri.localhost"
     } else {
         "tauri://localhost"
     };
