@@ -89,7 +89,6 @@ panic-failed-to-create-data-directory =
 panic-failed-to-run-database-migrations =
     Fehler beim Ausführen von Datenbankmigrationen:
     { $error }
-panic-failed-to-spawn-memos = Fehler beim Spawnen von Memos
 panic-log-config-reset-error =
     Fehler beim Zurücksetzen der Protokollkonfigurationsdatei:
     { $file }
