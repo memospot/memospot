@@ -65,12 +65,6 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **THEN** a later start spawns a new managed Memos server instead of doing nothing (see Spawn Managed Memos Server)
 - **AND** a later stop still checkpoints SQLite WAL state and removes the PID file when the server does not survive that stop
 
-#### Scenario: Interrupted shutdown with a surviving server
-
-- **WHEN** a stop is cancelled or panics after termination timed out with the managed Memos server still running
-- **THEN** a later start does not spawn a second managed Memos server (see Kill Orphaned Processes)
-- **AND** a later stop retries termination (see Interrupted shutdown)
-
 #### Scenario: Interrupted shutdown while terminating a recorded server
 
 - **WHEN** a stop is cancelled or panics after termination was dispatched to a recorded Memos server while its outcome is still in flight or unobserved or unverified, other than the first stop interrupted after termination was dispatched since this run spawned that server
@@ -80,7 +74,8 @@ The system SHALL stop managed Memos processes during app shutdown.
 #### Scenario: Server survives shutdown termination
 
 - **WHEN** Memospot exits and the managed Memos server is still running after the termination attempt
-- **THEN** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
+- **THEN** shutdown does not wait on a SQLite checkpoint against the database the surviving server holds open
+- **AND** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
 
 #### Scenario: Retry stop ends with an unverified recorded server
 
