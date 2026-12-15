@@ -13,6 +13,11 @@ description = "Enables the get_server_state command."
 commands.allow = ["get_server_state"]
 
 [[permission]]
+identifier = "allow-get-spawn-failure"
+description = "Enables the get_spawn_failure command."
+commands.allow = ["get_spawn_failure"]
+
+[[permission]]
 identifier = "allow-get-theme"
 description = "Enables the get_theme command."
 commands.allow = ["get_theme"]

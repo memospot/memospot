@@ -128,14 +128,16 @@ async fn start_fails_after_two_attempts_without_pid_file() {
         .lock()
         .expect("spawn results lock")
         .extend([
-            Err(anyhow::anyhow!("boom")),
-            Err(anyhow::anyhow!("boom again")),
+            Err(anyhow::anyhow!("first spawn boom")),
+            Err(anyhow::anyhow!("second spawn boom")),
         ]);
 
     // WHEN start runs THEN it gives up after the frozen two attempts
-    let result = server.start(&Config::default()).await;
+    let error = server.start(&Config::default()).await.unwrap_err();
+    let message = format!("{error:#}");
 
-    assert!(result.is_err());
+    assert!(message.contains("first spawn boom"));
+    assert!(message.contains("second spawn boom"));
     assert_eq!(
         harness_.state.journal(),
         vec![

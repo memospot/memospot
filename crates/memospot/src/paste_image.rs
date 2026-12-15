@@ -1433,6 +1433,7 @@ mod tests {
                 .bind(runtime),
                 config: store.clone(),
                 memos_version: Arc::new(RwLock::new(None)),
+                spawn_failure: Arc::new(RwLock::new(None)),
                 zoom_level: Arc::new(RwLock::new(1.0)),
                 window_states: crate::window_state::WindowStateQueue::new(
                     store.clone(),

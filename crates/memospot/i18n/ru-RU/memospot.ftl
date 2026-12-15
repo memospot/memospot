@@ -89,7 +89,6 @@ panic-failed-to-create-data-directory =
 panic-failed-to-run-database-migrations =
     Не удалось выполнить миграции базы данных:
     { $error }
-panic-failed-to-spawn-memos = Не удалось запустить Memos
 panic-log-config-reset-error =
     Не удалось сбросить файл конфигурации журнала:
     { $file }

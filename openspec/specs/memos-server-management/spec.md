@@ -8,12 +8,23 @@ Run the managed local Memos server, keep it clean across restarts, gate loading 
 
 ### Requirement: Spawn Managed Memos Server
 
-When running in standalone mode (no remote server configured), the system SHALL spawn the resolved Memos server binary as a child process (see runtime-configuration).
+When running in standalone mode (no remote server configured) with a usable resolved Memos server binary, the system SHALL spawn that binary as a child process (see runtime-configuration).
 
 #### Scenario: App launch
 
-- **WHEN** Memospot is launched
+- **WHEN** Memospot is launched with a usable resolved Memos server binary
 - **THEN** it starts the Memos binary with appropriate environment variables and working directory
+
+#### Scenario: Spawn attempts fail
+
+- **WHEN** the managed server binary fails to spawn after the retry attempts
+- **THEN** no managed Memos server is running
+- **AND** startup remains active in a recoverable spawn-failure state (see Check API Readiness)
+
+#### Scenario: Unusable configured binary path
+
+- **WHEN** startup enters the invalid-binary state (see runtime-configuration)
+- **THEN** no managed Memos server is spawned
 
 #### Scenario: Shutdown requested before spawn completes
 
@@ -166,6 +177,21 @@ For a valid resolved target, the system SHALL probe API readiness during startup
 - **WHEN** the resolved server target is invalid
 - **THEN** the loader shows the invalid-URL state immediately without retries
 - **AND** displays a safe redacted value or placeholder and a localized reason
+- **AND** offers Settings and Restart
+- **AND** no version is delivered
+
+#### Scenario: Invalid local Memos binary
+
+- **WHEN** startup enters the invalid-binary state for the managed local server (see runtime-configuration)
+- **THEN** the loader shows the invalid-binary state immediately without retries
+- **AND** displays the configured path and a localized hint
+- **AND** offers Settings and Restart
+- **AND** no version is delivered
+
+#### Scenario: Spawn failure
+
+- **WHEN** the managed server spawn fails (see Spawn Managed Memos Server)
+- **THEN** the loader stops retrying and shows a spawn-failure state naming the binary path and full error detail
 - **AND** offers Settings and Restart
 - **AND** no version is delivered
 

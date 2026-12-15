@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import type { ServerSpawnFailure } from "../../lib/types/gen/ServerSpawnFailure";
 import type { ServerTarget } from "../../lib/types/gen/ServerTarget";
 import {
     LOADER_MAX_RETRIES,
     type LoaderPorts,
     type LoaderState,
-    runLoaderFlow
+    runLoaderFlow,
+    watchSpawnFailure
 } from "./loaderFlow";
 
 const RETRY_DELAYS = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
@@ -12,6 +14,7 @@ const RETRY_DELAYS = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
 type FakeOptions = {
     env?: Record<string, string>;
     serverState?: ServerTarget | Error;
+    spawnFailure?: Array<ServerSpawnFailure | null>;
     ping?: (attempt: number) => boolean | Error;
 };
 
@@ -21,8 +24,11 @@ function expectedState(overrides: Partial<LoaderState> = {}): LoaderState {
         isConnected: false,
         isLocalhost: false,
         isInvalidUrl: false,
+        isInvalidBinary: false,
+        isSpawnFailed: false,
         displayUrl: "",
         invalidReason: "invalid",
+        spawnError: "",
         retries: 0,
         ...overrides
     };
@@ -38,6 +44,7 @@ function createFakes(options: FakeOptions = {}) {
         states: [] as LoaderState[]
     };
     let pingAttempt = 0;
+    let spawnFailureCall = 0;
 
     const ports: LoaderPorts = {
         getEnv: async (name) => {
@@ -53,6 +60,15 @@ function createFakes(options: FakeOptions = {}) {
                 throw target;
             }
             return target;
+        },
+        getSpawnFailure: async () => {
+            const failures = options.spawnFailure;
+            if (!failures || failures.length === 0) {
+                return null;
+            }
+            const failure = failures[Math.min(spawnFailureCall, failures.length - 1)];
+            spawnFailureCall += 1;
+            return failure;
         },
         pingMemos: async (url) => {
             record.pingUrls.push(url);
@@ -75,6 +91,7 @@ function createFakes(options: FakeOptions = {}) {
 
     return {
         record,
+        ports,
         run: () =>
             runLoaderFlow(ports, {
                 onStateChange: (state) => record.states.push(state)
@@ -198,6 +215,125 @@ describe("runLoaderFlow", () => {
         expect(record.pingUrls).toEqual([]);
         expect(record.delays).toEqual([]);
         expect(record.redirects).toEqual([]);
+    });
+
+    it("shows the invalid binary state without retrying", async () => {
+        // GIVEN an invalid local binary target
+        const { record, run } = createFakes({
+            serverState: {
+                kind: "invalidBinary",
+                path: "/opt/memos/missing-memos"
+            }
+        });
+
+        // WHEN the loader flow runs
+        const state = await run();
+
+        // THEN the configured path is kept and nothing is pinged
+        expect(state).toEqual(
+            expectedState({
+                isError: true,
+                isInvalidBinary: true,
+                displayUrl: "/opt/memos/missing-memos"
+            })
+        );
+        expect(record.pingUrls).toEqual([]);
+        expect(record.delays).toEqual([]);
+        expect(record.redirects).toEqual([]);
+    });
+
+    it("shows the spawn failure state without retrying", async () => {
+        // GIVEN a recorded managed-server spawn failure
+        const failure = {
+            path: "/opt/memos/memos",
+            error: "failed to spawn Memos server: Permission denied (os error 13)"
+        };
+        const { record, run } = createFakes({ spawnFailure: [failure] });
+
+        // WHEN the loader flow runs
+        const state = await run();
+
+        // THEN the path and error are kept and no ping or retry runs
+        expect(state).toEqual(
+            expectedState({
+                isError: true,
+                isSpawnFailed: true,
+                isLocalhost: true,
+                displayUrl: failure.path,
+                spawnError: failure.error
+            })
+        );
+        expect(record.pingUrls).toEqual([]);
+        expect(record.delays).toEqual([]);
+        expect(record.redirects).toEqual([]);
+    });
+
+    it("stops retrying when a spawn failure appears later", async () => {
+        // GIVEN a spawn failure recorded after the first ping fails
+        const failure = {
+            path: "/opt/memos/memos",
+            error: "failed to spawn Memos server: Exec format error (os error 8)"
+        };
+        const { record, run } = createFakes({
+            spawnFailure: [null, failure],
+            ping: () => false
+        });
+
+        // WHEN the loader flow runs
+        const state = await run();
+
+        // THEN it reports the failure on the next attempt
+        expect(state).toEqual(
+            expectedState({
+                isError: true,
+                isSpawnFailed: true,
+                isLocalhost: true,
+                displayUrl: failure.path,
+                spawnError: failure.error,
+                retries: 1
+            })
+        );
+        expect(record.pingUrls).toEqual(["http://localhost:5230"]);
+        expect(record.delays).toEqual([300]);
+        expect(record.redirects).toEqual([]);
+    });
+
+    it("watches for a spawn failure after the retry budget", async () => {
+        // GIVEN a spawn failure that appears only after one empty poll
+        const failure = {
+            path: "/opt/memos/memos",
+            error: "failed to spawn Memos server: Permission denied (os error 13)"
+        };
+        const { record, ports } = createFakes({ spawnFailure: [null, failure] });
+        const applied: ServerSpawnFailure[] = [];
+
+        // WHEN the post-budget watcher runs
+        await watchSpawnFailure(ports, (value) => applied.push(value), { pollIntervalMs: 250 });
+
+        // THEN it waits between polls and delivers the recorded failure
+        expect(applied).toEqual([failure]);
+        expect(record.delays).toEqual([250]);
+        expect(record.loggedErrors).toEqual([]);
+    });
+
+    it("stops the spawn failure watcher when cancelled", async () => {
+        // GIVEN a watcher cancelled after its first empty poll
+        const { record, ports } = createFakes();
+        const applied: ServerSpawnFailure[] = [];
+        let checks = 0;
+
+        // WHEN the watcher polls once and the interval elapses
+        await watchSpawnFailure(ports, (value) => applied.push(value), {
+            pollIntervalMs: 500,
+            shouldContinue: () => {
+                checks += 1;
+                return checks <= 2;
+            }
+        });
+
+        // THEN it stops without delivering a failure
+        expect(applied).toEqual([]);
+        expect(record.delays).toEqual([500]);
     });
 
     it("reports an error when the server state cannot be read", async () => {

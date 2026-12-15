@@ -29,7 +29,7 @@ mod zip;
 use crate::event::handle_run_events;
 use crate::remote::ServerTarget;
 use crate::route::Route;
-use crate::runtime_config::{AppState, ConfigStore};
+use crate::runtime_config::{AppState, ConfigStore, ServerSpawnFailure};
 use crate::window::{Window, build_main_window, main_window_position};
 use dialog::*;
 use i18n::*;
@@ -170,17 +170,26 @@ pub fn run() {
 
     init::set_env_vars(&current_config);
 
-    if runtime.active_server.target.is_invalid() {
-        warn!(
-            "invalid remote server URL: {}. Memospot will start in recovery mode",
-            runtime.active_server.target.display()
-        );
+    match &runtime.active_server.target {
+        ServerTarget::Invalid { display, .. } => {
+            warn!("invalid remote server URL: {display}. Memospot will start in recovery mode")
+        }
+        ServerTarget::InvalidBinary { path } => warn!(
+            "invalid configured Memos binary path: {path}. Memospot will start in recovery mode"
+        ),
+        ServerTarget::Managed { .. } | ServerTarget::Remote { .. } => {}
     }
     info!(
         "Memos data directory: {}",
         runtime.paths.memos_data.to_string_lossy()
     );
-    info!("Memos URL: {}", runtime.active_server.target.display());
+    match &runtime.active_server.target {
+        ServerTarget::Managed { url } | ServerTarget::Remote { url } => {
+            info!("Memos URL: {url}");
+        }
+        ServerTarget::Invalid { display, .. } => info!("Memos URL: {display}"),
+        ServerTarget::InvalidBinary { path } => info!("Memos binary: {path}"),
+    }
     info!("Starting Memospot.");
     info!(
         "Memospot data path: {}",
@@ -197,6 +206,9 @@ pub fn run() {
         }
         ServerTarget::Invalid { display, .. } => {
             info!("running in recovery mode for invalid server target `{display}`");
+        }
+        ServerTarget::InvalidBinary { path } => {
+            info!("running in recovery mode for invalid Memos binary path `{path}`");
         }
         ServerTarget::Managed { .. } => {}
     }
@@ -249,6 +261,7 @@ pub fn run() {
         managed_memos_server,
         config: config.clone(),
         memos_version: Arc::new(RwLock::new(None)),
+        spawn_failure: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
         window_states: crate::window_state::WindowStateQueue::new(config, maximized),
         paste: crate::paste_image::PasteImageState::default(),
@@ -257,13 +270,25 @@ pub fn run() {
     if app_state.runtime.active_server.target.is_managed() {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
         let current_ = app_state.config.snapshot().current;
+        let spawn_failure_ = app_state.spawn_failure.clone();
+        let memos_bin = app_state
+            .runtime
+            .paths
+            .memos_bin
+            .to_string_lossy()
+            .into_owned();
         // Start migrates the database before spawning, under the same
         // starting state shutdown waits on (see `BoundManagedMemosServer::start`).
         async_runtime::spawn(async move {
-            managed_memos_server_
-                .start(&current_)
-                .await
-                .expect_dialog(fl!("panic-failed-to-spawn-memos"));
+            if let Err(error) = managed_memos_server_.start(&current_).await {
+                let error = format!("{error:#}");
+                warn!("failed to spawn Memos server: {error}");
+                *spawn_failure_.write().expect("spawn failure lock poisoned") =
+                    Some(ServerSpawnFailure {
+                        path: memos_bin,
+                        error,
+                    });
+            }
         });
     }
 
@@ -311,6 +336,7 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             cmd::get_server_state,
+            cmd::get_spawn_failure,
             cmd::get_theme,
             cmd::get_reduce_animation_status,
             cmd::get_locale_preference,

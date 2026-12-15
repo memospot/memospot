@@ -73,7 +73,6 @@ panic-failed-to-create-data-directory = ¡Error al crear el directorio de datos!
     { $dir }
 panic-failed-to-run-database-migrations = Error al ejecutar las migraciones de base de datos:
     { $error }
-panic-failed-to-spawn-memos = Error al iniciar Memos
 panic-log-config-reset-error = Error al restablecer el archivo de configuración de registros:
     { $file }
     Por favor, elimínelo y reinicie la aplicación.

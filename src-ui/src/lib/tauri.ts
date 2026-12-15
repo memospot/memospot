@@ -10,6 +10,7 @@ import type { Operation } from "fast-json-patch";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
 import type { RemoteUrlResult } from "./types/gen/RemoteUrlResult";
+import type { ServerSpawnFailure } from "./types/gen/ServerSpawnFailure";
 import type { ServerTarget } from "./types/gen/ServerTarget";
 
 const browserError = new Error("Not running in Tauri!");
@@ -33,6 +34,13 @@ export async function open(url: string): Promise<void> {
  */
 export async function getServerState(): Promise<ServerTarget> {
     return (await invoke("get_server_state")) as ServerTarget;
+}
+
+/**
+ * Get the managed server spawn failure, if startup recorded one.
+ */
+export async function getSpawnFailure(): Promise<ServerSpawnFailure | null> {
+    return (await invoke("get_spawn_failure")) as ServerSpawnFailure | null;
 }
 
 /**

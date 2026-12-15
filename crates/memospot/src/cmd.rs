@@ -9,7 +9,7 @@
 mod tests;
 
 use crate::remote::{RemoteUrlResult, ServerTarget, parse_remote_url};
-use crate::runtime_config::{AppState, ConfigUpdateResult};
+use crate::runtime_config::{AppState, ConfigUpdateResult, ServerSpawnFailure};
 use crate::window::Window;
 use crate::{i18n, memos_api, menu};
 use config::Config;
@@ -64,6 +64,17 @@ fn apply_locale<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
 #[command]
 pub async fn get_server_state(state: State<'_, AppState>) -> Result<ServerTarget, String> {
     Ok(state.runtime.active_server.target.clone())
+}
+
+#[command]
+pub async fn get_spawn_failure(
+    state: State<'_, AppState>,
+) -> Result<Option<ServerSpawnFailure>, String> {
+    Ok(state
+        .spawn_failure
+        .read()
+        .expect("spawn failure lock poisoned")
+        .clone())
 }
 
 #[command]

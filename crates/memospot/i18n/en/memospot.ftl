@@ -73,7 +73,6 @@ panic-failed-to-create-data-directory = Failed to create data directory!
     { $dir }
 panic-failed-to-run-database-migrations = Failed to run database migrations:
     { $error }
-panic-failed-to-spawn-memos = Failed to spawn Memos
 panic-log-config-reset-error = Failed to reset the log configuration file:
     { $file }
     Please delete it and restart the application.
