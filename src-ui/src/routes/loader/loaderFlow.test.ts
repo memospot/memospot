@@ -21,6 +21,7 @@ function expectedState(overrides: Partial<LoaderState> = {}): LoaderState {
         isConnected: false,
         isLocalhost: false,
         isInvalidUrl: false,
+        isInvalidBinary: false,
         displayUrl: "",
         invalidReason: "invalid",
         retries: 0,
@@ -193,6 +194,31 @@ describe("runLoaderFlow", () => {
                 isInvalidUrl: true,
                 displayUrl: "<invalid URL>",
                 invalidReason: "missingScheme"
+            })
+        );
+        expect(record.pingUrls).toEqual([]);
+        expect(record.delays).toEqual([]);
+        expect(record.redirects).toEqual([]);
+    });
+
+    it("shows the invalid binary state without retrying", async () => {
+        // GIVEN an invalid local binary target
+        const { record, run } = createFakes({
+            serverState: {
+                kind: "invalidBinary",
+                path: "/opt/memos/missing-memos"
+            }
+        });
+
+        // WHEN the loader flow runs
+        const state = await run();
+
+        // THEN the configured path is kept and nothing is pinged
+        expect(state).toEqual(
+            expectedState({
+                isError: true,
+                isInvalidBinary: true,
+                displayUrl: "/opt/memos/missing-memos"
             })
         );
         expect(record.pingUrls).toEqual([]);

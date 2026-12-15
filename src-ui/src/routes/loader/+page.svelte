@@ -125,14 +125,20 @@ onMount(async () => {
   {:else}
     <div class="w-full max-w-md rounded-2xl border bg-card px-8 py-9 text-center shadow-xl">
       <h1 id="status" class="text-xl font-semibold tracking-tight" aria-live="polite">
-        {
-          redirectDetails.isInvalidUrl ? m.loaderInvalidServerUrl() : m.loaderSomethingWentWrong()
-        }
+        {#if redirectDetails.isInvalidUrl}
+          {m.loaderInvalidServerUrl()}
+        {:else if redirectDetails.isInvalidBinary}
+          {m.loaderInvalidMemosBinary()}
+        {:else}
+          {m.loaderSomethingWentWrong()}
+        {/if}
       </h1>
       <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
         {#if redirectDetails.isInvalidUrl}
           {invalidReasonText(redirectDetails.invalidReason)}
           {m.loaderInvalidServerUrlHint()}
+        {:else if redirectDetails.isInvalidBinary}
+          {m.loaderInvalidMemosBinaryHint()}
         {:else}
           {m.loaderNoResponse()}
           {#if redirectDetails.isLocalhost}
@@ -143,7 +149,7 @@ onMount(async () => {
         {/if}
       </p>
       <div class="mt-5 flex flex-wrap justify-center gap-2">
-        {#if !redirectDetails.isInvalidUrl}
+        {#if !redirectDetails.isInvalidUrl && !redirectDetails.isInvalidBinary}
           <Button
             title={m.loaderCheckAgainIfServerStarted()}
             onclick={() => window.location.replace(window.location.href)}

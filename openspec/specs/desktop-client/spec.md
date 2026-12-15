@@ -13,6 +13,7 @@ The system SHALL resolve the runtime Memos URL from configuration and determine 
 #### Scenario: Remote server not enabled
 
 - **WHEN** `memospot.remote.enabled` is not `true` or `memospot.remote.url` is empty
+- **AND** the configured Memos binary path is usable (see runtime-configuration)
 - **THEN** Memospot uses `http://localhost:<port>/` as its runtime URL, where `<port>` is the configured Memos port or a free port chosen when the configured port is busy
 - **AND** starts the managed local Memos server (see memos-server-management)
 
@@ -21,6 +22,11 @@ The system SHALL resolve the runtime Memos URL from configuration and determine 
 - **WHEN** `memospot.remote.enabled` is `true` and `memospot.remote.url` is a valid `http` or `https` URL
 - **THEN** Memospot uses that normalized remote URL as its runtime URL
 - **AND** treats the app as client mode unless the resolved URL matches the managed localhost pattern
+
+#### Scenario: Managed server binary is unusable
+
+- **WHEN** the resolved server target is the managed local server and the configured Memos binary path cannot be used (see runtime-configuration)
+- **THEN** Memospot resolves the recoverable invalid-binary state instead of a local runtime URL
 
 #### Scenario: Remote server enabled with an invalid URL
 

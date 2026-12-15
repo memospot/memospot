@@ -44,7 +44,8 @@ pub struct RuntimePaths {
 /// Active server connection details of the running process.
 #[derive(TS, Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct ActiveServer {
-    /// Resolved server target. Invalid targets carry a redacted display value.
+    /// Resolved server target. Invalid remote targets carry a redacted
+    /// display value; invalid-binary targets carry the configured local path.
     pub target: ServerTarget,
     /// User-Agent header sent to Memos server.
     pub user_agent: String,

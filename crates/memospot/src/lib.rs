@@ -131,12 +131,6 @@ pub fn run() {
                 dir = path.to_string_lossy()
             ))
         }
-        startup::StartupError::CustomMemosBinaryPath { path } => {
-            panic_dialog!(fl!(
-                "panic-unable-to-resolve-custom-binary-path",
-                path = path.to_string_lossy()
-            ))
-        }
         startup::StartupError::DatabaseFileNotWritable { path, error } => {
             panic_dialog!(fl!(
                 "panic-database-file-is-not-writable",
@@ -176,17 +170,26 @@ pub fn run() {
 
     init::set_env_vars(&current_config);
 
-    if runtime.active_server.target.is_invalid() {
-        warn!(
-            "invalid remote server URL: {}. Memospot will start in recovery mode",
-            runtime.active_server.target.display()
-        );
+    match &runtime.active_server.target {
+        ServerTarget::Invalid { display, .. } => {
+            warn!("invalid remote server URL: {display}. Memospot will start in recovery mode")
+        }
+        ServerTarget::InvalidBinary { path } => warn!(
+            "invalid configured Memos binary path: {path}. Memospot will start in recovery mode"
+        ),
+        ServerTarget::Managed { .. } | ServerTarget::Remote { .. } => {}
     }
     info!(
         "Memos data directory: {}",
         runtime.paths.memos_data.to_string_lossy()
     );
-    info!("Memos URL: {}", runtime.active_server.target.display());
+    match &runtime.active_server.target {
+        ServerTarget::Managed { url } | ServerTarget::Remote { url } => {
+            info!("Memos URL: {url}");
+        }
+        ServerTarget::Invalid { display, .. } => info!("Memos URL: {display}"),
+        ServerTarget::InvalidBinary { path } => info!("Memos binary: {path}"),
+    }
     info!("Starting Memospot.");
     info!(
         "Memospot data path: {}",
@@ -203,6 +206,9 @@ pub fn run() {
         }
         ServerTarget::Invalid { display, .. } => {
             info!("running in recovery mode for invalid server target `{display}`");
+        }
+        ServerTarget::InvalidBinary { path } => {
+            info!("running in recovery mode for invalid Memos binary path `{path}`");
         }
         ServerTarget::Managed { .. } => {}
     }

@@ -266,7 +266,10 @@ pub fn validate_remote_transition(
     validate_remote_config(candidate)
 }
 
-/// Runtime server target resolved at startup.
+/// Runtime server state resolved at startup.
+///
+/// `Invalid` carries a redacted remote URL display; `InvalidBinary` carries
+/// the unusable configured local binary path.
 #[derive(TS, Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ServerTarget {
@@ -280,6 +283,9 @@ pub enum ServerTarget {
         display: String,
         reason: RemoteUrlErrorKind,
     },
+    InvalidBinary {
+        path: String,
+    },
 }
 
 impl ServerTarget {
@@ -287,24 +293,12 @@ impl ServerTarget {
     pub fn url(&self) -> Option<&str> {
         match self {
             Self::Managed { url } | Self::Remote { url } => Some(url),
-            Self::Invalid { .. } => None,
+            Self::Invalid { .. } | Self::InvalidBinary { .. } => None,
         }
     }
 
     pub fn is_managed(&self) -> bool {
         matches!(self, Self::Managed { .. })
-    }
-
-    pub fn is_invalid(&self) -> bool {
-        matches!(self, Self::Invalid { .. })
-    }
-
-    /// Redacted display value for logs and the loader.
-    pub fn display(&self) -> &str {
-        match self {
-            Self::Managed { url } | Self::Remote { url } => url,
-            Self::Invalid { display, .. } => display,
-        }
     }
 }
 

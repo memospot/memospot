@@ -110,12 +110,6 @@ panic-unable-to-create-backup-directory =
     Не удалось создать каталог резервной копии!
     { $dir }
 panic-unable-to-find-memos-binary = Не удалось найти исполняемый файл сервера Memos!
-panic-unable-to-resolve-custom-binary-path =
-    Не удалось разрешить пользовательский путь к исполняемому файлу Memos!
-    { $path }
-
-    Убедитесь, что путь существует как файл, или удалите
-    настройку `memos.binary_path`, чтобы использовать стандартный поиск исполняемых файлов.
 panic-unable-to-resolve-custom-data-directory =
     Не удалось разрешить пользовательский каталог данных Memos!
     { $dir }

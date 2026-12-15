@@ -4,6 +4,8 @@
   "loaderCheckAgainIfServerStarted": "Verificar de nuevo si el servidor ha iniciado",
   "loaderConnected": "Conectado.",
   "loaderErrRemoteServerNotReachable": "Verifica tu configuración y asegúrate de que Memos sea accesible en la URL proporcionada.",
+  "loaderInvalidMemosBinary": "Ruta del binario de Memos no válida",
+  "loaderInvalidMemosBinaryHint": "La ruta configurada no apunta a un archivo existente. Abre Ajustes para corregirla o borrarla y reinicia Memospot.",
   "loaderInvalidServerUrl": "URL de servidor remoto no válida",
   "loaderInvalidServerUrlCredentials": "La URL no debe contener credenciales.",
   "loaderInvalidServerUrlGeneric": "La URL no es válida.",

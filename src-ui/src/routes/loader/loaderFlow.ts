@@ -11,6 +11,7 @@ export type LoaderState = {
     isConnected: boolean;
     isLocalhost: boolean;
     isInvalidUrl: boolean;
+    isInvalidBinary: boolean;
     displayUrl: string;
     invalidReason: RemoteUrlErrorKind;
     retries: number;
@@ -36,6 +37,7 @@ export const INITIAL_LOADER_STATE: LoaderState = {
     isConnected: false,
     isLocalhost: false,
     isInvalidUrl: false,
+    isInvalidBinary: false,
     displayUrl: "",
     invalidReason: "invalid",
     retries: 0
@@ -43,6 +45,7 @@ export const INITIAL_LOADER_STATE: LoaderState = {
 
 type ClassifiedTarget =
     | { kind: "invalid"; display: string; reason: RemoteUrlErrorKind }
+    | { kind: "invalidBinary"; path: string }
     | { kind: "managed"; url: string; isLocalhost: true }
     | { kind: "remote"; url: string; isLocalhost: false };
 
@@ -53,6 +56,9 @@ function classifyServerTarget(target: ServerTarget): ClassifiedTarget {
             display: target.display,
             reason: target.reason
         };
+    }
+    if (target.kind === "invalidBinary") {
+        return { kind: "invalidBinary", path: target.path };
     }
 
     return target.kind === "managed"
@@ -107,6 +113,14 @@ export async function runLoaderFlow(
             isInvalidUrl: true,
             displayUrl: target.display,
             invalidReason: target.reason
+        });
+    }
+    if (target.kind === "invalidBinary") {
+        return publish({
+            ...state,
+            isError: true,
+            isInvalidBinary: true,
+            displayUrl: target.path
         });
     }
 

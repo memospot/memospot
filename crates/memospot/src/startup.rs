@@ -58,8 +58,6 @@ pub enum StartupError {
     ConfigNotWritable { path: PathBuf, error: String },
     /// A configured custom Memos data directory could not be resolved.
     CustomMemosDataDirectory { path: PathBuf },
-    /// A configured custom Memos binary path could not be resolved or is not a file.
-    CustomMemosBinaryPath { path: PathBuf },
     /// An existing Memos database file is not writable.
     DatabaseFileNotWritable { path: PathBuf, error: String },
     /// No free port is available.
@@ -179,6 +177,18 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
     }
 
     let server_target = resolve_server_target(&current_config, effective_port);
+    let (memos_bin, server_target) =
+        match find_memos(&effective_memos, &memospot_data, &memospot_cwd)? {
+            MemosBinaryLookup::Usable(path) => (path, server_target),
+            MemosBinaryLookup::ConfiguredInvalid(path) if server_target.is_managed() => {
+                let target = ServerTarget::InvalidBinary {
+                    path: path.to_string_lossy().into_owned(),
+                };
+                (path, target)
+            }
+            MemosBinaryLookup::ConfiguredInvalid(path) => (path, server_target),
+        };
+
     // Fail closed only for a managed target: a verified orphan that
     // survived recovery would share its database with the server
     // about to spawn. Remote and invalid targets spawn no local
@@ -236,8 +246,6 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         current_config.memospot.updater.last_check = Some(now_secs);
     }
 
-    let memos_bin = find_memos(&effective_memos, &memospot_data, &memospot_cwd)?;
-
     let main_title = match &server_target {
         ServerTarget::Managed { .. } => {
             if is_debug {
@@ -253,7 +261,9 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
                 .trim_end_matches("/");
             format!("Memospot - {url}")
         }
-        ServerTarget::Invalid { .. } => "Memospot".to_string(),
+        ServerTarget::Invalid { .. } | ServerTarget::InvalidBinary { .. } => {
+            "Memospot".to_string()
+        }
     };
 
     let runtime = RuntimeContext {
@@ -369,12 +379,17 @@ fn database_file(memos: &Memos, memos_data: &Path) -> Result<PathBuf, StartupErr
     Ok(db_path)
 }
 
+enum MemosBinaryLookup {
+    Usable(PathBuf),
+    ConfiguredInvalid(PathBuf),
+}
+
 /// Locate the Memos server binary.
 ///
 /// Look for Memos server binary in the following order:
 /// 1. Provided Memos binary path from the configuration file; a non-blank
-///    path must resolve to an existing file or startup fails instead of
-///    falling through to the search locations.
+///    path that cannot resolve to an existing file is reported as invalid
+///    instead of falling through to the search locations.
 /// 2. Development server-dist binary (debug builds only).
 /// 3. Memospot current working directory.
 /// 4. Memospot data directory.
@@ -385,7 +400,9 @@ fn find_memos(
     memos: &Memos,
     memospot_data: &Path,
     memospot_cwd: &Path,
-) -> Result<PathBuf, StartupError> {
+) -> Result<MemosBinaryLookup, StartupError> {
+    let resolver = PathResolver::from_env();
+
     // A configured binary path is authoritative: it must resolve to an
     // existing file instead of silently falling back to the search paths.
     if let Some(configured) = memos
@@ -394,15 +411,15 @@ fn find_memos(
         .map(str::trim)
         .filter(|path| !path.is_empty())
     {
-        let path = PathResolver::from_env()
-            .configured_binary_path(Some(configured))
-            .ok_or_else(|| StartupError::CustomMemosBinaryPath {
-                path: PathBuf::from(configured),
-            })?;
+        let Some(path) = resolver.configured_binary_path(Some(configured)) else {
+            return Ok(MemosBinaryLookup::ConfiguredInvalid(PathBuf::from(
+                configured,
+            )));
+        };
         if !path.exists() || !path.is_file() {
-            return Err(StartupError::CustomMemosBinaryPath { path });
+            return Ok(MemosBinaryLookup::ConfiguredInvalid(path));
         }
-        return Ok(path);
+        return Ok(MemosBinaryLookup::Usable(path));
     }
 
     #[cfg(debug_assertions)]
@@ -419,11 +436,9 @@ fn find_memos(
         let binary = server_dist_dir.join(format!("memos-{current_triple}"));
         if binary.exists() {
             warn!("Using Memos server from {binary:?}");
-            return Ok(binary);
+            return Ok(MemosBinaryLookup::Usable(binary));
         }
     }
-
-    let resolver = PathResolver::from_env();
 
     let mut search_paths: Vec<PathBuf> =
         Vec::from([memospot_cwd.to_path_buf(), memospot_data.to_path_buf()]);
@@ -462,7 +477,7 @@ fn find_memos(
         let memos_path = path.join(binary_name);
         if memos_path.exists() && memos_path.is_file() {
             info!("Memos server found at: {}", memos_path.to_string_lossy());
-            return Ok(memos_path);
+            return Ok(MemosBinaryLookup::Usable(memos_path));
         }
     }
 
@@ -653,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_configured_binary_path_fails_instead_of_falling_back() {
+    fn missing_configured_binary_path_reports_invalid_binary_instead_of_falling_back() {
         // GIVEN a configured binary path that does not exist, while a
         // fallback binary exists in the current working directory
         let fixture = fixture();
@@ -663,15 +678,21 @@ mod tests {
         let ports = stub_ports(config, Some);
 
         // WHEN startup resolves
-        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
 
-        // THEN startup fails naming the configured path instead of using
-        // the binary found during search
-        assert_eq!(error, StartupError::CustomMemosBinaryPath { path: missing });
+        // THEN the target reports the configured path instead of using the
+        // binary found during search
+        assert_eq!(plan.runtime.paths.memos_bin, missing);
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: missing.to_string_lossy().into_owned()
+            }
+        );
     }
 
     #[test]
-    fn configured_binary_path_that_is_a_directory_fails_resolution() {
+    fn configured_binary_path_that_is_a_directory_reports_invalid_binary() {
         // GIVEN a configured binary path pointing at a directory
         let fixture = fixture();
         let directory = fixture.dir.path().join("not-a-binary");
@@ -681,17 +702,20 @@ mod tests {
         let ports = stub_ports(config, Some);
 
         // WHEN startup resolves
-        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
 
-        // THEN startup fails naming the configured directory
+        // THEN the target reports the configured directory
+        assert_eq!(plan.runtime.paths.memos_bin, directory);
         assert_eq!(
-            error,
-            StartupError::CustomMemosBinaryPath { path: directory }
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: directory.to_string_lossy().into_owned()
+            }
         );
     }
 
     #[test]
-    fn unresolvable_configured_binary_path_fails_with_configured_value() {
+    fn unresolvable_configured_binary_path_reports_configured_value() {
         // GIVEN a configured path whose user home cannot be expanded
         let fixture = fixture();
         let configured = "~memospot-missing-user-378/memos";
@@ -700,13 +724,88 @@ mod tests {
         let ports = stub_ports(config, Some);
 
         // WHEN startup resolves
-        let error = resolve(inputs(&fixture, ports, false, false)).unwrap_err();
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
 
-        // THEN startup fails naming the configured value
+        // THEN the target reports the configured value
+        assert_eq!(plan.runtime.paths.memos_bin, PathBuf::from(configured));
         assert_eq!(
-            error,
-            StartupError::CustomMemosBinaryPath {
-                path: PathBuf::from(configured)
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: configured.to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn remote_target_ignores_unusable_configured_binary_path() {
+        // GIVEN a valid remote target and an invalid configured local binary path
+        let fixture = fixture();
+        let mut config = config_with_port(5230);
+        config.memospot.remote.enabled = Some(true);
+        config.memospot.remote.url = Some("https://example.com".to_string());
+        config.memos.binary_path = Some(
+            fixture
+                .dir
+                .path()
+                .join("missing-memos")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let ports = stub_ports(config, Some);
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN the remote target remains active
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::Remote {
+                url: "https://example.com/".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn blocked_recovery_does_not_abort_invalid_binary_startup() {
+        // GIVEN blocked orphan recovery and an invalid configured binary
+        // on a managed target
+        let fixture = fixture();
+        let missing = fixture.dir.path().join("missing-memos");
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(missing.to_string_lossy().to_string());
+        let ports = blocked_ports(config);
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN the target reports the invalid binary instead of aborting
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: missing.to_string_lossy().into_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn unmanaged_responder_with_invalid_binary_is_discarded() {
+        // GIVEN an unmanaged responder and an invalid configured binary
+        // on a managed target
+        let fixture = fixture();
+        let missing = fixture.dir.path().join("missing-memos");
+        let mut config = config_with_port(5230);
+        config.memos.binary_path = Some(missing.to_string_lossy().to_string());
+        let ports = unmanaged_ports(config, |_| Some(4243));
+
+        // WHEN startup resolves
+        let plan = resolve(inputs(&fixture, ports, false, false)).expect("plan");
+
+        // THEN no port warning is preserved because no server will spawn
+        assert_eq!(plan.unmanaged_responder_port, None);
+        assert_eq!(
+            plan.runtime.active_server.target,
+            ServerTarget::InvalidBinary {
+                path: missing.to_string_lossy().into_owned()
             }
         );
     }

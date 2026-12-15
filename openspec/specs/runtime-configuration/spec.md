@@ -99,7 +99,13 @@ The system SHALL resolve the Memos data directory and server binary before start
 #### Scenario: Configured binary path cannot be used
 
 - **WHEN** a non-blank configured Memos binary path cannot be resolved, does not exist, or is not a file
-- **THEN** startup reports the error naming the configured path and does not continue
+- **THEN** startup continues in a recoverable invalid-binary state naming the configured path
+- **AND** the managed Memos server is not started (see memos-server-management)
+
+#### Scenario: Configured binary path cannot be used in client mode
+
+- **WHEN** a non-blank configured Memos binary path cannot be used and the server target is not the managed local server (see desktop-client)
+- **THEN** startup ignores the local binary path and preserves the resolved server target
 
 #### Scenario: No binary found
 

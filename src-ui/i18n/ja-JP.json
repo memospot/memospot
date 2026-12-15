@@ -4,6 +4,8 @@
   "loaderCheckAgainIfServerStarted": "サーバーが起動した場合、もう一度確認してください",
   "loaderConnected": "接続しました。",
   "loaderErrRemoteServerNotReachable": "設定を確認し、指定されたURLでメモがアクセス可能であることを確認してください。",
+  "loaderInvalidMemosBinary": "Memos バイナリパスが無効です",
+  "loaderInvalidMemosBinaryHint": "設定されたパスは既存のファイルを指していません。設定を開いて修正またはクリアし、Memospot を再起動してください。",
   "loaderInvalidServerUrl": "リモート サーバー URL が無効です",
   "loaderInvalidServerUrlCredentials": "URL に認証情報を含めないでください。",
   "loaderInvalidServerUrlGeneric": "URL が無効です。",

@@ -4,6 +4,8 @@
   "loaderCheckAgainIfServerStarted": "再次檢查伺服器是否已啟動",
   "loaderConnected": "已連接。",
   "loaderErrRemoteServerNotReachable": "請檢查您的設定，確保 Memos 可在提供的 URL 上存取。",
+  "loaderInvalidMemosBinary": "Memos 二進制文件路徑無效",
+  "loaderInvalidMemosBinaryHint": "設定的路徑未指向現有檔案。開啟設定進行更正或清除，然後重新啟動 Memospot。",
   "loaderInvalidServerUrl": "遠端伺服器 URL 無效",
   "loaderInvalidServerUrlCredentials": "URL 不得包含認證資訊。",
   "loaderInvalidServerUrlGeneric": "URL 無效。",

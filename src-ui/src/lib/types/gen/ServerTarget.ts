@@ -2,6 +2,9 @@
 import type { RemoteUrlErrorKind } from "./RemoteUrlErrorKind";
 
 /**
- * Runtime server target resolved at startup.
+ * Runtime server state resolved at startup.
+ *
+ * `Invalid` carries a redacted remote URL display; `InvalidBinary` carries
+ * the unusable configured local binary path.
  */
-export type ServerTarget = { "kind": "managed", url: string, } | { "kind": "remote", url: string, } | { "kind": "invalid", display: string, reason: RemoteUrlErrorKind, };
+export type ServerTarget = { "kind": "managed", url: string, } | { "kind": "remote", url: string, } | { "kind": "invalid", display: string, reason: RemoteUrlErrorKind, } | { "kind": "invalidBinary", path: string, };
