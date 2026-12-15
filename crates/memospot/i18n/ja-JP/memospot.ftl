@@ -87,7 +87,6 @@ panic-failed-to-create-data-directory =
 panic-failed-to-run-database-migrations =
     データベース移行の実行に失敗しました:
     { $error }
-panic-failed-to-spawn-memos = メモの生成に失敗しました
 panic-log-config-reset-error =
     ログ設定ファイルのリセットに失敗しました:
     { $file }
