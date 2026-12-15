@@ -29,7 +29,7 @@ mod zip;
 use crate::event::handle_run_events;
 use crate::remote::ServerTarget;
 use crate::route::Route;
-use crate::runtime_config::{AppState, ConfigStore};
+use crate::runtime_config::{AppState, ConfigStore, ServerSpawnFailure};
 use crate::window::{Window, build_main_window, main_window_position};
 use dialog::*;
 use i18n::*;
@@ -261,6 +261,7 @@ pub fn run() {
         managed_memos_server,
         config: config.clone(),
         memos_version: Arc::new(RwLock::new(None)),
+        spawn_failure: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
         window_states: crate::window_state::WindowStateQueue::new(config, maximized),
         paste: crate::paste_image::PasteImageState::default(),
@@ -269,13 +270,25 @@ pub fn run() {
     if app_state.runtime.active_server.target.is_managed() {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
         let current_ = app_state.config.snapshot().current;
+        let spawn_failure_ = app_state.spawn_failure.clone();
+        let memos_bin = app_state
+            .runtime
+            .paths
+            .memos_bin
+            .to_string_lossy()
+            .into_owned();
         // Start migrates the database before spawning, under the same
         // starting state shutdown waits on (see `BoundManagedMemosServer::start`).
         async_runtime::spawn(async move {
-            managed_memos_server_
-                .start(&current_)
-                .await
-                .expect_dialog(fl!("panic-failed-to-spawn-memos"));
+            if let Err(error) = managed_memos_server_.start(&current_).await {
+                let error = format!("{error:#}");
+                warn!("failed to spawn Memos server: {error}");
+                *spawn_failure_.write().expect("spawn failure lock poisoned") =
+                    Some(ServerSpawnFailure {
+                        path: memos_bin,
+                        error,
+                    });
+            }
         });
     }
 
@@ -323,6 +336,7 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             cmd::get_server_state,
+            cmd::get_spawn_failure,
             cmd::get_theme,
             cmd::get_reduce_animation_status,
             cmd::get_locale_preference,

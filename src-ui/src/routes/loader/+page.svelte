@@ -1,22 +1,32 @@
 <script lang="ts">
 import { mode } from "mode-watcher";
-import { onMount } from "svelte";
+import { onDestroy, onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
-import { getEnv, getServerState, openSettings, pingMemos, restartApp } from "#lib/tauri";
+import {
+    getEnv,
+    getServerState,
+    getSpawnFailure,
+    openSettings,
+    pingMemos,
+    restartApp
+} from "#lib/tauri";
 import type { RemoteUrlErrorKind } from "#lib/types/gen/RemoteUrlErrorKind";
 import {
     INITIAL_LOADER_STATE,
     LOADER_MAX_RETRIES,
     type LoaderPorts,
     type LoaderState,
-    runLoaderFlow
+    runLoaderFlow,
+    watchSpawnFailure,
+    withSpawnFailure
 } from "./loaderFlow";
 
 const loaderPorts: LoaderPorts = {
     getEnv,
     getServerState,
+    getSpawnFailure,
     pingMemos,
     sleep: (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
     redirect: (url) => globalThis.location.replace(url),
@@ -40,6 +50,11 @@ $effect(() => {
 const reduceAnimation = readReduceAnimation();
 
 let redirectDetails = $state<LoaderState>({ ...INITIAL_LOADER_STATE });
+let destroyed = false;
+
+onDestroy(() => {
+    destroyed = true;
+});
 
 function invalidReasonText(reason: RemoteUrlErrorKind): string {
     switch (reason) {
@@ -68,6 +83,23 @@ onMount(async () => {
     } catch (error) {
         console.error("Failed to prepare the loader:", error);
         redirectDetails = { ...redirectDetails, isError: true };
+    }
+    if (
+        !destroyed &&
+        redirectDetails.isError &&
+        redirectDetails.isLocalhost &&
+        !redirectDetails.isInvalidUrl &&
+        !redirectDetails.isInvalidBinary &&
+        !redirectDetails.isSpawnFailed &&
+        !redirectDetails.isConnected
+    ) {
+        void watchSpawnFailure(
+            loaderPorts,
+            (failure) => {
+                redirectDetails = withSpawnFailure(redirectDetails, failure);
+            },
+            { shouldContinue: () => !destroyed }
+        );
     }
 });
 </script>
@@ -129,6 +161,8 @@ onMount(async () => {
           {m.loaderInvalidServerUrl()}
         {:else if redirectDetails.isInvalidBinary}
           {m.loaderInvalidMemosBinary()}
+        {:else if redirectDetails.isSpawnFailed}
+          {m.loaderSpawnFailed()}
         {:else}
           {m.loaderSomethingWentWrong()}
         {/if}
@@ -139,6 +173,8 @@ onMount(async () => {
           {m.loaderInvalidServerUrlHint()}
         {:else if redirectDetails.isInvalidBinary}
           {m.loaderInvalidMemosBinaryHint()}
+        {:else if redirectDetails.isSpawnFailed}
+          {m.loaderSpawnFailedHint()}
         {:else}
           {m.loaderNoResponse()}
           {#if redirectDetails.isLocalhost}
@@ -148,8 +184,13 @@ onMount(async () => {
           {/if}
         {/if}
       </p>
+      {#if redirectDetails.isSpawnFailed && redirectDetails.spawnError}
+        <pre class="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted px-3 py-2 text-left font-mono text-xs text-muted-foreground">{redirectDetails.spawnError}</pre>
+      {/if}
       <div class="mt-5 flex flex-wrap justify-center gap-2">
-        {#if !redirectDetails.isInvalidUrl && !redirectDetails.isInvalidBinary}
+        {#if !redirectDetails.isInvalidUrl &&
+    !redirectDetails.isInvalidBinary &&
+    !redirectDetails.isSpawnFailed}
           <Button
             title={m.loaderCheckAgainIfServerStarted()}
             onclick={() => window.location.replace(window.location.href)}

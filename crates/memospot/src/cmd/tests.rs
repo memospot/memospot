@@ -1,7 +1,7 @@
 use crate::cmd;
 use crate::i18n;
 use crate::runtime_config::{
-    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
+    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths, ServerSpawnFailure,
 };
 use crate::window::{Window, build_main_window};
 use config::Config;
@@ -53,6 +53,7 @@ fn app_state(store: &ConfigStore) -> AppState {
             .bind(runtime),
         config: store.clone(),
         memos_version: Arc::new(RwLock::new(None)),
+        spawn_failure: Arc::new(RwLock::new(None)),
         zoom_level: Arc::new(RwLock::new(1.0)),
         window_states: crate::window_state::WindowStateQueue::new(store.clone(), maximized),
         paste: crate::paste_image::PasteImageState::default(),
@@ -65,7 +66,8 @@ fn build_app(store: ConfigStore) -> App<MockRuntime> {
             cmd::set_config,
             cmd::normalize_remote_url,
             cmd::ping_memos,
-            cmd::get_server_state
+            cmd::get_server_state,
+            cmd::get_spawn_failure
         ])
         .manage(app_state(&store))
         .build(mock_context(noop_assets()))
@@ -255,6 +257,39 @@ fn theme_app(theme: Option<&str>) -> App<MockRuntime> {
         .manage(app_state(&store))
         .build(mock_context(noop_assets()))
         .expect("mock app should build")
+}
+
+#[tokio::test]
+async fn get_spawn_failure_returns_recorded_failure() {
+    // GIVEN a mock app with no recorded spawn failure
+    let dir = TempDir::new().expect("tempdir");
+    let config = Config::default();
+    let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
+    let app = build_app(store);
+
+    // WHEN the command runs THEN it reports no failure
+    assert_eq!(
+        cmd::get_spawn_failure(app.state::<AppState>())
+            .await
+            .expect("get_spawn_failure should succeed"),
+        None
+    );
+
+    // AND after a failure is recorded THEN the command returns its details
+    let failure = ServerSpawnFailure {
+        path: "/opt/memos/memos".to_string(),
+        error: "spawn failed: permission denied".to_string(),
+    };
+    *app.state::<AppState>()
+        .spawn_failure
+        .write()
+        .expect("spawn failure lock") = Some(failure.clone());
+    assert_eq!(
+        cmd::get_spawn_failure(app.state::<AppState>())
+            .await
+            .expect("get_spawn_failure should succeed"),
+        Some(failure)
+    );
 }
 
 #[tokio::test]

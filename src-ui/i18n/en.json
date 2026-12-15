@@ -18,6 +18,8 @@
   "loaderRestart": "Restart",
   "loaderSettings": "Settings",
   "loaderSomethingWentWrong": "Something went wrong",
+  "loaderSpawnFailed": "Memos failed to start",
+  "loaderSpawnFailedHint": "The Memos binary could not be started. Check the Settings and the error below, then restart Memospot.",
   "loaderTryRestartingMemospot": "Try restarting Memospot.",
   "loaderWaitingForServer": "Waiting for the server…",
   "settingsConfigSaveFail": "Failed to save configuration.",

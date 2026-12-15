@@ -70,6 +70,15 @@ pub struct RuntimeContext {
     pub memos: config::Memos,
 }
 
+/// Managed Memos server spawn failure surfaced to the loader.
+#[derive(TS, Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+pub struct ServerSpawnFailure {
+    /// Binary path that failed to start.
+    pub path: String,
+    /// Full error chain reported by the spawn attempt.
+    pub error: String,
+}
+
 /// Result of a successful configuration update.
 #[derive(TS, Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct ConfigUpdateResult {
@@ -98,6 +107,9 @@ pub struct AppState {
     /// Written once by the single readiness task; read by the menu version
     /// entry and the changelog link. [`None`] until delivered.
     pub memos_version: Arc<RwLock<Option<String>>>,
+    /// Managed server spawn failure, written once by the startup task if
+    /// the binary cannot be started; read by the loader recovery UI.
+    pub spawn_failure: Arc<RwLock<Option<ServerSpawnFailure>>>,
     /// Current webview zoom factor, applied app-wide.
     ///
     /// Written by every zoom path; read back to step from the current level.
@@ -160,6 +172,7 @@ pub fn apply_debug_overrides(memos: &mut config::Memos) {
 enum ExportTSBindings {
     Config(Config),
     ConfigUpdateResult(ConfigUpdateResult),
+    ServerSpawnFailure(ServerSpawnFailure),
     ServerTarget(ServerTarget),
     RemoteUrlErrorKind(RemoteUrlErrorKind),
     RemoteUrlResult(RemoteUrlResult),

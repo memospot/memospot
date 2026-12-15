@@ -18,6 +18,8 @@
   "loaderRestart": "Neustart",
   "loaderSettings": "Einstellungen",
   "loaderSomethingWentWrong": "Etwas ist schief gelaufen",
+  "loaderSpawnFailed": "Memos konnte nicht gestartet werden",
+  "loaderSpawnFailedHint": "Das Memos-Binärprogramm konnte nicht gestartet werden. Prüfen Sie die Einstellungen und den Fehler unten und starten Sie Memospot neu.",
   "loaderTryRestartingMemospot": "Versuche Memospot neu zu starten.",
   "loaderWaitingForServer": "Warte auf den Server…",
   "settingsConfigSaveFail": "Fehler beim Speichern der Konfiguration.",

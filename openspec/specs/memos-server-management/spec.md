@@ -15,6 +15,12 @@ When running in standalone mode (no remote server configured) with a usable reso
 - **WHEN** Memospot is launched with a usable resolved Memos server binary
 - **THEN** it starts the Memos binary with appropriate environment variables and working directory
 
+#### Scenario: Spawn attempts fail
+
+- **WHEN** the managed server binary fails to spawn after the retry attempts
+- **THEN** no managed Memos server is running
+- **AND** startup remains active in a recoverable spawn-failure state (see Check API Readiness)
+
 #### Scenario: Unusable configured binary path
 
 - **WHEN** startup enters the invalid-binary state (see runtime-configuration)
@@ -179,6 +185,13 @@ For a valid resolved target, the system SHALL probe API readiness during startup
 - **WHEN** startup enters the invalid-binary state for the managed local server (see runtime-configuration)
 - **THEN** the loader shows the invalid-binary state immediately without retries
 - **AND** displays the configured path and a localized hint
+- **AND** offers Settings and Restart
+- **AND** no version is delivered
+
+#### Scenario: Spawn failure
+
+- **WHEN** the managed server spawn fails (see Spawn Managed Memos Server)
+- **THEN** the loader stops retrying and shows a spawn-failure state naming the binary path and full error detail
 - **AND** offers Settings and Restart
 - **AND** no version is delivered
 

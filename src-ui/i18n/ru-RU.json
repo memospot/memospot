@@ -18,6 +18,8 @@
   "loaderRestart": "Перезапуск",
   "loaderSettings": "Настройки",
   "loaderSomethingWentWrong": "Что-то пошло не так",
+  "loaderSpawnFailed": "Не удалось запустить Memos",
+  "loaderSpawnFailedHint": "Не удалось запустить исполняемый файл Memos. Проверьте настройки и ошибку ниже, затем перезапустите Memospot.",
   "loaderTryRestartingMemospot": "Попробуйте перезапустить Memospot.",
   "loaderWaitingForServer": "Ожидание сервера…",
   "settingsConfigSaveFail": "Не удалось сохранить конфигурацию.",

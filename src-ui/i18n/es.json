@@ -18,6 +18,8 @@
   "loaderRestart": "Reiniciar",
   "loaderSettings": "Ajustes",
   "loaderSomethingWentWrong": "Algo salió mal",
+  "loaderSpawnFailed": "No se pudo iniciar Memos",
+  "loaderSpawnFailedHint": "No se pudo iniciar el binario de Memos. Revisa Ajustes y el error de abajo, y reinicia Memospot.",
   "loaderTryRestartingMemospot": "Intenta reiniciar Memospot.",
   "loaderWaitingForServer": "Esperando al servidor…",
   "settingsConfigSaveFail": "Error al guardar la configuración.",

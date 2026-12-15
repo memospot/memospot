@@ -18,6 +18,8 @@
   "loaderRestart": "重新启动",
   "loaderSettings": "设置",
   "loaderSomethingWentWrong": "出了错误",
+  "loaderSpawnFailed": "Memos 启动失败",
+  "loaderSpawnFailedHint": "无法启动 Memos 二进制文件。请检查设置和下方错误，然后重新启动 Memospot。",
   "loaderTryRestartingMemospot": "尝试重启Memospot。",
   "loaderWaitingForServer": "等待服务器…",
   "settingsConfigSaveFail": "保存配置失败。",

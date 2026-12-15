@@ -1,4 +1,5 @@
 import type { RemoteUrlErrorKind } from "../../lib/types/gen/RemoteUrlErrorKind";
+import type { ServerSpawnFailure } from "../../lib/types/gen/ServerSpawnFailure";
 import type { ServerTarget } from "../../lib/types/gen/ServerTarget";
 
 /** Number of ping attempts before the loader gives up. */
@@ -12,8 +13,10 @@ export type LoaderState = {
     isLocalhost: boolean;
     isInvalidUrl: boolean;
     isInvalidBinary: boolean;
+    isSpawnFailed: boolean;
     displayUrl: string;
     invalidReason: RemoteUrlErrorKind;
+    spawnError: string;
     retries: number;
 };
 
@@ -21,6 +24,7 @@ export type LoaderState = {
 export type LoaderPorts = {
     getEnv(name: string): Promise<string>;
     getServerState(): Promise<ServerTarget>;
+    getSpawnFailure(): Promise<ServerSpawnFailure | null>;
     pingMemos(url: string): Promise<boolean>;
     sleep(delayMs: number): Promise<void>;
     redirect(url: string): void;
@@ -38,8 +42,10 @@ export const INITIAL_LOADER_STATE: LoaderState = {
     isLocalhost: false,
     isInvalidUrl: false,
     isInvalidBinary: false,
+    isSpawnFailed: false,
     displayUrl: "",
     invalidReason: "invalid",
+    spawnError: "",
     retries: 0
 };
 
@@ -68,6 +74,62 @@ function classifyServerTarget(target: ServerTarget): ClassifiedTarget {
 
 function redactUrl(url: string): string {
     return url.replace("http://", "").replace("https://", "") || "_URL_";
+}
+
+/** Apply a recorded spawn failure to the loader state. */
+export function withSpawnFailure(state: LoaderState, failure: ServerSpawnFailure): LoaderState {
+    return {
+        ...state,
+        isError: true,
+        isSpawnFailed: true,
+        displayUrl: failure.path,
+        spawnError: failure.error
+    };
+}
+
+export type SpawnFailureWatchPorts = Pick<
+    LoaderPorts,
+    "getSpawnFailure" | "sleep" | "logError"
+>;
+
+export type SpawnFailureWatchOptions = {
+    pollIntervalMs?: number;
+    shouldContinue?: () => boolean;
+};
+
+async function readSpawnFailure(
+    ports: SpawnFailureWatchPorts
+): Promise<ServerSpawnFailure | null> {
+    return ports.getSpawnFailure().catch((error) => {
+        ports.logError("Failed to read spawn failure:", error);
+        return null;
+    });
+}
+
+/**
+ * Keep polling for a spawn failure recorded after the loader retry budget.
+ *
+ * Stops when a failure is delivered, when `shouldContinue` returns false,
+ * or when polling is cancelled.
+ */
+export async function watchSpawnFailure(
+    ports: SpawnFailureWatchPorts,
+    onFailure: (failure: ServerSpawnFailure) => void,
+    options: SpawnFailureWatchOptions = {}
+): Promise<void> {
+    const pollIntervalMs = options.pollIntervalMs ?? 1000;
+    const shouldContinue = options.shouldContinue ?? (() => true);
+    while (shouldContinue()) {
+        const failure = await readSpawnFailure(ports);
+        if (!shouldContinue()) {
+            return;
+        }
+        if (failure) {
+            onFailure(failure);
+            return;
+        }
+        await ports.sleep(pollIntervalMs);
+    }
 }
 
 /**
@@ -131,7 +193,20 @@ export async function runLoaderFlow(
         displayUrl: redactUrl(memosUrl)
     });
 
+    const checkSpawnFailure = async (): Promise<LoaderState | null> => {
+        const failure = await readSpawnFailure(ports);
+        if (!failure) {
+            return null;
+        }
+        return publish(withSpawnFailure(state, failure));
+    };
+
     for (let attempt = 0; attempt < LOADER_MAX_RETRIES; attempt++) {
+        const failed = await checkSpawnFailure();
+        if (failed) {
+            return failed;
+        }
+
         if (!noRedirect && (await ports.pingMemos(memosUrl).catch(() => false))) {
             state = publish({ ...state, isConnected: true });
             if (delayRedirectSecs) {
@@ -144,6 +219,11 @@ export async function runLoaderFlow(
 
         await ports.sleep(RETRY_DELAY_MS * (attempt + 1));
         state = publish({ ...state, retries: attempt + 1 });
+    }
+
+    const failed = await checkSpawnFailure();
+    if (failed) {
+        return failed;
     }
 
     return publish({ ...state, isError: true });

@@ -89,7 +89,6 @@ panic-failed-to-create-data-directory =
 panic-failed-to-run-database-migrations =
     无法运行数据库迁移:
     { $error }
-panic-failed-to-spawn-memos = 啟動 Memos 失敗
 panic-log-config-reset-error =
     重置日志配置文件失败：
     { $file }

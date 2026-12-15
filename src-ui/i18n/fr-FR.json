@@ -18,6 +18,8 @@
   "loaderRestart": "Redémarrer",
   "loaderSettings": "Paramètres",
   "loaderSomethingWentWrong": "Quelque chose s'est mal passé",
+  "loaderSpawnFailed": "Échec du démarrage de Memos",
+  "loaderSpawnFailedHint": "Le binaire Memos n'a pas pu être démarré. Vérifiez les paramètres et l'erreur ci-dessous, puis redémarrez Memospot.",
   "loaderTryRestartingMemospot": "Essayez de redémarrer Mémospot.",
   "loaderWaitingForServer": "En attente du serveur…",
   "settingsConfigSaveFail": "Échec de l'enregistrement de la configuration.",
