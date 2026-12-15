@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use tauri_utils::config::parse::parse;
 use tauri_utils::platform::Target;
 
-use crate::APP_DATA_DIR_NAME;
+use memospot_lib::APP_DATA_DIR_NAME;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

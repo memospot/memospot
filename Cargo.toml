@@ -84,6 +84,7 @@ complexity = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 disallowed_methods = "deny"
 redundant_clone = "warn"
+mod_module_files = "deny"
 todo = "deny"
 zombie_processes = "warn"
 # unwrap_used = "deny"

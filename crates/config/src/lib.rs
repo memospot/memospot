@@ -1,5 +1,6 @@
 //! Memospot configuration management.
 
+#[cfg(test)]
 mod tests;
 
 mod config;

@@ -4,8 +4,6 @@ mod drop_files;
 mod event;
 mod i18n;
 mod init;
-#[cfg(test)]
-mod installer_invariants;
 mod managed_server;
 mod memos_api;
 mod memos_log;

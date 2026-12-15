@@ -30,7 +30,7 @@ The "Delete app data" checkbox deletes the WebView cache, not the notes. Passive
 
 - Recursive deletion is allowed only for `$APPDATA\${BUNDLEID}` and `$LOCALAPPDATA\${BUNDLEID}`.
 - `$INSTDIR` is removed non-recursively.
-- The Rust test `crates/memospot/src/installer_invariants.rs` checks the identifier/data-directory inequality and scans the vendored templates for recursive deletes.
+- The Rust test `crates/memospot/tests/installer_invariants.rs` checks the identifier/data-directory inequality and scans the vendored templates for recursive deletes.
 - `bundle.resources` and `installer_hooks` must not target the data directory.
 
 ## Tweaks
