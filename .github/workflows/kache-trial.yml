@@ -1,0 +1,82 @@
+name: Trial (kache)
+
+# Throwaway trial workflow: measures kache against the check-rust
+# rust-cache baseline (and the mr-boxington trial results). Dispatch
+# twice for cold-seed then warm same-commit timings. The cache key
+# prefix is isolated to this trial; delete the prefix's cache entries
+# and this file after the trial.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+  RUSTFLAGS: -Copt-level=1 -Cstrip=symbols -Ccodegen-units=256
+
+jobs:
+  lint-and-test:
+    name: kache lint and test (${{ matrix.platform.runner }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { runner: macos-26, rust_target: aarch64-apple-darwin }
+          - { runner: ubuntu-22.04, rust_target: x86_64-unknown-linux-gnu }
+          - { runner: windows-2022, rust_target: x86_64-pc-windows-msvc }
+
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: ${{ runner.os == 'Linux' }}
+        name: "[Linux] Setup Ubuntu for Tauri builds"
+        uses: $/.github/actions/setup-tauri-ubuntu
+
+      - if: ${{ runner.os == 'macOS' }}
+        name: "[macOS] Install platform dependencies"
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        with: { xcode-version: "26.x" }
+
+      - if: ${{ runner.os == 'Windows' }}
+        name: "Ensure unzip (required by install-action)"
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: ${{ matrix.platform.rust_target }}
+
+      - name: Setup kache cache (trial prefix)
+        uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029 # v1
+        with:
+          version: "2.5.1"
+          cache-executables: "true"
+          cache-c-cpp: "false"
+          cache-key-prefix: kache-trial-20261215
+          max-size: 4GiB
+          pr-comment: "false"
+
+      - name: Run clippy (kache)
+        run: cargo clippy --all-features --all-targets --workspace --locked
+
+      - name: Run all Rust tests (kache)
+        run: cargo test --workspace --tests -- --nocapture
