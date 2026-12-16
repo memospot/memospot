@@ -634,15 +634,10 @@ fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
     // Prefer user-provided working_dir, if it's not empty.
     if let Some(working_dir) = &runtime.memos.working_dir
         && !working_dir.trim().is_empty()
+        && let Some(absolute) = PathResolver::from_env()
+            .resolve_user_path(Some(working_dir), "Memos working directory")
     {
-        let resolver = PathResolver::from_env();
-        match resolver.expand_home(working_dir) {
-            Ok(expanded) => match resolver.absolute(expanded) {
-                Ok(absolute) => search_paths.push(absolute),
-                Err(error) => warn!("failed to resolve Memos working directory: {error}"),
-            },
-            Err(error) => warn!("failed to expand Memos working directory: {error}"),
-        }
+        search_paths.push(absolute);
     }
 
     let package_info = PackageInfo {

@@ -316,7 +316,7 @@ fn ensure_data_directory(path: &Path) -> Result<(), StartupError> {
 /// Use Memospot data directory if user-provided path is empty or ".".
 /// Optionally, resolve a user-provided data directory.
 fn memos_data_dir(memos: &Memos, memospot_data: &Path) -> Result<PathBuf, StartupError> {
-    let data_str = memos.data.as_ref().map(|s| s.as_str().trim()).unwrap_or("");
+    let data_str = memos.data.as_deref().map(str::trim).unwrap_or("");
 
     // Use Memospot data directory if user-provided path is empty or ".".
     // Prevents resolving data path to a non-writable directory,
@@ -325,19 +325,12 @@ fn memos_data_dir(memos: &Memos, memospot_data: &Path) -> Result<PathBuf, Startu
         return Ok(memospot_data.to_path_buf());
     }
 
-    let resolver = PathResolver::from_env();
-    let expanded_path = match resolver.expand_home(data_str) {
-        Ok(path) => path,
-        Err(error) => {
-            warn!("failed to expand the Memos data directory: {error}");
-            return Ok(memospot_data.to_path_buf());
-        }
+    let Some(path) =
+        PathResolver::from_env().resolve_user_path(Some(data_str), "the Memos data directory")
+    else {
+        return Ok(memospot_data.to_path_buf());
     };
-    let path = resolver.absolute(expanded_path).unwrap_or_else(|error| {
-        warn!("failed to resolve the Memos data directory: {error}");
-        memospot_data.to_path_buf()
-    });
-    if path.exists() && path.is_dir() {
+    if path.is_dir() {
         return Ok(path);
     }
 
@@ -432,7 +425,8 @@ fn find_memos(
         .map(str::trim)
         .filter(|path| !path.is_empty())
     {
-        let Some(path) = resolver.configured_binary_path(Some(configured)) else {
+        let Some(path) = resolver.resolve_user_path(Some(configured), "the Memos binary path")
+        else {
             return Ok(MemosBinaryLookup::ConfiguredInvalid(PathBuf::from(
                 configured,
             )));

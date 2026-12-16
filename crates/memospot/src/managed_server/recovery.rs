@@ -79,8 +79,10 @@ impl ManagedMemosServer {
         debug!("unclean shutdown detected");
         let identity = record.identity();
         let prev_port = record.port.or(previous_memos.port).unwrap_or_default();
-        let configured = PathResolver::from_env()
-            .configured_binary_path(previous_memos.binary_path.as_deref());
+        let configured = PathResolver::from_env().resolve_user_path(
+            previous_memos.binary_path.as_deref(),
+            "the Memos binary path",
+        );
         let expected_binary = record.executable.or(configured);
 
         let ping_ = self.inner.ping.clone();

@@ -47,8 +47,8 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
         .memospot
         .backups
         .path
-        .as_ref()
-        .map(|s| s.as_str().trim())
+        .as_deref()
+        .map(str::trim)
         .unwrap_or("");
 
     // Use default directory if user-provided path is empty or ".".
@@ -57,17 +57,9 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
     let path: PathBuf = if cfg_path.is_empty() || cfg_path == "." || cfg_path == folder_name {
         default_path
     } else {
-        let resolver = PathResolver::from_env();
-        match resolver.expand_home(cfg_path) {
-            Ok(expanded_path) => resolver.absolute(expanded_path).unwrap_or_else(|error| {
-                warn!("failed to resolve the backup directory: {error}");
-                default_path
-            }),
-            Err(error) => {
-                warn!("failed to expand the backup directory: {error}");
-                default_path
-            }
-        }
+        PathResolver::from_env()
+            .resolve_user_path(Some(cfg_path), "the backup directory")
+            .unwrap_or(default_path)
     };
 
     if !path.exists() {

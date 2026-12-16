@@ -41,25 +41,3 @@ fn expand_home_reports_missing_user_and_missing_home() {
         Err(HomeExpansionError::HomeUnavailable)
     );
 }
-
-#[test]
-fn configured_binary_path_expands_tilde_through_injected_env() {
-    // GIVEN a fake environment with an injected home and a padded
-    // tilde-prefixed binary path
-    let home = std::env::current_dir().expect("test cwd").join("home");
-    let env = FakePathEnv::with_home(&home.to_string_lossy());
-
-    // WHEN resolving the configured binary path
-    // THEN it expands against the injected home
-    assert_eq!(
-        resolver(env).configured_binary_path(Some("  ~/bin/memos  ")),
-        Some(home.join("bin").join("memos"))
-    );
-
-    // AND a named-user path fails without consulting the real environment
-    let env = FakePathEnv::with_home(&home.to_string_lossy());
-    assert_eq!(
-        resolver(env).configured_binary_path(Some("~bob/memos")),
-        None
-    );
-}

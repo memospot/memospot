@@ -330,30 +330,30 @@ impl<E: PathEnv> PathResolver<E> {
         self.env.expand_home(path.as_ref())
     }
 
-    /// Resolve a configured Memos binary path to an absolute path.
+    /// Resolve a configured user path to an absolute path.
     ///
     /// Trims whitespace, expands a leading `~`, and absolutizes against
-    /// the working directory. Returns `None` when nothing is configured,
-    /// the value is blank, or expansion or absolutization fails; failures
-    /// are logged as warnings. Existence is never checked: the caller
-    /// owns its fallback policy. Tilde expansion runs through the injected
-    /// [`PathEnv`].
-    pub(crate) fn configured_binary_path(&self, binary_path: Option<&str>) -> Option<PathBuf> {
-        let trimmed = binary_path?.trim();
+    /// the working directory. Returns `None` when the value is absent or
+    /// blank, or when expansion or absolutization fails; failures are
+    /// logged with `label` for context. Existence is never checked: the
+    /// caller owns its default and error policy. Tilde expansion runs
+    /// through the injected [`PathEnv`].
+    pub(crate) fn resolve_user_path(&self, raw: Option<&str>, label: &str) -> Option<PathBuf> {
+        let trimmed = raw?.trim();
         if trimmed.is_empty() {
             return None;
         }
         let expanded = match self.expand_home(trimmed) {
             Ok(expanded) => expanded,
             Err(error) => {
-                warn!("failed to expand the Memos binary path: {error}");
+                warn!("failed to expand {label}: {error}");
                 return None;
             }
         };
         match self.absolute(expanded) {
             Ok(absolute) => Some(absolute),
             Err(error) => {
-                warn!("failed to resolve the Memos binary path: {error}");
+                warn!("failed to resolve {label}: {error}");
                 None
             }
         }
