@@ -15,6 +15,11 @@ When running in standalone mode (no remote server configured) with a usable reso
 - **WHEN** Memospot is launched with a usable resolved Memos server binary
 - **THEN** it starts the Memos binary with appropriate environment variables and working directory
 
+#### Scenario: Padded working directory
+
+- **WHEN** the configured Memos working directory has leading or trailing whitespace and contains the Memos `dist` directory
+- **THEN** the managed server starts in that working directory with the surrounding whitespace trimmed
+
 #### Scenario: Spawn attempts fail
 
 - **WHEN** the managed server binary fails to spawn after the retry attempts

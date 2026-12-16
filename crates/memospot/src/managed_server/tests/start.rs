@@ -7,11 +7,11 @@ use tempfile::TempDir;
 
 #[tokio::test]
 async fn start_records_spec_and_saves_pid() {
-    // GIVEN a managed runtime with a working dir and custom env vars
+    // GIVEN a managed runtime with a padded working dir and custom env vars
     let dir = TempDir::new().expect("tempdir");
     let harness_ = harness(&dir);
     let mut memos = Memos {
-        working_dir: Some(harness_.working_dir.to_string_lossy().into_owned()),
+        working_dir: Some(format!("  {}  ", harness_.working_dir.display())),
         ..previous_memos()
     };
     memos.env.enabled = Some(true);
