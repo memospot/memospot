@@ -38,8 +38,6 @@ export RUST_TARGETS := if os() == 'windows' {
 } else {
     'x86_64-unknown-linux-gnu'
 }
-export RUSTC_WRAPPER := env('RUSTC_WRAPPER', '')
-export CARGO_INCREMENTAL := if RUSTC_WRAPPER == '' { '1' } else { '0' }
 export TS_RS_EXPORT_DIR := join(REPO_ROOT,'src-ui','src','lib','types','gen')
 
 [private]
