@@ -38,6 +38,8 @@ fn expand_home_reports_missing_user_and_missing_home() {
     // AND expanding a bare tilde without an injected home fails
     assert_eq!(
         resolver(FakePathEnv::default()).expand_home("~/memos"),
-        Err(HomeExpansionError::HomeUnavailable)
+        Err(HomeExpansionError::Other(
+            "could not determine the user home directory".to_string()
+        ))
     );
 }

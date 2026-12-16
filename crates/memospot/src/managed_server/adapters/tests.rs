@@ -1,6 +1,6 @@
-use super::{
-    ProcessIdentity, ProcessPort, ProductionProcessPort, TerminationOutcome, capture_start_time,
-};
+#[cfg(unix)]
+use super::capture_start_time;
+use super::{ProcessIdentity, ProcessPort, ProductionProcessPort, TerminationOutcome};
 use std::time::Duration;
 
 fn missing_identity() -> ProcessIdentity {

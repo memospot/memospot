@@ -33,9 +33,6 @@ pub(crate) enum HomeExpansionError {
     /// The current user has no user-database entry.
     #[error("the current user (numeric id {0}) does not exist in the user database")]
     CurrentUserMissing(u32),
-    /// No source could provide the home directory.
-    #[error("could not determine the user home directory")]
-    HomeUnavailable,
     /// The adapter reported another expansion failure.
     #[error("{0}")]
     Other(String),

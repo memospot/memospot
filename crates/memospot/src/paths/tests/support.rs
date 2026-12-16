@@ -91,7 +91,12 @@ impl PathEnv for FakePathEnv {
             Some(Component::Normal(component)) => {
                 match component.to_str().and_then(|name| name.strip_prefix('~')) {
                     Some("") => {
-                        expanded.push(self.home().ok_or(HomeExpansionError::HomeUnavailable)?);
+                        let home = self.home().ok_or_else(|| {
+                            HomeExpansionError::Other(
+                                "could not determine the user home directory".to_string(),
+                            )
+                        })?;
+                        expanded.push(home);
                     }
                     Some(user) => {
                         return Err(HomeExpansionError::MissingUser(user.to_string()));
