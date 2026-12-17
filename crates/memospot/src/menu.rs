@@ -272,9 +272,8 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                     "Memos v{}",
                     handle
                         .state::<AppState>()
-                        .memos_version
-                        .read()
-                        .expect("version lock poisoned")
+                        .server_status
+                        .version()
                         .as_deref()
                         .unwrap_or("unknown")
                 ),

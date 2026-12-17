@@ -309,12 +309,7 @@ pub(crate) fn dispatch_menu_event(
             open_link("https://usememos.com/docs");
         }
         MainMenu::HelpMemosReleaseNotes => {
-            let current_version = state
-                .memos_version
-                .read()
-                .expect("version lock poisoned")
-                .clone()
-                .unwrap_or_default();
+            let current_version = state.server_status.version().unwrap_or_default();
             let changelog_version = current_version.replace(".", "-");
             let url = format!("https://www.usememos.com/changelog/{changelog_version}",);
             open_link(&url);

@@ -47,12 +47,7 @@ fn apply_locale<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
         Ok(Ok(menu_bar)) => {
             if let Err(error) = app.set_menu(menu_bar) {
                 error!("failed to update menu locale: {error}");
-            } else if let Some(version) = state
-                .memos_version
-                .read()
-                .expect("version lock poisoned")
-                .clone()
-            {
+            } else if let Some(version) = state.server_status.version() {
                 menu::update_memos_version_entry(app, &version);
             }
         }
@@ -70,11 +65,7 @@ pub async fn get_server_state(state: State<'_, AppState>) -> Result<ServerTarget
 pub async fn get_spawn_failure(
     state: State<'_, AppState>,
 ) -> Result<Option<ServerSpawnFailure>, String> {
-    Ok(state
-        .spawn_failure
-        .read()
-        .expect("spawn failure lock poisoned")
-        .clone())
+    Ok(state.server_status.spawn_failure())
 }
 
 #[command]

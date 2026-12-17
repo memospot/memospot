@@ -15,6 +15,7 @@ mod paths;
 mod remote;
 mod route;
 mod runtime_config;
+mod server_status;
 mod sqlite;
 mod startup;
 mod updater;
@@ -33,7 +34,6 @@ use dialog::*;
 use i18n::*;
 use log::{debug, info, warn};
 use std::env;
-use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::PageLoadEvent;
 use tauri::{Listener, Manager, async_runtime};
@@ -247,28 +247,18 @@ pub fn run() {
         None => windows.push(main_config),
     }
 
-    let maximized = current_config.memospot.window.maximized.unwrap_or_default();
     let config = ConfigStore::new(
         current_config,
         initial_config,
         runtime.paths.memospot_config_file.clone(),
     );
     let managed_memos_server = managed_memos_server.bind(runtime.clone());
-    let app_state = AppState {
-        runtime,
-        managed_memos_server,
-        config: config.clone(),
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states: crate::window_state::WindowStateQueue::new(config, maximized),
-        paste: crate::paste_image::PasteImageState::default(),
-    };
+    let app_state = AppState::new(runtime, managed_memos_server, config);
 
     if app_state.runtime.active_server.target.is_managed() {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
         let current_ = app_state.config.snapshot().current;
-        let spawn_failure_ = app_state.spawn_failure.clone();
+        let server_status_ = app_state.server_status.clone();
         let memos_bin = app_state
             .runtime
             .paths
@@ -281,11 +271,10 @@ pub fn run() {
             if let Err(error) = managed_memos_server_.start(&current_).await {
                 let error = format!("{error:#}");
                 warn!("failed to spawn Memos server: {error}");
-                *spawn_failure_.write().expect("spawn failure lock poisoned") =
-                    Some(ServerSpawnFailure {
-                        path: memos_bin,
-                        error,
-                    });
+                server_status_.record_spawn_failure(ServerSpawnFailure {
+                    path: memos_bin,
+                    error,
+                });
             }
         });
     }
@@ -318,7 +307,7 @@ pub fn run() {
         .target
         .url()
         .and_then(|url| url::Url::parse(url).ok());
-    let memos_version = app_state.memos_version.clone();
+    let server_status_ = app_state.server_status.clone();
     let tauri_app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -412,10 +401,17 @@ pub fn run() {
             if let Some(readiness_url) = readiness_url {
                 let version_handle = app_handle.clone();
                 async_runtime::spawn(async move {
-                    if let Some(version) = memos_api::wait_api_ready(&readiness_url).await {
-                        *memos_version.write().expect("version lock poisoned") =
-                            Some(version.clone());
-                        menu::update_memos_version_entry(&version_handle, &version);
+                    tokio::select! {
+                        biased;
+                        version = memos_api::wait_api_ready(&readiness_url) => {
+                            if let Some(version) = version {
+                                server_status_.record_version(version.clone());
+                                menu::update_memos_version_entry(&version_handle, &version);
+                            }
+                        }
+                        // Spawn failed: no version will arrive. The loader
+                        // reads the recorded failure itself.
+                        _ = server_status_.wait_spawn_failure() => {}
                     }
                 });
             }
