@@ -7,9 +7,9 @@
 //! Callers cross one seam: recover at startup, bind the runtime
 //! snapshot once, then start and stop through the bound handle.
 
-use crate::paths::PathResolver;
 use crate::runtime_config::RuntimeContext;
 use crate::sqlite;
+use crate::user_path::{MemosWorkingDirOutcome, UserPaths};
 use anyhow::{Result, anyhow};
 use config::Config;
 #[cfg(unix)]
@@ -631,13 +631,13 @@ impl BoundManagedMemosServer {
 fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
     let mut search_paths: Vec<PathBuf> = Vec::new();
 
-    // Prefer user-provided working_dir, if it's not empty.
-    if let Some(working_dir) = &runtime.memos.working_dir
-        && !working_dir.trim().is_empty()
-        && let Some(absolute) = PathResolver::from_env()
-            .resolve_user_path(Some(working_dir), "Memos working directory")
+    // Prefer a configured working directory that resolves to an existing
+    // directory.
+    let user_paths = UserPaths::from_env(runtime.paths.memospot_data.clone());
+    if let MemosWorkingDirOutcome::Resolved(path) =
+        user_paths.memos_working_dir(runtime.memos.working_dir.as_deref())
     {
-        search_paths.push(absolute);
+        search_paths.push(path);
     }
 
     let package_info = PackageInfo {
