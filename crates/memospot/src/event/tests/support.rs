@@ -1,12 +1,8 @@
 use crate::event::EventEffects;
-use crate::paste_image::PasteImageState;
-use crate::remote::ServerTarget;
-use crate::runtime_config::{
-    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths,
-};
+use crate::runtime_config::{AppState, ConfigStore};
 use config::Config;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Mutex;
 use tempfile::TempDir;
 use url::Url;
 
@@ -156,36 +152,7 @@ impl EventEffects for RecordingEffects {
 pub(super) fn event_state(dir: &TempDir) -> AppState {
     let config = Config::default();
     let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
-    let runtime = RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin: PathBuf::new(),
-            memos_data: PathBuf::new(),
-            memos_db_file: PathBuf::new(),
-            memospot_config_file: PathBuf::new(),
-            memospot_cwd: PathBuf::new(),
-            memospot_data: dir.path().join("memospot-data"),
-        },
-        active_server: ActiveServer {
-            target: ServerTarget::Managed {
-                url: "http://localhost:5230/".into(),
-            },
-            user_agent: "test".into(),
-        },
-        memos: config::Memos::default(),
-    };
-    AppState {
-        runtime: runtime.clone(),
-        managed_memos_server: crate::managed_server::ManagedMemosServer::system(
-            dir.path().join("memospot-data"),
-        )
-        .bind(runtime),
-        config: store.clone(),
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states: crate::window_state::WindowStateQueue::new(store, false),
-        paste: PasteImageState::default(),
-    }
+    crate::runtime_config::test_support::app_state(&store, &dir.path().join("memospot-data"))
 }
 
 pub(super) fn zoom_level(state: &AppState) -> f64 {

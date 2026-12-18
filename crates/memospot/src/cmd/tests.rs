@@ -1,14 +1,11 @@
 use crate::cmd;
 use crate::i18n;
-use crate::runtime_config::{
-    ActiveServer, AppState, ConfigStore, RuntimeContext, RuntimePaths, ServerSpawnFailure,
-};
+use crate::runtime_config::{AppState, ConfigStore, ServerSpawnFailure};
 use crate::window::{Window, build_main_window};
 use config::Config;
 use i18n_embed::LanguageLoader;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -17,48 +14,6 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Manager, WebviewWindow, WebviewWindowBuilder};
 use tempfile::TempDir;
 use url::Url;
-
-fn runtime_context() -> RuntimeContext {
-    RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin: PathBuf::new(),
-            memos_data: PathBuf::new(),
-            memos_db_file: PathBuf::new(),
-            memospot_config_file: PathBuf::new(),
-            memospot_cwd: PathBuf::new(),
-            memospot_data: PathBuf::new(),
-        },
-        active_server: ActiveServer {
-            target: crate::remote::ServerTarget::Managed {
-                url: "http://localhost:5230/".into(),
-            },
-            user_agent: "test".into(),
-        },
-        memos: config::Memos::default(),
-    }
-}
-
-fn app_state(store: &ConfigStore) -> AppState {
-    let maximized = store
-        .snapshot()
-        .current
-        .memospot
-        .window
-        .maximized
-        .unwrap_or_default();
-    let runtime = runtime_context();
-    AppState {
-        runtime: runtime.clone(),
-        managed_memos_server: crate::managed_server::ManagedMemosServer::system(PathBuf::new())
-            .bind(runtime),
-        config: store.clone(),
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states: crate::window_state::WindowStateQueue::new(store.clone(), maximized),
-        paste: crate::paste_image::PasteImageState::default(),
-    }
-}
 
 fn build_app(store: ConfigStore) -> App<MockRuntime> {
     mock_builder()
@@ -69,7 +24,10 @@ fn build_app(store: ConfigStore) -> App<MockRuntime> {
             cmd::get_server_state,
             cmd::get_spawn_failure
         ])
-        .manage(app_state(&store))
+        .manage(crate::runtime_config::test_support::app_state(
+            &store,
+            Path::new(""),
+        ))
         .build(mock_context(noop_assets()))
         .expect("mock app should build")
 }
@@ -215,7 +173,10 @@ async fn set_locale_persists_and_applies_live() {
     let store = ConfigStore::new(config.clone(), config, config_file.clone());
 
     let app = mock_builder()
-        .manage(app_state(&store))
+        .manage(crate::runtime_config::test_support::app_state(
+            &store,
+            Path::new(""),
+        ))
         .build(mock_context(noop_assets()))
         .expect("mock app should build");
 
@@ -254,7 +215,10 @@ fn theme_app(theme: Option<&str>) -> App<MockRuntime> {
     config.memospot.window.theme = theme.map(str::to_string);
     let store = ConfigStore::new(config.clone(), config, PathBuf::from("memospot.yaml"));
     mock_builder()
-        .manage(app_state(&store))
+        .manage(crate::runtime_config::test_support::app_state(
+            &store,
+            Path::new(""),
+        ))
         .build(mock_context(noop_assets()))
         .expect("mock app should build")
 }
@@ -280,10 +244,9 @@ async fn get_spawn_failure_returns_recorded_failure() {
         path: "/opt/memos/memos".to_string(),
         error: "spawn failed: permission denied".to_string(),
     };
-    *app.state::<AppState>()
-        .spawn_failure
-        .write()
-        .expect("spawn failure lock") = Some(failure.clone());
+    app.state::<AppState>()
+        .server_status
+        .record_spawn_failure(failure.clone());
     assert_eq!(
         cmd::get_spawn_failure(app.state::<AppState>())
             .await

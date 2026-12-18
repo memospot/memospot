@@ -14,6 +14,7 @@ mod tests;
 pub use store::ConfigStore;
 
 use crate::remote::{RemoteUrlErrorKind, RemoteUrlResult, ServerTarget};
+use crate::server_status::ServerStatus;
 use config::Config;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -102,14 +103,12 @@ pub struct AppState {
     pub managed_memos_server: crate::managed_server::BoundManagedMemosServer,
     /// Synchronized editable configuration store.
     pub config: ConfigStore,
-    /// Memos server version once the readiness probe delivers it.
+    /// Managed Memos server status: reported version and spawn failure.
     ///
-    /// Written once by the single readiness task; read by the menu version
-    /// entry and the changelog link. [`None`] until delivered.
-    pub memos_version: Arc<RwLock<Option<String>>>,
-    /// Managed server spawn failure, written once by the startup task if
-    /// the binary cannot be started; read by the loader recovery UI.
-    pub spawn_failure: Arc<RwLock<Option<ServerSpawnFailure>>>,
+    /// The spawn task records a failure, the readiness task records
+    /// the version; the menu, event dispatch, and loader commands read
+    /// through it. Clones held by the background tasks alias this one.
+    pub server_status: ServerStatus,
     /// Current webview zoom factor, applied app-wide.
     ///
     /// Written by every zoom path; read back to step from the current level.
@@ -128,6 +127,34 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Assemble the shared application state from its startup parts.
+    ///
+    /// The window-state queue starts from the store's current maximized
+    /// state; zoom, paste-image state, and server status start at their
+    /// defaults.
+    pub fn new(
+        runtime: RuntimeContext,
+        managed_memos_server: crate::managed_server::BoundManagedMemosServer,
+        config: ConfigStore,
+    ) -> Self {
+        let maximized = config
+            .snapshot()
+            .current
+            .memospot
+            .window
+            .maximized
+            .unwrap_or_default();
+        Self {
+            runtime,
+            managed_memos_server,
+            config: config.clone(),
+            server_status: ServerStatus::default(),
+            zoom_level: Arc::new(RwLock::new(1.0)),
+            window_states: crate::window_state::WindowStateQueue::new(config, maximized),
+            paste: crate::paste_image::PasteImageState::default(),
+        }
+    }
+
     /// Drain queued window state, persist the configuration, then stop
     /// the managed server, in that order.
     ///

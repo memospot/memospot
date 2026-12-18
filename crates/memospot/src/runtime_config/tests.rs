@@ -1,8 +1,7 @@
 use super::*;
 use crate::managed_server::test_support::{bound, harness, managed_target, runtime_for};
-use crate::window_state::{WindowState, WindowStateQueue};
+use crate::window_state::WindowState;
 use config::{Config, Memos};
-use std::sync::{Arc, RwLock};
 use tauri::Manager;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tempfile::TempDir;
@@ -76,24 +75,18 @@ async fn shutdown_persists_config_before_stopping_server() {
     let mut current = Config::default();
     current.memospot.window.theme = Some("dark".to_string());
     let store = ConfigStore::new(current.clone(), Config::default(), config_file.clone());
-    let window_states = WindowStateQueue::new(store.clone(), false);
-    window_states.queue(WindowState {
+    let app_state = AppState::new(
+        runtime_for(&dir, &harness_, managed_target(), Memos::default()),
+        bound(&dir, &harness_, managed_target(), Memos::default(), false),
+        store,
+    );
+    app_state.window_states.queue(WindowState {
         maximized: false,
         width: 1440,
         height: 900,
         x: 42,
         y: 24,
     });
-    let app_state = AppState {
-        runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
-        managed_memos_server: bound(&dir, &harness_, managed_target(), Memos::default(), false),
-        config: store,
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states,
-        paste: crate::paste_image::PasteImageState::default(),
-    };
     let app = mock_builder()
         .manage(app_state)
         .build(mock_context(noop_assets()))
@@ -167,16 +160,11 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
     let mut current = Config::default();
     current.memospot.window.theme = Some("dark".to_string());
     let store = ConfigStore::new(current, Config::default(), dir.path().to_path_buf());
-    let state = AppState {
-        runtime: runtime_for(&dir, &harness_, managed_target(), Memos::default()),
-        managed_memos_server: bound(&dir, &harness_, managed_target(), Memos::default(), false),
-        config: store.clone(),
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states: WindowStateQueue::new(store, false),
-        paste: crate::paste_image::PasteImageState::default(),
-    };
+    let state = AppState::new(
+        runtime_for(&dir, &harness_, managed_target(), Memos::default()),
+        bound(&dir, &harness_, managed_target(), Memos::default(), false),
+        store,
+    );
 
     // WHEN shutdown runs with an unwritable config path
     let result = state.shutdown().await;

@@ -122,7 +122,7 @@ fn menu_help_actions_open_the_expected_links() {
     for (action, expected) in cases {
         let dir = TempDir::new().expect("tempdir");
         let state = event_state(&dir);
-        *state.memos_version.write().expect("version lock") = Some("0.24.1".to_string());
+        state.server_status.record_version("0.24.1".to_string());
         let effects = RecordingEffects::default();
 
         dispatch_menu(&state, &effects, action, "1.0.5").expect("help action should succeed");

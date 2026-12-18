@@ -1,7 +1,6 @@
 use super::super::*;
 use super::support::*;
 use serde_json::json;
-use std::sync::{Arc, RwLock};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -11,45 +10,7 @@ use tauri::{App, WebviewWindow, WebviewWindowBuilder};
 use tempfile::TempDir;
 
 fn mock_state(store: &crate::runtime_config::ConfigStore) -> AppState {
-    use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
-    use config::Config;
-    use std::path::PathBuf;
-
-    let maximized = store
-        .snapshot()
-        .current
-        .memospot
-        .window
-        .maximized
-        .unwrap_or_default();
-    let runtime = RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin: PathBuf::new(),
-            memos_data: PathBuf::new(),
-            memos_db_file: PathBuf::new(),
-            memospot_config_file: PathBuf::new(),
-            memospot_cwd: PathBuf::new(),
-            memospot_data: PathBuf::new(),
-        },
-        active_server: ActiveServer {
-            target: crate::remote::ServerTarget::Managed {
-                url: "http://localhost:5230/".into(),
-            },
-            user_agent: "test".into(),
-        },
-        memos: Config::default().memos,
-    };
-    AppState {
-        runtime: runtime.clone(),
-        managed_memos_server: crate::managed_server::ManagedMemosServer::system(PathBuf::new())
-            .bind(runtime),
-        config: store.clone(),
-        memos_version: Arc::new(RwLock::new(None)),
-        spawn_failure: Arc::new(RwLock::new(None)),
-        zoom_level: Arc::new(RwLock::new(1.0)),
-        window_states: crate::window_state::WindowStateQueue::new(store.clone(), maximized),
-        paste: crate::paste_image::PasteImageState::default(),
-    }
+    crate::runtime_config::test_support::app_state(store, std::path::Path::new(""))
 }
 
 #[tokio::test]
