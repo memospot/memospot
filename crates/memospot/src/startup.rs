@@ -30,6 +30,7 @@ use crate::remote::{ServerTarget, resolve_server_target};
 use crate::runtime_config::apply_debug_overrides;
 use crate::runtime_config::{ActiveServer, RuntimeContext, RuntimePaths};
 use crate::updater;
+use crate::user_path::{MemosBinaryOutcome, MemosDataOutcome, UserPaths};
 use config::{Config, Memos};
 use dialog::*;
 use log::{debug, info, warn};
@@ -148,6 +149,7 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
     } = inputs;
 
     ensure_data_directory(&memospot_data)?;
+    let user_paths = UserPaths::from_env(memospot_data.clone());
 
     let config_path = memospot_data.join("memospot.yaml");
     let mut current_config = (ports.load_config)(&config_path)?;
@@ -178,15 +180,15 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
 
     let server_target = resolve_server_target(&current_config, effective_port);
     let (memos_bin, server_target) =
-        match find_memos(&effective_memos, &memospot_data, &memospot_cwd)? {
-            MemosBinaryLookup::Usable(path) => (path, server_target),
-            MemosBinaryLookup::ConfiguredInvalid(path) if server_target.is_managed() => {
-                let target = ServerTarget::InvalidBinary {
-                    path: path.to_string_lossy().into_owned(),
-                };
-                (path, target)
+        match user_paths.memos_binary(effective_memos.binary_path.as_deref()) {
+            MemosBinaryOutcome::Resolved(path) => (path, server_target),
+            MemosBinaryOutcome::Unset => {
+                (find_memos(&memospot_data, &memospot_cwd)?, server_target)
             }
-            MemosBinaryLookup::ConfiguredInvalid(path) => (path, server_target),
+            MemosBinaryOutcome::Unusable(path) => invalid_binary_target(path, server_target),
+            MemosBinaryOutcome::Unresolved(configured) => {
+                invalid_binary_target(PathBuf::from(configured), server_target)
+            }
         };
 
     // Fail closed only for a managed target: a verified orphan that
@@ -226,7 +228,12 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         RecoveryOutcome::Clear => {}
     }
 
-    let memos_data = memos_data_dir(&effective_memos, &memospot_data)?;
+    let memos_data = match user_paths.memos_data(effective_memos.data.as_deref()) {
+        MemosDataOutcome::Default(path) | MemosDataOutcome::Resolved(path) => path,
+        MemosDataOutcome::Invalid(path) => {
+            return Err(StartupError::CustomMemosDataDirectory { path });
+        }
+    };
     let memos_db_file = database_file(&effective_memos, &memos_data)?;
 
     let user_agent = current_config
@@ -311,32 +318,6 @@ fn ensure_data_directory(path: &Path) -> Result<(), StartupError> {
     Ok(())
 }
 
-/// Resolve the Memos data directory.
-///
-/// Use Memospot data directory if user-provided path is empty or ".".
-/// Optionally, resolve a user-provided data directory.
-fn memos_data_dir(memos: &Memos, memospot_data: &Path) -> Result<PathBuf, StartupError> {
-    let data_str = memos.data.as_deref().map(str::trim).unwrap_or("");
-
-    // Use Memospot data directory if user-provided path is empty or ".".
-    // Prevents resolving data path to a non-writable directory,
-    // like /usr/local/bin or "Program Files".
-    if data_str.is_empty() || data_str == "." {
-        return Ok(memospot_data.to_path_buf());
-    }
-
-    let Some(path) =
-        PathResolver::from_env().resolve_user_path(Some(data_str), "the Memos data directory")
-    else {
-        return Ok(memospot_data.to_path_buf());
-    };
-    if path.is_dir() {
-        return Ok(path);
-    }
-
-    Err(StartupError::CustomMemosDataDirectory { path })
-}
-
 /// Resolve the Memos database file, ensuring existing files are writable.
 fn database_file(memos: &Memos, memos_data: &Path) -> Result<PathBuf, StartupError> {
     let db_file = &format!("memos_{}.db", memos.mode.as_deref().unwrap_or_default());
@@ -372,70 +353,33 @@ fn database_file(memos: &Memos, memos_data: &Path) -> Result<PathBuf, StartupErr
     Ok(db_path)
 }
 
-enum MemosBinaryLookup {
-    Usable(PathBuf),
-    ConfiguredInvalid(PathBuf),
-}
-
-/// Whether `path` is a regular file with executable permission bits on
-/// platforms that expose them.
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
+/// Report an unusable configured binary path, marking the managed target
+/// invalid while preserving client-mode targets.
+fn invalid_binary_target(
+    path: PathBuf,
+    server_target: ServerTarget,
+) -> (PathBuf, ServerTarget) {
+    if server_target.is_managed() {
+        let target = ServerTarget::InvalidBinary {
+            path: path.to_string_lossy().into_owned(),
+        };
+        (path, target)
+    } else {
+        (path, server_target)
     }
 }
 
-/// Locate the Memos server binary.
+/// Locate the Memos server binary in fallback locations.
 ///
 /// Look for Memos server binary in the following order:
-/// 1. Provided Memos binary path from the configuration file; a non-blank
-///    path that cannot resolve to an existing executable file is reported
-///    as invalid instead of falling through to the search locations.
-/// 2. Development server-dist binary (debug builds only).
-/// 3. Memospot current working directory.
-/// 4. Memospot data directory.
-/// 5. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
-/// 6. /Applications/Memospot.app/Contents/MacOS (macOS).
-/// 7. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
-fn find_memos(
-    memos: &Memos,
-    memospot_data: &Path,
-    memospot_cwd: &Path,
-) -> Result<MemosBinaryLookup, StartupError> {
+/// 1. Development server-dist binary (debug builds only).
+/// 2. Memospot current working directory.
+/// 3. Memospot data directory.
+/// 4. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
+/// 5. /Applications/Memospot.app/Contents/MacOS (macOS).
+/// 6. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
+fn find_memos(memospot_data: &Path, memospot_cwd: &Path) -> Result<PathBuf, StartupError> {
     let resolver = PathResolver::from_env();
-
-    // A configured binary path is authoritative: it must resolve to an
-    // existing executable file instead of silently falling back to the
-    // search paths.
-    if let Some(configured) = memos
-        .binary_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    {
-        let Some(path) = resolver.resolve_user_path(Some(configured), "the Memos binary path")
-        else {
-            return Ok(MemosBinaryLookup::ConfiguredInvalid(PathBuf::from(
-                configured,
-            )));
-        };
-        if !is_executable_file(&path) {
-            return Ok(MemosBinaryLookup::ConfiguredInvalid(path));
-        }
-        return Ok(MemosBinaryLookup::Usable(path));
-    }
 
     #[cfg(debug_assertions)]
     {
@@ -451,7 +395,7 @@ fn find_memos(
         let binary = server_dist_dir.join(format!("memos-{current_triple}"));
         if binary.exists() {
             warn!("Using Memos server from {binary:?}");
-            return Ok(MemosBinaryLookup::Usable(binary));
+            return Ok(binary);
         }
     }
 
@@ -492,7 +436,7 @@ fn find_memos(
         let memos_path = path.join(binary_name);
         if memos_path.exists() && memos_path.is_file() {
             info!("Memos server found at: {}", memos_path.to_string_lossy());
-            return Ok(MemosBinaryLookup::Usable(memos_path));
+            return Ok(memos_path);
         }
     }
 

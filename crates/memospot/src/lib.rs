@@ -19,6 +19,7 @@ mod server_status;
 mod sqlite;
 mod startup;
 mod updater;
+mod user_path;
 mod webview;
 mod window;
 mod window_ext;

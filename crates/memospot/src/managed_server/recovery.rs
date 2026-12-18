@@ -8,7 +8,7 @@
 //! a verified orphan that survives termination blocks startup.
 
 use super::{ManagedMemosServer, TerminationOutcome, pid_file::get_recorded_server};
-use crate::paths::PathResolver;
+use crate::user_path::{MemosBinaryOutcome, UserPaths};
 use config::Memos;
 use log::{debug, warn};
 use std::path::PathBuf;
@@ -79,10 +79,14 @@ impl ManagedMemosServer {
         debug!("unclean shutdown detected");
         let identity = record.identity();
         let prev_port = record.port.or(previous_memos.port).unwrap_or_default();
-        let configured = PathResolver::from_env().resolve_user_path(
-            previous_memos.binary_path.as_deref(),
-            "the Memos binary path",
-        );
+        let configured = match UserPaths::from_env(self.inner.memospot_data.clone())
+            .memos_binary(previous_memos.binary_path.as_deref())
+        {
+            MemosBinaryOutcome::Resolved(path) | MemosBinaryOutcome::Unusable(path) => {
+                Some(path)
+            }
+            MemosBinaryOutcome::Unset | MemosBinaryOutcome::Unresolved(_) => None,
+        };
         let expected_binary = record.executable.or(configured);
 
         let ping_ = self.inner.ping.clone();

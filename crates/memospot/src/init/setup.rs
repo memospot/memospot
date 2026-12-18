@@ -9,6 +9,7 @@ use crate::paths::{PathError, PathResolver};
 use crate::runtime_config::RuntimePaths;
 use crate::sqlite;
 use crate::startup::StartupError;
+use crate::user_path::{BackupsDirOutcome, UserPaths};
 use crate::zip;
 use config::Config;
 use dialog::*;
@@ -37,29 +38,13 @@ pub fn resolve_data_path(app_name: &str) -> PathBuf {
 
 /// Ensure that backup directory exists and is writable.
 ///
-/// Use Memospot data directory if user-provided path is empty or ".".
-/// Optionally, resolve a user-provided directory.
+/// Uses the default backups directory under the Memospot data directory when
+/// the configured User path is absent or unresolved.
 pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf {
-    let folder_name = "backups";
-    let default_path = memospot_data.join(folder_name);
-
-    let cfg_path = config
-        .memospot
-        .backups
-        .path
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("");
-
-    // Use default directory if user-provided path is empty or ".".
-    // Prevents resolving data path to a non-writable directory,
-    // like /usr/local/bin or "Program Files".
-    let path: PathBuf = if cfg_path.is_empty() || cfg_path == "." || cfg_path == folder_name {
-        default_path
-    } else {
-        PathResolver::from_env()
-            .resolve_user_path(Some(cfg_path), "the backup directory")
-            .unwrap_or(default_path)
+    let path = match UserPaths::from_env(memospot_data.to_path_buf())
+        .backups_dir(config.memospot.backups.path.as_deref())
+    {
+        BackupsDirOutcome::Default(path) | BackupsDirOutcome::Resolved(path) => path,
     };
 
     if !path.exists() {
