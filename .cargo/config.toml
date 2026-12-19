@@ -1,0 +1,6 @@
+[registry]
+# Only resolve crate versions published at least 7 days ago.
+# Fresh floors in Cargo.toml or a fresh latest for `cargo outdated` will
+# fail resolution until aged out; override per-invocation with
+# CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow (e.g. urgent security fixes).
+global-min-publish-age = "7 days"
