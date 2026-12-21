@@ -96,12 +96,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Falha ao gravar o arquivo de configuração de log:
     { $file }
-panic-orphaned-server-unterminable = Um servidor Memos de uma execução anterior ainda está em execução e não pôde ser encerrado!
+panic-orphaned-server-unterminable =
+    Um servidor Memos de uma execução anterior ainda está em execução e não pôde ser encerrado!
     Porta: { $port }
     PID: { $pid }
     Executável: { $executable }
     Configuração: { $config }
-
+    
     Encerre esse processo manualmente e reinicie o Memospot.
     A inicialização de um segundo servidor no mesmo banco de dados foi impedida.
 panic-portpicker-error = Falha ao encontrar uma porta livre para o Memos escutar!
@@ -142,10 +143,11 @@ warn-failed-to-backup-database =
     Falha ao fazer backup do banco de dados:
     
     { $error }
-warn-unmanaged-memos-responder = Já há um servidor Memos em execução na porta anterior!
+warn-unmanaged-memos-responder =
+    Já há um servidor Memos em execução na porta anterior!
     Porta anterior: { $prev_port }
     Porta nova: { $new_port }
-
+    
     O Memospot usará a porta nova.
     Se o outro servidor compartilha este banco de dados, pare-o; caso contrário, atualize os clientes fixados na porta antiga.
 windowmenu = Jane&la
