@@ -94,12 +94,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     ログ設定ファイルの書き込みに失敗しました:
     { $file }
-panic-orphaned-server-unterminable = 前回の実行時の Memos サーバーがまだ実行中で、停止できませんでした！
+panic-orphaned-server-unterminable =
+    前回の実行時の Memos サーバーがまだ実行中で、停止できませんでした！
     ポート: { $port }
     PID: { $pid }
     実行ファイル: { $executable }
     設定: { $config }
-
+    
     そのプロセスを手動で停止してから、Memospot を再起動してください。
     同じデータベースで2つ目のサーバーを起動しないよう防止しました。
 panic-portpicker-error = メモをバインドするフリーポートが見つかりませんでした！
@@ -140,10 +141,11 @@ warn-failed-to-backup-database =
     データベースのバックアップに失敗しました:
     
     { $error }
-warn-unmanaged-memos-responder = 前のポートで既に Memos サーバーが実行中です！
+warn-unmanaged-memos-responder =
+    前のポートで既に Memos サーバーが実行中です！
     前のポート: { $prev_port }
     新しいポート: { $new_port }
-
+    
     Memospot は新しいポートを使用します。
     他のサーバーがこのデータベースを共有している場合は停止し、そうでない場合は古いポートに固定されたクライアントを更新してください。
 windowmenu = ウィンドウ(&W)
