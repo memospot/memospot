@@ -10,6 +10,7 @@ import type { Operation } from "fast-json-patch";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
 import type { RemoteUrlResult } from "./types/gen/RemoteUrlResult";
+import type { RestartMemosServerResult } from "./types/gen/RestartMemosServerResult";
 import type { ServerSpawnFailure } from "./types/gen/ServerSpawnFailure";
 import type { ServerTarget } from "./types/gen/ServerTarget";
 
@@ -150,4 +151,14 @@ export async function openSettings(): Promise<void> {
  */
 export async function restartApp(): Promise<void> {
     await invoke("restart_app");
+}
+
+/**
+ * Restart the managed Memos server onto the current configuration.
+ *
+ * Only the settings window may call this command. The operation
+ * reports its outcome in the result instead of rejecting.
+ */
+export async function restartMemosServer(): Promise<RestartMemosServerResult> {
+    return (await invoke("restart_memos_server")) as RestartMemosServerResult;
 }

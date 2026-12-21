@@ -112,6 +112,17 @@ The system SHALL resolve the Memos data directory and server binary before start
 - **WHEN** no Memos binary is found in any searched location
 - **THEN** startup reports the error
 
+#### Scenario: Hot-applied settings are re-resolved
+
+- **WHEN** saved server-start settings hot-apply without an app restart (see memos-server-management)
+- **THEN** the data directory, binary, mode-named database file, port, and server target are resolved again from the saved settings for the restarted server
+- **AND** cold-start resolution is otherwise unchanged
+
+#### Scenario: Unresolvable hot-applied settings keep the previous resolution
+
+- **WHEN** the saved server-start settings cannot be resolved during a hot apply
+- **THEN** the previous resolution stays in effect and the previous server keeps running (see memos-server-management)
+
 ### Requirement: Process Environment Is Applied
 
 When environment-variable configuration is enabled, its entries SHALL be applied to the Memospot process and inherited by the managed server; an empty value removes the corresponding variable.
@@ -125,6 +136,11 @@ When environment-variable configuration is enabled, its entries SHALL be applied
 
 - **WHEN** the entry value is empty
 - **THEN** the variable is removed from the Memospot process
+
+#### Scenario: Hot-applied environment reaches the restarted server
+
+- **WHEN** saved Memos environment settings hot-apply (see memos-server-management)
+- **THEN** the restarted managed server runs with the saved environment values
 
 ### Requirement: WebView Availability Is Ensured
 

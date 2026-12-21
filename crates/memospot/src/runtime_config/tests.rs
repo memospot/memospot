@@ -1,5 +1,5 @@
 use super::*;
-use crate::managed_server::test_support::{bound, harness, managed_target, runtime_for};
+use crate::managed_server::test_support::{bound, harness, managed_target};
 use crate::window_state::WindowState;
 use config::{Config, Memos};
 use tauri::Manager;
@@ -76,7 +76,6 @@ async fn shutdown_persists_config_before_stopping_server() {
     current.memospot.window.theme = Some("dark".to_string());
     let store = ConfigStore::new(current.clone(), Config::default(), config_file.clone());
     let app_state = AppState::new(
-        runtime_for(&dir, &harness_, managed_target(), Memos::default()),
         bound(&dir, &harness_, managed_target(), Memos::default(), false),
         store,
     );
@@ -161,7 +160,6 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
     current.memospot.window.theme = Some("dark".to_string());
     let store = ConfigStore::new(current, Config::default(), dir.path().to_path_buf());
     let state = AppState::new(
-        runtime_for(&dir, &harness_, managed_target(), Memos::default()),
         bound(&dir, &harness_, managed_target(), Memos::default(), false),
         store,
     );
@@ -182,4 +180,26 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
             "terminate_pid:4242".to_string()
         ]
     );
+}
+
+#[test]
+fn rebind_replaces_the_whole_snapshot_for_state_and_server() {
+    // GIVEN app state whose server handle shares its runtime cell
+    let dir = TempDir::new().expect("tempdir");
+    let store = crate::runtime_config::test_support::default_store(&dir);
+    let state = crate::runtime_config::test_support::app_state(&store, dir.path());
+    assert_eq!(state.runtime_snapshot().memos.port, Some(5230));
+
+    // WHEN a freshly resolved snapshot is rebound wholesale
+    let mut rebound = state.runtime_snapshot();
+    rebound.memos.port = Some(6123);
+    rebound.active_server.target = ServerTarget::Managed {
+        url: "http://localhost:6123/".into(),
+    };
+    state.rebind_runtime(rebound.clone());
+
+    // THEN app state and the bound server observe exactly the new
+    // snapshot, with no field of the old one surviving
+    assert_eq!(state.runtime_snapshot(), rebound);
+    assert_eq!(state.managed_memos_server.runtime_snapshot(), rebound);
 }

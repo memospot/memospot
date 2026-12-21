@@ -40,6 +40,12 @@ The system SHALL resolve the runtime Memos URL from configuration and determine 
 - **WHEN** the configured remote URL resolves to the managed localhost address
 - **THEN** Memospot treats it as the managed local server
 
+#### Scenario: Hot restart re-resolves mode and port
+
+- **WHEN** an in-place server restart applies saved server settings (see memos-server-management)
+- **THEN** the runtime URL reflects the re-resolved mode and port without an app restart
+- **AND** a switch between local and remote targets in the same save is never applied in place (see configuration-state)
+
 ### Requirement: Settings UI Remote URL Validation
 
 The settings UI SHALL normalize and validate a remote URL before persisting it.

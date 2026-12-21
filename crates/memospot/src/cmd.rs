@@ -58,7 +58,7 @@ fn apply_locale<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
 
 #[command]
 pub async fn get_server_state(state: State<'_, AppState>) -> Result<ServerTarget, String> {
-    Ok(state.runtime.active_server.target.clone())
+    Ok(state.runtime_snapshot().active_server.target)
 }
 
 #[command]
@@ -152,7 +152,7 @@ pub async fn ping_memos(
     timeout_millis: u64,
 ) -> Result<bool, String> {
     let url = parse_remote_url(memos_url).map_err(|error| error.kind.as_code().to_string())?;
-    let user_agent = state.runtime.active_server.user_agent.clone();
+    let user_agent = state.runtime_snapshot().active_server.user_agent;
     Ok(memos_api::ping_api(&url, timeout_millis, &user_agent).await)
 }
 
@@ -239,6 +239,30 @@ pub async fn set_config<R: Runtime>(
     }
 
     Ok(update.result)
+}
+
+/// Restart the managed Memos server onto the current configuration.
+///
+/// Only the settings window may call this command, like the
+/// configuration update it applies. The shared restart operation
+/// reports its outcome in the result instead of failing the
+/// invocation: validation failures leave the old server running,
+/// post-stop failures roll back to it, and critical failures leave
+/// the bound snapshot for a manual retry.
+#[command]
+pub async fn restart_memos_server<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<crate::server_restart::RestartMemosServerResult, String> {
+    let caller = webview.label();
+    if caller != Window::Settings.as_str() {
+        warn!("rejected Memos server restart from window `{caller}`");
+        return Err(
+            "Memos server restart is only accepted from the settings window".to_string(),
+        );
+    }
+    Ok(crate::server_restart::restart_managed_server(&app, &state).await)
 }
 
 /// Check if a path exists.

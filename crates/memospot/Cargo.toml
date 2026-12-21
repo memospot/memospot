@@ -52,6 +52,7 @@ sea-orm = { workspace = true, default-features = false, features = [
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 strum = { workspace = true, features = ["derive", "phf"] }
 strum_macros = { workspace = true }
 sysinfo = { workspace = true }

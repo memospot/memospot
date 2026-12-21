@@ -1,7 +1,7 @@
 //! Shared fakes and harness builders for managed-server tests.
 
 use crate::managed_server::{
-    BoundManagedMemosServer, ManagedMemosServer, MigrationPort, PingPort, PortFuture,
+    BoundManagedMemosServer, ManagedMemosServer, MigrationFuture, MigrationPort, PingPort,
     ProcessIdentity, ProcessPort, SpawnSpec, TerminationFuture, TerminationOutcome,
 };
 use crate::remote::ServerTarget;
@@ -60,7 +60,11 @@ struct FakeMigrationPort {
 }
 
 impl MigrationPort for FakeMigrationPort {
-    fn migrate<'a>(&'a self, _config: &'a Config, _paths: &'a RuntimePaths) -> PortFuture<'a> {
+    fn migrate<'a>(
+        &'a self,
+        _config: &'a Config,
+        _paths: &'a RuntimePaths,
+    ) -> MigrationFuture<'a> {
         self.state.record("migrate".into());
         let migrate_gate = self
             .state
@@ -82,6 +86,7 @@ impl MigrationPort for FakeMigrationPort {
             if migrate_panics {
                 panic!("migration failed");
             }
+            Ok(())
         })
     }
 }
@@ -218,6 +223,21 @@ pub(crate) struct Harness {
     pub(super) memos_bin: PathBuf,
 }
 
+impl Harness {
+    /// Script the outcome the next fake termination returns.
+    ///
+    /// Crate-visible so operation tests outside this module can
+    /// drive survivor/refused stop outcomes through the fake
+    /// process port.
+    pub(crate) fn script_termination_outcome(&self, outcome: TerminationOutcome) {
+        *self
+            .state
+            .termination_outcome
+            .lock()
+            .expect("termination outcome lock") = outcome;
+    }
+}
+
 /// Deterministic identity a fake spawn reports for `pid`.
 pub(crate) fn spawned_identity(pid: u32) -> ProcessIdentity {
     ProcessIdentity {
@@ -349,7 +369,9 @@ pub(crate) fn bound(
             answer: ping_answer,
         }),
     )
-    .bind(runtime_for(dir, harness_, target, memos))
+    .bind(std::sync::Arc::new(std::sync::RwLock::new(runtime_for(
+        dir, harness_, target, memos,
+    ))))
 }
 
 pub(super) fn previous_memos() -> Memos {

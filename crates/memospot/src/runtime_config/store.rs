@@ -147,6 +147,12 @@ impl ConfigStore {
             .expect("config lock poisoned")
             .clone();
         let restart_required = restart_baseline.restart_required(&candidate);
+        let server_hot_restart_needed = Config::server_hot_restart_needed(
+            &current,
+            &candidate,
+            is_local_intended(&current),
+            is_local_intended(&candidate),
+        );
         let locale_changed = current.memospot.window.locale != candidate.memospot.window.locale;
 
         candidate
@@ -156,7 +162,10 @@ impl ConfigStore {
 
         *self.current.write().expect("config lock poisoned") = Arc::new(candidate);
         Ok(ConfigUpdate {
-            result: ConfigUpdateResult { restart_required },
+            result: ConfigUpdateResult {
+                restart_required,
+                server_hot_restart_needed,
+            },
             locale_changed,
         })
     }
@@ -194,6 +203,64 @@ impl ConfigStore {
             Arc::new(restart_baseline);
     }
 
+    /// Replace the current port only when it still equals
+    /// `expected`, in memory only.
+    ///
+    /// The hot-restart port persist: the probed port becomes true
+    /// for the running server, but the restart baseline must not
+    /// move until the apply succeeds (absorption does that), and a
+    /// save that landed during the operation must not be
+    /// overwritten. The compare-and-swap on the current value is
+    /// what keeps a concurrent save's divergence intact. Nothing
+    /// is written to disk here; the file follows at the existing
+    /// finalize/next-save writes.
+    pub async fn replace_current_port_if_unchanged(
+        &self,
+        expected: Option<u16>,
+        replacement: u16,
+    ) {
+        let _writer = self.writer.lock().await;
+        let mut current = (**self.current.read().expect("config lock poisoned")).clone();
+        if current.memos.port != expected {
+            return;
+        }
+        current.memos.port = Some(replacement);
+        *self.current.write().expect("config lock poisoned") = Arc::new(current);
+    }
+
+    /// The restart baseline: the comparison values restart impact
+    /// is measured against.
+    pub fn restart_baseline_snapshot(&self) -> Arc<Config> {
+        self.restart_baseline
+            .read()
+            .expect("config lock poisoned")
+            .clone()
+    }
+
+    /// Whether the current configuration diverges from the restart
+    /// baseline in a startup-only setting, right now.
+    pub fn restart_required_now(&self) -> bool {
+        self.restart_baseline_snapshot()
+            .restart_required(&self.snapshot().current)
+    }
+
+    /// Absorb a successfully hot-applied snapshot into the restart
+    /// baseline, inside the writer lock.
+    ///
+    /// Only the hot-tier (`memos.*`) fields of the snapshot merge
+    /// into the existing baseline — never wholesale replacement,
+    /// never resolved runtime values. Later saves keep whatever
+    /// divergence they introduced. Nothing is written to disk:
+    /// the baseline is in-memory comparison state, and the file
+    /// already holds the persisted candidate.
+    pub async fn absorb_hot_restart_baseline(&self, snapshot: &Config) {
+        let _writer = self.writer.lock().await;
+        let mut baseline =
+            (**self.restart_baseline.read().expect("config lock poisoned")).clone();
+        baseline.absorb_hot_restart_fields(snapshot);
+        *self.restart_baseline.write().expect("config lock poisoned") = Arc::new(baseline);
+    }
+
     /// Persist the current configuration if it differs from the startup baseline.
     ///
     /// Called at shutdown after queued window-state updates have drained
@@ -211,6 +278,25 @@ impl ConfigStore {
         }
         Ok(())
     }
+}
+
+/// Whether a configuration intends the local managed server.
+///
+/// Resolved against the configuration's own port: the managed
+/// localhost equivalence is port-sensitive, and no probe has run
+/// at save time. Debug builds first apply the debug port bump
+/// (mirroring `apply_debug_overrides` and the frontend mirror), so
+/// a URL pinned to the debug-effective port still classifies
+/// local. An invalid-binary configuration still counts as
+/// local-intended — its target resolves managed before the binary
+/// conversion that marks it invalid.
+pub(crate) fn is_local_intended(config: &Config) -> bool {
+    let saved_port = config.memos.port.unwrap_or_default();
+    #[cfg(any(debug_assertions, test))]
+    let effective_port = saved_port.saturating_add(1).clamp(1, 65535);
+    #[cfg(not(any(debug_assertions, test)))]
+    let effective_port = saved_port;
+    crate::remote::resolve_server_target(config, effective_port).is_local_intended()
 }
 
 fn remote_config_error(error: crate::remote::RemoteUrlError) -> ConfigError {

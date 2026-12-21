@@ -40,7 +40,7 @@ Remote URL validity is owned by desktop-client.
 
 ### Requirement: Restart impact is reported
 
-A save SHALL report that a restart is required while the saved configuration differs in a startup-only setting from the comparison values (the configuration as established at startup, including startup-resolved values, updated by window state the window itself changed). Moving, resizing, or maximizing the window SHALL NOT by itself cause a later save to report a restart.
+A save SHALL report that a restart is required while the saved configuration differs in a startup-only setting from the comparison values (the configuration as established at startup, including startup-resolved values, updated by window state the window itself changed and by hot-applied Memos server-start fields after a successful in-place server restart). Moving, resizing, or maximizing the window SHALL NOT by itself cause a later save to report a restart.
 
 #### Scenario: Persisted update without restart impact
 
@@ -57,18 +57,38 @@ A save SHALL report that a restart is required while the saved configuration dif
 - **WHEN** the window moves, resizes, or maximizes and the user then saves an unrelated setting
 - **THEN** the update reports success with no restart required for the window changes
 
-### Requirement: Live settings apply immediately
+### Requirement: Settings apply in three tiers
 
-Live settings SHALL apply without a restart. Saving SHALL not automatically restart or switch the running Memos server.
+Live settings (theme, reduce-animation, locale) SHALL apply without a restart. Saved Memos server-start settings SHALL restart the managed server in place when both previous and saved configurations intend the local server and the remote URL is unchanged (see memos-server-management). Every other startup-only difference SHALL remain full-restart-required; a remote-target switch in either direction SHALL never hot-apply.
 
 #### Scenario: Locale is changed
 
 - **WHEN** the user changes the locale through the settings UI and the update succeeds
 - **THEN** the locale preference is persisted, the UI and application menu are updated, and no restart is required solely for the locale change
 
-#### Scenario: The running server keeps startup values
+#### Scenario: Server-start save hot-applies
 
-- **WHEN** the user changes remote-server, Memos process, environment, or other startup-only configuration
+- **WHEN** the user changes Memos server-start settings (`memos.binary_path`, `memos.working_dir`, `memos.data`, `memos.demo`, `memos.mode`, `memos.addr`, `memos.port`, `memos.env`) in the Memos settings section while both configurations intend the local server, the saved settings resolve successfully, and the remote URL is unchanged
+- **THEN** the values are persisted, the managed server restarts in place with the new values without restarting Memospot and without an extra prompt, and success is reported with no restart required for the absorbed fields (unresolvable saved settings are covered by "Invalid new configuration leaves the old server running" in memos-server-management)
+
+#### Scenario: Later saves do not repeat absorbed fields
+
+- **WHEN** the user saves an unrelated setting after a successful in-place restart
+- **THEN** no restart is reported as required for the fields the restart absorbed
+
+#### Scenario: Remote switch in the same save stays full-restart
+
+- **WHEN** a save changes server-start settings and switches the resolved target between local and remote in the same save, in either direction
+- **THEN** the values are persisted and reported as restart-required, and the running server is not restarted or switched in place
+
+#### Scenario: Failed hot apply keeps the divergence
+
+- **WHEN** the in-place restart after a server-start save fails
+- **THEN** the error is reported together with the restart-required notice, the saved configuration is kept, and a restart is still reported as required
+
+#### Scenario: The running server keeps startup values for full-restart settings
+
+- **WHEN** the user changes remote-server or other full-restart-only configuration
 - **THEN** the values are persisted and reported as restart-required while the current server process and active URL continue using their startup values
 
 ### Requirement: Window state is saved without losing settings

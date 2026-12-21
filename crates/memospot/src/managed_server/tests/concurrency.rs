@@ -543,7 +543,7 @@ async fn interrupted_stop_of_recorded_server_blocks_respawn_before_start() {
         .state
         .termination_outcome
         .lock()
-        .expect("outcome lock") = TerminationOutcome::Refused;
+        .expect("outcome lock") = TerminationOutcome::IdentityUnverifiable;
     std::fs::create_dir(dir.path().join("memos.db")).expect("database path as directory");
     std::fs::write(dir.path().join("memos.db-wal"), b"").expect("wal file");
     let mut stop = Box::pin(server.stop());

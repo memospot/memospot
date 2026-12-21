@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ask } from "@tauri-apps/plugin-dialog";
 import type { Selected } from "bits-ui";
 import { onMount } from "svelte";
 import Code from "svelte-radix/Code.svelte";
@@ -6,6 +7,7 @@ import ExternalLink from "svelte-radix/ExternalLink.svelte";
 import LightningBolt from "svelte-radix/LightningBolt.svelte";
 import LockClosed from "svelte-radix/LockClosed.svelte";
 import { toast } from "svelte-sonner";
+import { Button } from "#lib/components/ui/button";
 import {
     Select,
     SelectContent,
@@ -17,14 +19,16 @@ import { Setting, SettingToggle } from "#lib/components/ui/setting/index";
 import { envFromKV, envToKV } from "#lib/environmentVariables";
 import { m } from "#lib/i18n";
 import { readReduceAnimation } from "#lib/reduceAnimation";
+import { SAVED_CONFIG_EVENT, savedConfigRestartUnavailable } from "#lib/settings";
 import { createSettingsSection } from "#lib/settingsSection";
 import {
     keywordsFromLocale,
     type SectionActionsProps,
     useSectionActions
 } from "#lib/settingsUi.svelte";
-import { pathExists } from "#lib/tauri";
+import { getAppConfig, pathExists, restartMemosServer } from "#lib/tauri";
 import type { Config } from "#lib/types/gen/Config";
+import type { RestartMemosServerResult } from "#lib/types/gen/RestartMemosServerResult";
 
 let { onActionsChange }: SectionActionsProps = $props();
 
@@ -84,8 +88,31 @@ const memosModeNames = {
 
 const reduceAnimation = readReduceAnimation();
 
-onMount(async () => {
-    await section.init();
+let restarting = $state(false);
+// Availability tracks the saved configuration's resolved target —
+// the input the restart operation itself resolves — refreshed on
+// mount, after every restart attempt, and whenever any section
+// saves (all sections stay mounted in the settings window).
+let restartUnavailableServer = $state(false);
+
+async function refreshRestartAvailability() {
+    try {
+        restartUnavailableServer = savedConfigRestartUnavailable(await getAppConfig());
+    } catch {
+        // Keep the last known availability on a failed read.
+    }
+}
+
+onMount(() => {
+    void (async () => {
+        await section.init();
+        await refreshRestartAvailability();
+    })();
+    const refresh = () => {
+        void refreshRestartAvailability();
+    };
+    window.addEventListener(SAVED_CONFIG_EVENT, refresh);
+    return () => window.removeEventListener(SAVED_CONFIG_EVENT, refresh);
 });
 
 async function validateMemosDataDir(e: Event | KeyboardEvent) {
@@ -126,11 +153,56 @@ async function updateEnvVars(_: Event) {
     section.input.envVars = envFromKV(kv);
 }
 
+function reportRestartResult(result: RestartMemosServerResult) {
+    if (result.restarted) {
+        toast.success(m.settingsMemosRestartSuccess());
+        if (result.restart_required) {
+            toast.info(m.settingsConfigSaveRestartRequired(), { duration: 5000 });
+        }
+    } else {
+        toast.error(m.settingsMemosRestartFailed({ error: result.error ?? "unknown error" }));
+        if (result.restart_required) {
+            toast.info(m.settingsConfigSaveRestartRequired(), { duration: 5000 });
+        }
+    }
+}
+
+async function runRestart(): Promise<void> {
+    restarting = true;
+    try {
+        reportRestartResult(await restartMemosServer());
+    } catch (err) {
+        // No result follows an IPC rejection, so no
+        // restart-required claim can be made from it.
+        toast.error(m.settingsMemosRestartFailed({ error: String(err) }));
+    } finally {
+        restarting = false;
+        await refreshRestartAvailability();
+    }
+}
+
+async function handleRestart() {
+    if (restarting || restartUnavailableServer) return;
+    const confirmed = await ask(m.settingsMemosRestartConfirmMessage(), {
+        title: m.settingsMemosRestartConfirmTitle(),
+        kind: "warning"
+    });
+    if (!confirmed) return;
+    await runRestart();
+}
+
 async function handleSave(): Promise<boolean> {
     try {
         const result = await section.save();
         if (result === false) return false;
-        if (result.restart_required) {
+        if (result.server_hot_restart_needed) {
+            // No section re-init here: it would discard edits made
+            // while the restart ran. The probed port may differ
+            // from the saved one shown in the form; the next save's
+            // patch excludes the untouched port field, so the
+            // probed value in the backend stays authoritative.
+            await runRestart();
+        } else if (result.restart_required) {
             toast.info(m.settingsConfigSaveRestartRequired(), {
                 duration: 5000
             });
@@ -303,4 +375,26 @@ useSectionActions(
     >
     </textarea>
   </SettingToggle>
+
+  <Setting
+    name={m.settingsMemosRestartServer()}
+    desc={m.settingsMemosRestartServerDescription()}
+    searchId="memos-restart-server"
+    searchKeywords={keywordsFromLocale(m.settingsMemosRestartServerSearchKeywords)}
+  >
+    <div class="flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        disabled={restartUnavailableServer || restarting}
+        onclick={handleRestart}
+      >
+        {restarting ? m.settingsMemosRestarting() : m.settingsMemosRestartServer()}
+      </Button>
+      {#if restartUnavailableServer}
+        <span class="text-sm text-muted-foreground">
+          {m.settingsMemosRestartRemoteDisabled()}
+        </span>
+      {/if}
+    </div>
+  </Setting>
 </div>

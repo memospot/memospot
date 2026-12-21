@@ -77,7 +77,7 @@ pub fn build_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let config = &app.config().app.windows[position];
     let memos_url_ = app
         .state::<AppState>()
-        .runtime
+        .runtime_snapshot()
         .active_server
         .target
         .url()
@@ -141,7 +141,7 @@ pub fn open_settings_window<R: Runtime>(app: AppHandle<R>) {
 pub fn open_main_clone_window<R: Runtime>(app: AppHandle<R>, title: String) {
     let memos_url_ = app
         .state::<AppState>()
-        .runtime
+        .runtime_snapshot()
         .active_server
         .target
         .url()

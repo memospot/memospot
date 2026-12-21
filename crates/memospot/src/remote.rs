@@ -300,6 +300,14 @@ impl ServerTarget {
     pub fn is_managed(&self) -> bool {
         matches!(self, Self::Managed { .. })
     }
+
+    /// Whether this target intends the local managed server: either
+    /// the managed target itself or the recoverable invalid-binary
+    /// state derived from it. Remote and invalid-URL targets never
+    /// spawn a local server.
+    pub fn is_local_intended(&self) -> bool {
+        matches!(self, Self::Managed { .. } | Self::InvalidBinary { .. })
+    }
 }
 
 #[cfg(test)]

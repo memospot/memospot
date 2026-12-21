@@ -37,16 +37,56 @@ fn clones_alias_the_same_status() {
     assert_eq!(status.spawn_failure(), Some(spawn_failure()));
 }
 
+#[test]
+fn clearing_spawn_failure_removes_the_recorded_failure() {
+    // GIVEN a recorded spawn failure
+    let status = ServerStatus::default();
+    status.record_spawn_failure(spawn_failure());
+    assert_eq!(status.spawn_failure(), Some(spawn_failure()));
+
+    // WHEN the failure is cleared THEN no failure reads back, and a
+    // later failure records afresh
+    status.clear_spawn_failure();
+    assert_eq!(status.spawn_failure(), None);
+    status.record_spawn_failure(spawn_failure());
+    assert_eq!(status.spawn_failure(), Some(spawn_failure()));
+}
+
 #[tokio::test]
 async fn wait_spawn_failure_returns_for_already_recorded_failure() {
     // GIVEN a spawn failure recorded before anyone waits
     let status = ServerStatus::default();
     status.record_spawn_failure(spawn_failure());
 
-    // WHEN a waiter starts THEN it returns without parking
-    tokio::time::timeout(Duration::from_secs(5), status.wait_spawn_failure())
+    // WHEN a waiter starts THEN it returns the recorded failure
+    // without parking
+    let failure = tokio::time::timeout(Duration::from_secs(5), status.wait_spawn_failure())
         .await
         .expect("wait should return for an already-recorded failure");
+    assert_eq!(failure, spawn_failure());
+}
+
+#[tokio::test]
+async fn wait_spawn_failure_returns_recorded_failure_that_survives_a_later_clear() {
+    // GIVEN a failure recorded before anyone waits
+    let status = ServerStatus::default();
+    status.record_spawn_failure(spawn_failure());
+
+    // WHEN a waiter collects it THEN the returned clone is the
+    // failure observed at wait time
+    let failure = tokio::time::timeout(Duration::from_secs(5), status.wait_spawn_failure())
+        .await
+        .expect("wait should return for an already-recorded failure");
+    assert_eq!(failure, spawn_failure());
+
+    // WHEN the recorded failure is then cleared (a later restart
+    // leg succeeding) THEN the already-returned clone is unaffected
+    // and the cell reads empty: a clear landing between a waiter's
+    // observation and its use can never strand it on a missing
+    // value, because the clone rides the wait itself
+    status.clear_spawn_failure();
+    assert_eq!(failure, spawn_failure());
+    assert_eq!(status.spawn_failure(), None);
 }
 
 #[tokio::test]
@@ -57,7 +97,7 @@ async fn wait_spawn_failure_returns_when_failure_recorded_during_wait() {
     let waiter_status = status.clone();
     let waiter = tokio::spawn(async move {
         let _ = about_to_wait_tx.send(());
-        waiter_status.wait_spawn_failure().await;
+        waiter_status.wait_spawn_failure().await
     });
     about_to_wait_rx
         .await
@@ -68,9 +108,10 @@ async fn wait_spawn_failure_returns_when_failure_recorded_during_wait() {
     // waiter parks; the pre-recorded check covers the former and the
     // broadcast the latter, so completion is deterministic either way.
     status.record_spawn_failure(spawn_failure());
-    tokio::time::timeout(Duration::from_secs(5), waiter)
+    let failure = tokio::time::timeout(Duration::from_secs(5), waiter)
         .await
         .expect("waiter should return after the failure is recorded")
         .expect("waiter task should not panic");
+    assert_eq!(failure, spawn_failure());
     assert_eq!(status.spawn_failure(), Some(spawn_failure()));
 }

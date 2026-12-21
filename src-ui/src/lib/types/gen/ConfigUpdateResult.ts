@@ -7,4 +7,11 @@ export type ConfigUpdateResult = {
 /**
  * Whether the update only takes effect after restarting Memospot.
  */
-restart_required: boolean, };
+restart_required: boolean, 
+/**
+ * Whether the update changed server-start fields between two
+ * local-intended configurations, so the running managed
+ * server should hot-restart instead of waiting for a full
+ * app restart.
+ */
+server_hot_restart_needed: boolean, };

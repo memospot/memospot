@@ -1,5 +1,6 @@
 use super::super::*;
 use super::support::*;
+use crate::managed_server::RecoveryClearKind;
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -24,7 +25,7 @@ fn recovery_runs_before_probe_with_effective_settings() {
                 .lock()
                 .expect("calls lock")
                 .push(format!("recover:{}", memos.port.unwrap_or_default()));
-            RecoveryOutcome::Clear
+            RecoveryOutcome::Clear(RecoveryClearKind::NoRecord)
         }),
     };
 
@@ -49,7 +50,7 @@ fn config_load_error_propagates_verbatim() {
             })
         }),
         find_free_port: Box::new(Some),
-        recover_orphaned: Box::new(|_| RecoveryOutcome::Clear),
+        recover_orphaned: Box::new(|_| RecoveryOutcome::Clear(RecoveryClearKind::NoRecord)),
     };
 
     // WHEN startup resolves

@@ -15,6 +15,37 @@ use std::path::PathBuf;
 use tauri::async_runtime;
 use url::Url;
 
+/// Why orphan recovery cleared startup to spawn a new server.
+///
+/// Each kind is a distinct stopped proof for later callers (paired
+/// backup restore) — except `UnverifiableNoResponder`: a verified
+/// termination, no PID record at all, a recorded PID confirmed
+/// gone with nothing answering on the previous port, or a recorded
+/// PID verified to belong to another process with nothing
+/// answering there. An unmanaged responder is deliberately not a
+/// clear kind: a server answers on the previous port, so nothing
+/// here proves the database is free of that responder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryClearKind {
+    /// A verified orphan was terminated and confirmed gone.
+    TerminatedVerified,
+    /// No PID record existed.
+    NoRecord,
+    /// The recorded PID is gone and nothing answers on the
+    /// previous port.
+    RecordGoneNoResponder,
+    /// The recorded PID verifiably belongs to another process and
+    /// nothing answers on the previous port: the recorded server
+    /// is positively not that process.
+    VerifiedOtherNoResponder,
+    /// The live identity could not be inspected and nothing
+    /// answers on the previous port. Startup may proceed (a hung
+    /// orphan answers nothing either), but this proves nothing
+    /// about ownership, so it must never become a restore stopped
+    /// proof.
+    UnverifiableNoResponder,
+}
+
 /// Whether startup may spawn a new Managed Memos server after
 /// orphan recovery.
 ///
@@ -33,7 +64,7 @@ use url::Url;
 /// instead of aborting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryOutcome {
-    Clear,
+    Clear(RecoveryClearKind),
     Blocked {
         pid: u32,
         port: u16,
@@ -42,6 +73,20 @@ pub enum RecoveryOutcome {
     UnmanagedResponder {
         port: u16,
     },
+}
+
+impl RecoveryOutcome {
+    /// The clear kind when recovery cleared startup, else `None`.
+    ///
+    /// Consumed by the paired-backup stopped proof; allowed dead
+    /// until Step 2's restore path calls it in production.
+    #[allow(dead_code)]
+    pub fn clear_kind(&self) -> Option<RecoveryClearKind> {
+        match self {
+            Self::Clear(kind) => Some(*kind),
+            Self::Blocked { .. } | Self::UnmanagedResponder { .. } => None,
+        }
+    }
 }
 
 impl ManagedMemosServer {
@@ -73,8 +118,21 @@ impl ManagedMemosServer {
     /// makes the UI hang while Memospot tries to checkpoint a
     /// database locked by a process it no longer controls.
     pub fn recover_orphaned(&self, previous_memos: &Memos) -> RecoveryOutcome {
+        async_runtime::block_on(self.recover_orphaned_async(previous_memos))
+    }
+
+    /// Async core of [`ManagedMemosServer::recover_orphaned`].
+    ///
+    /// Async callers (the hot-restart operation resolving a
+    /// non-managed old runtime's recorded PID) must use this
+    /// instead of blocking the executor with the synchronous
+    /// wrapper.
+    pub(crate) async fn recover_orphaned_async(
+        &self,
+        previous_memos: &Memos,
+    ) -> RecoveryOutcome {
         let Some(record) = get_recorded_server(&self.inner.memospot_data) else {
-            return RecoveryOutcome::Clear;
+            return RecoveryOutcome::Clear(RecoveryClearKind::NoRecord);
         };
         debug!("unclean shutdown detected");
         let identity = record.identity();
@@ -89,74 +147,79 @@ impl ManagedMemosServer {
         };
         let expected_binary = record.executable.or(configured);
 
-        let ping_ = self.inner.ping.clone();
-        let process_ = self.inner.process.clone();
-        async_runtime::block_on(async move {
-            match process_
-                .terminate_pid(identity, expected_binary.as_deref())
-                .await
-            {
-                TerminationOutcome::Exited => {
-                    warn!("terminated orphaned Memos server (PID: {})", identity.pid);
-                    // Give some time for the port to be released.
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    RecoveryOutcome::Clear
-                }
-                TerminationOutcome::NotRunning => {
-                    let prev_url = format!("http://localhost:{prev_port}/");
-                    if let Ok(prev_url) = Url::parse(&prev_url)
-                        && ping_.ping(&prev_url, 2_000, "").await
-                    {
-                        warn!(
-                            "recorded pid {} is not running, but a server responds at {prev_url}. \
+        match self
+            .inner
+            .process
+            .terminate_pid(identity, expected_binary.as_deref())
+            .await
+        {
+            TerminationOutcome::Exited => {
+                warn!("terminated orphaned Memos server (PID: {})", identity.pid);
+                // Give some time for the port to be released.
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                RecoveryOutcome::Clear(RecoveryClearKind::TerminatedVerified)
+            }
+            TerminationOutcome::NotRunning => {
+                let prev_url = format!("http://localhost:{prev_port}/");
+                if let Ok(prev_url) = Url::parse(&prev_url)
+                    && self.inner.ping.ping(&prev_url, 2_000, "").await
+                {
+                    warn!(
+                        "recorded pid {} is not running, but a server responds at {prev_url}. \
                              Leaving it running…",
-                            identity.pid
-                        );
-                        RecoveryOutcome::UnmanagedResponder { port: prev_port }
-                    } else {
-                        debug!(
-                            "recorded pid {} is not running. No action taken.",
-                            identity.pid
-                        );
-                        RecoveryOutcome::Clear
-                    }
-                }
-                TerminationOutcome::TimedOut { executable } => RecoveryOutcome::Blocked {
-                    pid: identity.pid,
-                    port: prev_port,
-                    executable: executable
-                        .or(expected_binary)
-                        .unwrap_or_else(|| PathBuf::from("memos")),
-                },
-                TerminationOutcome::Refused => {
-                    // Ownership is disputed: the recorded PID belongs
-                    // to another process, or its identity could not
-                    // be read. The mismatch is logged and the process
-                    // left running; a standalone server on the
-                    // previous port with a dead recorded PID must
-                    // not block startup.
-                    let prev_url = format!("http://localhost:{prev_port}/");
-                    if let Ok(prev_url) = Url::parse(&prev_url)
-                        && ping_.ping(&prev_url, 2_000, "").await
-                    {
-                        warn!(
-                            "a server responds at {prev_url} but the recorded pid {} \
-                             does not match the recorded Memos server identity. \
-                             Leaving it running…",
-                            identity.pid
-                        );
-                        RecoveryOutcome::UnmanagedResponder { port: prev_port }
-                    } else {
-                        warn!(
-                            "recorded pid {} does not match the recorded Memos server \
-                             identity and nothing responds on port {prev_port}. \
-                             No action taken.",
-                            identity.pid
-                        );
-                        RecoveryOutcome::Clear
-                    }
+                        identity.pid
+                    );
+                    RecoveryOutcome::UnmanagedResponder { port: prev_port }
+                } else {
+                    debug!(
+                        "recorded pid {} is not running. No action taken.",
+                        identity.pid
+                    );
+                    RecoveryOutcome::Clear(RecoveryClearKind::RecordGoneNoResponder)
                 }
             }
-        })
+            TerminationOutcome::TimedOut { executable } => RecoveryOutcome::Blocked {
+                pid: identity.pid,
+                port: prev_port,
+                executable: executable
+                    .or(expected_binary)
+                    .unwrap_or_else(|| PathBuf::from("memos")),
+            },
+            refused @ (TerminationOutcome::VerifiedOtherProcess
+            | TerminationOutcome::IdentityUnverifiable) => {
+                let clear_kind = match refused {
+                    TerminationOutcome::VerifiedOtherProcess => {
+                        RecoveryClearKind::VerifiedOtherNoResponder
+                    }
+                    _ => RecoveryClearKind::UnverifiableNoResponder,
+                };
+                // Ownership is disputed: the recorded PID belongs
+                // to another process, or its identity could not
+                // be read. The mismatch is logged and the process
+                // left running; a standalone server on the
+                // previous port with a dead recorded PID must
+                // not block startup.
+                let prev_url = format!("http://localhost:{prev_port}/");
+                if let Ok(prev_url) = Url::parse(&prev_url)
+                    && self.inner.ping.ping(&prev_url, 2_000, "").await
+                {
+                    warn!(
+                        "a server responds at {prev_url} but the recorded pid {} \
+                             does not match the recorded Memos server identity. \
+                             Leaving it running…",
+                        identity.pid
+                    );
+                    RecoveryOutcome::UnmanagedResponder { port: prev_port }
+                } else {
+                    warn!(
+                        "recorded pid {} does not match the recorded Memos server \
+                             identity and nothing responds on port {prev_port}. \
+                             No action taken.",
+                        identity.pid
+                    );
+                    RecoveryOutcome::Clear(clear_kind)
+                }
+            }
+        }
     }
 }

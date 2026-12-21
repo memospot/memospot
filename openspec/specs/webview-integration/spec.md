@@ -18,6 +18,30 @@ The system SHALL run the Memos frontend within a native desktop window.
 - **AND** in release builds the window becomes visible only after theme and locale initialization
 - **AND** when the Memos theme is saved on the device, the Memos page paints with it before first paint, so the handoff from the loading screen does not flash the default light canvas
 
+### Requirement: Main windows reconnect after an in-place server restart
+
+After the managed Memos server restarts in place (see memos-server-management), every main-route window SHALL reconnect to the restarted server without changing route, while the settings window keeps its content. A window still on the loading route SHALL reload so the loader flow re-reads the freshly resolved server state; a window already showing Memos SHALL reload, or navigate to the same path and query on the rebound origin when the port changed.
+
+#### Scenario: Loader window reloads
+
+- **WHEN** a main window is still on the loading route during an in-place restart
+- **THEN** it reloads and the loader flow redirects against the freshly resolved server state
+
+#### Scenario: Memos window reloads on the same origin
+
+- **WHEN** a main window already shows Memos from the server origin and the restart keeps that origin
+- **THEN** the window reloads in place on the same path
+
+#### Scenario: Memos window follows a port change
+
+- **WHEN** a main window already shows Memos from the previous origin and the restart rebinds a different port
+- **THEN** the window navigates to the same path and query on the new origin
+
+#### Scenario: Settings window is unaffected
+
+- **WHEN** an in-place restart completes with the settings window open
+- **THEN** the settings window keeps its route and content
+
 ### Requirement: Custom User Agent
 
 The system SHALL configure a webview User-Agent for all server requests.

@@ -94,6 +94,45 @@ The system SHALL stop managed Memos processes during app shutdown.
 - **THEN** the checkpoint still runs
 - **AND** the PID file is left in place so the next launch can recover or block on that server (see Kill Orphaned Processes)
 
+### Requirement: Hot Restart of the Managed Server
+
+The system SHALL restart the managed Memos server in place, without restarting Memospot, when the user confirms the restart action in settings or when a saved server-start change qualifies for hot apply (see configuration-state). A restart SHALL be refused while another whole-server operation is running or while journal recovery is required, and SHALL be unavailable with a stated reason while the resolved target is remote.
+
+#### Scenario: Manual restart
+
+- **WHEN** the user confirms the restart action in the Memos settings section
+- **THEN** the managed server stops and starts again with the saved settings, Memospot keeps running, and main windows reconnect (see webview-integration)
+
+#### Scenario: Save-triggered hot apply
+
+- **WHEN** a save qualifies for hot apply (see configuration-state)
+- **THEN** the managed server restarts in place with the new settings and no app restart, and the save outcome reports the restart result
+
+#### Scenario: Invalid new configuration leaves the old server running
+
+- **WHEN** the saved server settings cannot be resolved, such as an unusable binary path or an unusable data directory
+- **THEN** the error is reported and the previously running server keeps serving untouched
+
+#### Scenario: Failed start rolls back to the old configuration
+
+- **WHEN** the new server fails to start or never becomes ready after the old server stopped
+- **THEN** the previous configuration is restored and serving again, the failure is reported, and the saved configuration is kept with a restart still reported as required
+
+#### Scenario: Restartable stop completion
+
+- **WHEN** the server is stopped for an in-place restart rather than at app shutdown
+- **THEN** a later start spawns a fresh managed server instead of doing nothing, while the shutdown stop remains terminal
+
+#### Scenario: Port probe would switch the target to remote
+
+- **WHEN** the probed port differs from the saved port and the configured remote URL matches the managed localhost address only at the saved port
+- **THEN** the restart fails and the previous configuration is restored instead of silently switching to a remote target
+
+#### Scenario: Spawn failure is cleared and the Help menu refreshes
+
+- **WHEN** the server restarts successfully after an earlier spawn failure
+- **THEN** the loader no longer reports the earlier spawn failure, and the Help menu shows the version of the now-running server
+
 ### Requirement: Kill Orphaned Processes
 
 The system SHALL ensure no second managed Memos server is spawned on a database while an orphaned Memos server from a previous unclean shutdown is verified to still run on it (see Verify Managed Server Process Identity).

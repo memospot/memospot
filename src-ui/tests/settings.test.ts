@@ -18,7 +18,7 @@ mock.module("../src/lib/tauri", () => ({
     pathExists: mockedPathExists
 }));
 
-const { patchConfig } = await import("../src/lib/settings");
+const { patchConfig, savedConfigRestartUnavailable } = await import("../src/lib/settings");
 
 function configWithTheme(theme: string): Config {
     return {
@@ -71,19 +71,25 @@ describe("patchConfig", () => {
     });
 
     it("returns the update result for updates that apply live", async () => {
-        mockedSetAppConfig.mockResolvedValue({ restart_required: false });
+        mockedSetAppConfig.mockResolvedValue({
+            restart_required: false,
+            server_hot_restart_needed: false
+        });
 
         const result = await patchConfig(configWithTheme("light"), configWithTheme("dark"));
 
-        expect(result).toEqual({ restart_required: false });
+        expect(result).toEqual({ restart_required: false, server_hot_restart_needed: false });
     });
 
     it("returns the update result when the update requires a restart", async () => {
-        mockedSetAppConfig.mockResolvedValue({ restart_required: true });
+        mockedSetAppConfig.mockResolvedValue({
+            restart_required: true,
+            server_hot_restart_needed: false
+        });
 
         const result = await patchConfig(configWithTheme("light"), configWithTheme("dark"));
 
-        expect(result).toEqual({ restart_required: true });
+        expect(result).toEqual({ restart_required: true, server_hot_restart_needed: false });
     });
 
     it("skips the request entirely when there is no diff", async () => {
@@ -93,5 +99,73 @@ describe("patchConfig", () => {
 
         expect(result).toBe(false);
         expect(mockedSetAppConfig).not.toHaveBeenCalled();
+    });
+});
+
+describe("savedConfigRestartUnavailable", () => {
+    function configWithRemote(enabled: boolean, url: string | null): Config {
+        const config = configWithTheme("light");
+        config.memospot.remote.enabled = enabled;
+        config.memospot.remote.url = url;
+        return config;
+    }
+
+    it("allows restart for managed and localhost-equivalent saved configs", () => {
+        expect(savedConfigRestartUnavailable(configWithRemote(false, null))).toBe(false);
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(false, "https://example.com/"))
+        ).toBe(false);
+        expect(savedConfigRestartUnavailable(configWithRemote(true, ""))).toBe(false);
+        // Debug frontends (DEV) resolve the saved port bumped by one,
+        // mirroring the backend debug override.
+        const effectivePort = import.meta.env.DEV ? 5231 : 5230;
+        expect(
+            savedConfigRestartUnavailable(
+                configWithRemote(true, `http://localhost:${effectivePort}/`)
+            )
+        ).toBe(false);
+    });
+
+    it("blocks restart for remote and invalid saved configs", () => {
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "https://example.com/"))
+        ).toBe(true);
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "http://localhost:9999/"))
+        ).toBe(true);
+        expect(savedConfigRestartUnavailable(configWithRemote(true, "not a url"))).toBe(true);
+        // Forms WHATWG URL accepts but the backend rejects lexically
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "http://localhost:5230/#"))
+        ).toBe(true);
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "http://localhost:5230/?"))
+        ).toBe(true);
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "http://@localhost:5230/"))
+        ).toBe(true);
+        expect(
+            savedConfigRestartUnavailable(configWithRemote(true, "http:/localhost:5230/"))
+        ).toBe(true);
+        // Backslash authority forms mirror the backend scan (which
+        // ends authority only at `/`, `?`, `#`): a backslash before
+        // the host normalizes to the managed URL, while `@` after a
+        // backslash still lands inside the backend authority.
+        const effectivePort = import.meta.env.DEV ? 5231 : 5230;
+        expect(
+            savedConfigRestartUnavailable(
+                configWithRemote(true, `http://\\localhost:${effectivePort}/`)
+            )
+        ).toBe(false);
+        expect(
+            savedConfigRestartUnavailable(
+                configWithRemote(true, `http://localhost:${effectivePort}\\@x\\..`)
+            )
+        ).toBe(true);
+        expect(
+            savedConfigRestartUnavailable(
+                configWithRemote(true, "https://user:pass@example.com/")
+            )
+        ).toBe(true);
     });
 });
