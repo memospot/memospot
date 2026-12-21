@@ -1,0 +1,678 @@
+//! Paired Memos server backups: server binary, database, and web
+//! `dist` tree captured together under one manifest.
+//!
+//! Deep module, small interface: create a paired backup, create a
+//! database-only backup (the pre-migration zip format, preserved),
+//! list backups, verify one backup's hashes, and restore a paired
+//! backup. Callers supply already-resolved paths and versions; this
+//! module owns directory layout, hashing, atomic temp-then-rename
+//! writes, and the stopped proof restore requires. A paired backup
+//! is complete only once its sibling temporary directory is renamed
+//! into place, so incomplete temporaries are invisible to listing.
+//! The backup directory is never mutated by verification or restore.
+
+use crate::managed_server::{CheckpointOutcome, RecoveryOutcome, StopOutcome};
+use crate::sqlite;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+mod restore;
+mod tree;
+
+// Re-exported at the module seam for future Step 2 callers; only
+// tests consume them in Step 1.
+#[allow(unused_imports)]
+pub use restore::{restore_paired_backup, verify_paired_backup};
+use tree::{copy_tree, hash_file, hash_tree};
+
+#[cfg(test)]
+mod tests;
+
+/// Manifest schema this build can verify and restore.
+pub const PAIRED_BACKUP_SCHEMA_VERSION: u32 = 1;
+
+const PAIRED_DIR_NAME: &str = "paired";
+const MANIFEST_FILE_NAME: &str = "manifest.json";
+const DIST_DIR_NAME: &str = "dist";
+const BACKUP_KIND: &str = "paired";
+
+/// Where the backed-up binary came from at capture time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BinaryOrigin {
+    /// Bundled with the Memospot install.
+    Bundled,
+    /// Installed under the server-updater override location.
+    Override,
+    /// Configured explicitly by the user.
+    Explicit,
+}
+
+/// Upstream coordinates of an override-tier binary, copied from the
+/// active install record when one exists; nulls otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinarySource {
+    pub repo: Option<String>,
+    pub asset: Option<String>,
+}
+
+/// Recorded binary artifact inside a paired backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryRecord {
+    pub file_name: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Recorded database artifact inside a paired backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseRecord {
+    pub file_name: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Recorded `dist` tree inside a paired backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistRecord {
+    pub file_count: u64,
+    pub total_size: u64,
+    pub tree_hash: String,
+}
+
+/// One paired backup's manifest (`manifest.json` in its directory).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedBackupManifest {
+    pub schema_version: u32,
+    pub backup_id: String,
+    pub created_at: String,
+    pub kind: String,
+    pub mode: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub binary_origin: BinaryOrigin,
+    pub binary_source: BinarySource,
+    pub binary: BinaryRecord,
+    pub database: Option<DatabaseRecord>,
+    pub dist: Option<DistRecord>,
+    pub source_db_path: PathBuf,
+    pub source_dist_path: Option<PathBuf>,
+}
+
+/// Inputs for one paired backup creation, all already resolved by
+/// the caller: `from_version` is the recorded runtime API version
+/// when known (its install-record fallback is the caller's to
+/// resolve), and `dist_source`, when present, is the effective
+/// working directory whose `dist` tree the spawn-time resolver
+/// found.
+#[derive(Clone, Debug)]
+pub struct CreatePairedBackup {
+    pub backups_dir: PathBuf,
+    pub database_path: PathBuf,
+    pub binary_path: PathBuf,
+    pub dist_source: Option<PathBuf>,
+    pub mode: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub binary_origin: BinaryOrigin,
+    pub binary_source: BinarySource,
+}
+
+/// Where a restore may write: the database must be the manifest's
+/// recorded source path (drift gate); binary and dist always land
+/// in the server-updater override location, never the data root.
+#[derive(Clone, Debug)]
+pub struct RestoreDestination {
+    pub database_path: PathBuf,
+    pub override_binary_path: PathBuf,
+    pub override_dist_path: PathBuf,
+}
+
+/// Proof that no managed server can still hold the database, the
+/// only way a restore may proceed.
+///
+/// Unforgeable by construction: the kind is private and the only
+/// constructors map a finished stop outcome or a startup recovery
+/// outcome that is strong enough. Anything weaker maps to `None`
+/// and cannot call restore at all — callers cannot fabricate a
+/// proof from unit variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoppedProof {
+    kind: StoppedProofKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoppedProofKind {
+    /// A clean stop whose verifying checkpoint succeeded.
+    CleanStopVerifiedCheckpoint,
+    /// A stop positively verified no recorded server is running.
+    VerifiedNotRunning,
+    /// A startup orphan-recovery clear.
+    RecoveryClear(crate::managed_server::RecoveryClearKind),
+}
+
+impl StoppedProof {
+    /// Proof from a finished stop sequence, if it is strong enough.
+    pub fn from_stop_outcome(outcome: &StopOutcome) -> Option<Self> {
+        match outcome {
+            StopOutcome::CleanStop {
+                checkpoint: CheckpointOutcome::Verified,
+            } => Some(Self {
+                kind: StoppedProofKind::CleanStopVerifiedCheckpoint,
+            }),
+            StopOutcome::VerifiedNotRunning => Some(Self {
+                kind: StoppedProofKind::VerifiedNotRunning,
+            }),
+            StopOutcome::CleanStop { .. }
+            | StopOutcome::SurvivorPossible
+            | StopOutcome::UnverifiedRefused => None,
+        }
+    }
+
+    /// Proof from a startup recovery outcome, if it cleared with
+    /// ownership resolved.
+    ///
+    /// Every clear kind proves no recorded server holds the
+    /// database except `UnverifiableNoResponder`: identity
+    /// inspection failed there, and a hung orphan answers no ping
+    /// either, so that clear can never become a proof.
+    pub fn from_recovery_outcome(outcome: &RecoveryOutcome) -> Option<Self> {
+        match outcome.clear_kind() {
+            Some(crate::managed_server::RecoveryClearKind::UnverifiableNoResponder) | None => {
+                None
+            }
+            Some(kind) => Some(Self {
+                kind: StoppedProofKind::RecoveryClear(kind),
+            }),
+        }
+    }
+
+    /// The proof's kind, for this module's own tests (child test
+    /// modules keep private access per repo standards). The kind
+    /// itself stays private: no constructor accepts it from
+    /// outside the outcome-mapping constructors above.
+    fn kind(&self) -> StoppedProofKind {
+        self.kind
+    }
+}
+
+/// One listed paired backup. Newer-schema backups list as
+/// unrestorable instead of being hidden.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupListing {
+    pub backup_id: String,
+    pub dir: PathBuf,
+    pub created_at: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+    pub schema_version: u32,
+    pub restorable: bool,
+}
+
+/// Paired-backup failures. Directory preparation failures are typed
+/// errors here, never panic dialogs: callers decide presentation.
+#[derive(Debug)]
+pub enum BackupError {
+    DirectoryCreate {
+        path: PathBuf,
+        error: String,
+    },
+    DirectoryNotADirectory(PathBuf),
+    DirectoryNotWritable {
+        path: PathBuf,
+        error: String,
+    },
+    ActiveBinaryMissing(PathBuf),
+    CheckpointFailed {
+        path: PathBuf,
+        error: String,
+    },
+    ArtifactMissing(PathBuf),
+    InvalidArtifactName(String),
+    ManifestMissing(PathBuf),
+    ManifestCorrupt {
+        dir: PathBuf,
+        error: String,
+    },
+    UnrestorableSchema {
+        found: u32,
+        supported: u32,
+    },
+    HashMismatch {
+        artifact: &'static str,
+        expected: String,
+        actual: String,
+    },
+    DistSourceMissing(PathBuf),
+    DatabasePathDrift {
+        destination: PathBuf,
+        source: PathBuf,
+    },
+    Io {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+impl std::fmt::Display for BackupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DirectoryCreate { path, error } => write!(
+                f,
+                "unable to create backup directory {}: {error}",
+                path.display()
+            ),
+            Self::DirectoryNotADirectory(path) => {
+                write!(f, "backup path is not a directory: {}", path.display())
+            }
+            Self::DirectoryNotWritable { path, error } => write!(
+                f,
+                "backup directory {} is not writable: {error}",
+                path.display()
+            ),
+            Self::ActiveBinaryMissing(path) => {
+                write!(f, "active Memos binary not found: {}", path.display())
+            }
+            Self::CheckpointFailed { path, error } => write!(
+                f,
+                "database checkpoint failed for {}: {error}",
+                path.display()
+            ),
+            Self::ArtifactMissing(path) => {
+                write!(f, "backup artifact is missing: {}", path.display())
+            }
+            Self::InvalidArtifactName(file_name) => write!(
+                f,
+                "backup manifest artifact name is not a plain file name: {file_name}"
+            ),
+            Self::ManifestMissing(path) => {
+                write!(f, "backup manifest is missing in {}", path.display())
+            }
+            Self::ManifestCorrupt { dir, error } => write!(
+                f,
+                "backup manifest in {} is corrupt: {error}",
+                dir.display()
+            ),
+            Self::UnrestorableSchema { found, supported } => write!(
+                f,
+                "backup schema version {found} is newer than supported version {supported}"
+            ),
+            Self::HashMismatch {
+                artifact,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "backup {artifact} hash mismatch: expected {expected}, found {actual}"
+            ),
+            Self::DistSourceMissing(path) => {
+                write!(f, "dist source has no dist tree: {}", path.display())
+            }
+            Self::DatabasePathDrift {
+                destination,
+                source,
+            } => write!(
+                f,
+                "restore destination database {} does not match backup source {}",
+                destination.display(),
+                source.display()
+            ),
+            Self::Io { path, error } => {
+                write!(f, "backup operation failed at {}: {error}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for BackupError {}
+
+fn io_error(path: &Path, error: &std::io::Error) -> BackupError {
+    BackupError::Io {
+        path: path.to_path_buf(),
+        error: error.to_string(),
+    }
+}
+
+/// The `paired/` directory inside a resolved backups directory.
+fn paired_dir(backups_dir: &Path) -> PathBuf {
+    backups_dir.join(PAIRED_DIR_NAME)
+}
+
+/// Ensure a directory exists, is a directory, and is writable.
+fn ensure_directory(path: &Path) -> Result<(), BackupError> {
+    if !path.exists() {
+        std::fs::create_dir_all(path).map_err(|error| BackupError::DirectoryCreate {
+            path: path.to_path_buf(),
+            error: error.to_string(),
+        })?;
+    }
+    if !path.is_dir() {
+        return Err(BackupError::DirectoryNotADirectory(path.to_path_buf()));
+    }
+    crate::init::check_writable(path).map_err(|error| BackupError::DirectoryNotWritable {
+        path: path.to_path_buf(),
+        error: error.to_string(),
+    })?;
+    Ok(())
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn version_segment(version: &Option<String>) -> String {
+    match version {
+        None => "unknown".to_string(),
+        Some(version) => {
+            let segment: String = version
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                        ch
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            if segment.is_empty() {
+                "unknown".to_string()
+            } else {
+                segment
+            }
+        }
+    }
+}
+
+fn random_hex6() -> String {
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    format!("{:02x}{:02x}{:02x}", bytes[0], bytes[1], bytes[2])
+}
+
+fn file_name_of(path: &Path) -> Result<String, BackupError> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| BackupError::Io {
+            path: path.to_path_buf(),
+            error: "path has no file name".to_string(),
+        })
+}
+
+/// Create one paired backup and return its manifest.
+///
+/// The `paired/` directory is ensured regardless of backup
+/// settings. Capture requires the active binary; the database is
+/// captured only when present, after a verifying checkpoint, as
+/// the main file alone. Everything is written to a sibling
+/// temporary directory and renamed into place only when complete;
+/// a failure removes the temporary and leaves no listed backup.
+pub async fn create_paired_backup(
+    request: &CreatePairedBackup,
+) -> Result<PairedBackupManifest, BackupError> {
+    let paired = paired_dir(&request.backups_dir);
+    ensure_directory(&paired)?;
+
+    if !request.binary_path.is_file() {
+        return Err(BackupError::ActiveBinaryMissing(
+            request.binary_path.clone(),
+        ));
+    }
+    let database_present = request.database_path.is_file();
+    if database_present {
+        sqlite::checkpoint_verified(&request.database_path)
+            .await
+            .map_err(|error| BackupError::CheckpointFailed {
+                path: request.database_path.clone(),
+                error: error.to_string(),
+            })?;
+    }
+
+    let binary_file_name = file_name_of(&request.binary_path)?;
+    let stamp = jiff::ZonedDateTime::now()
+        .strftime("%Y%m%d%H%M%S")
+        .to_string();
+    let backup_id = format!(
+        "paired-{stamp}-{}-{}-{}",
+        version_segment(&request.from_version),
+        version_segment(&request.to_version),
+        random_hex6()
+    );
+    let temporary = paired.join(format!(".tmp-{backup_id}"));
+    let destination = paired.join(&backup_id);
+
+    let build = async {
+        if temporary.exists() {
+            tokio::fs::remove_dir_all(&temporary)
+                .await
+                .map_err(|error| io_error(&temporary, &error))?;
+        }
+        tokio::fs::create_dir_all(&temporary)
+            .await
+            .map_err(|error| io_error(&temporary, &error))?;
+
+        // Hash and size the temporary copies, never the sources: a
+        // source changing during capture must not leave a manifest
+        // that describes different bytes than the backup holds.
+        let binary_copy = temporary.join(&binary_file_name);
+        tokio::fs::copy(&request.binary_path, &binary_copy)
+            .await
+            .map_err(|error| io_error(&request.binary_path, &error))?;
+        let binary_size = tokio::fs::metadata(&binary_copy)
+            .await
+            .map_err(|error| io_error(&binary_copy, &error))?
+            .len();
+        let binary = BinaryRecord {
+            sha256: hash_file(&binary_copy).await?,
+            size: binary_size,
+            file_name: binary_file_name,
+        };
+
+        let database = if database_present {
+            let file_name = file_name_of(&request.database_path)?;
+            let database_copy = temporary.join(&file_name);
+            tokio::fs::copy(&request.database_path, &database_copy)
+                .await
+                .map_err(|error| io_error(&request.database_path, &error))?;
+            let size = tokio::fs::metadata(&database_copy)
+                .await
+                .map_err(|error| io_error(&database_copy, &error))?
+                .len();
+            Some(DatabaseRecord {
+                sha256: hash_file(&database_copy).await?,
+                size,
+                file_name,
+            })
+        } else {
+            None
+        };
+
+        let (dist, source_dist_path) = match &request.dist_source {
+            Some(source) => {
+                let source_dist = source.join(DIST_DIR_NAME);
+                if !source_dist.is_dir() {
+                    return Err(BackupError::DistSourceMissing(source_dist));
+                }
+                copy_tree(&source_dist, &temporary.join(DIST_DIR_NAME)).await?;
+                let (file_count, total_size, tree_hash) =
+                    hash_tree(&temporary.join(DIST_DIR_NAME)).await?;
+                (
+                    Some(DistRecord {
+                        file_count,
+                        total_size,
+                        tree_hash,
+                    }),
+                    Some(absolute(&source_dist)),
+                )
+            }
+            None => (None, None),
+        };
+
+        let manifest = PairedBackupManifest {
+            schema_version: PAIRED_BACKUP_SCHEMA_VERSION,
+            backup_id: backup_id.clone(),
+            created_at: jiff::Timestamp::now().to_string(),
+            kind: BACKUP_KIND.to_string(),
+            mode: request.mode.clone(),
+            from_version: request.from_version.clone(),
+            to_version: request.to_version.clone(),
+            binary_origin: request.binary_origin,
+            binary_source: request.binary_source.clone(),
+            binary,
+            database,
+            dist,
+            source_db_path: absolute(&request.database_path),
+            source_dist_path,
+        };
+        let manifest_path = temporary.join(MANIFEST_FILE_NAME);
+        let text =
+            serde_json::to_string_pretty(&manifest).map_err(|error| BackupError::Io {
+                path: manifest_path.clone(),
+                error: error.to_string(),
+            })?;
+        tokio::fs::write(&manifest_path, text)
+            .await
+            .map_err(|error| io_error(&manifest_path, &error))?;
+        Ok(manifest)
+    }
+    .await;
+
+    match build {
+        Ok(manifest) => match tokio::fs::rename(&temporary, &destination).await {
+            Ok(()) => Ok(manifest),
+            Err(error) => {
+                // A failed rename is still a failed creation: the
+                // temporary must not survive it.
+                let _ = tokio::fs::remove_dir_all(&temporary).await;
+                Err(io_error(&temporary, &error))
+            }
+        },
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&temporary).await;
+            Err(error)
+        }
+    }
+}
+
+/// Create a database-only backup in the existing pre-migration zip
+/// format: the database plus any `-wal`/`-shm` siblings, streamed
+/// into one archive under the backups directory. The directory is
+/// ensured with typed errors; naming stays the caller's.
+pub async fn create_database_backup(
+    backups_dir: &Path,
+    database_path: &Path,
+    backup_name: &str,
+) -> Result<PathBuf, BackupError> {
+    ensure_directory(backups_dir)?;
+    let target = backups_dir.join(backup_name);
+    crate::zip::related_files(database_path, &["db-wal", "db-shm"], &target)
+        .await
+        .map_err(|error| BackupError::Io {
+            path: target.clone(),
+            error: error.to_string(),
+        })?;
+    Ok(target)
+}
+
+/// Minimal manifest probe: the schema version is read before the
+/// full manifest so a newer-schema backup whose shape changed
+/// still reports as unrestorable instead of corrupt/hidden.
+#[derive(Deserialize)]
+struct ManifestSchemaProbe {
+    schema_version: u32,
+}
+
+async fn read_manifest(backup_dir: &Path) -> Result<PairedBackupManifest, BackupError> {
+    let manifest_path = backup_dir.join(MANIFEST_FILE_NAME);
+    if !manifest_path.is_file() {
+        return Err(BackupError::ManifestMissing(backup_dir.to_path_buf()));
+    }
+    let text = tokio::fs::read_to_string(&manifest_path)
+        .await
+        .map_err(|error| io_error(&manifest_path, &error))?;
+    let corrupt = |error: serde_json::Error| BackupError::ManifestCorrupt {
+        dir: backup_dir.to_path_buf(),
+        error: error.to_string(),
+    };
+    let probe: ManifestSchemaProbe = serde_json::from_str(&text).map_err(corrupt)?;
+    if probe.schema_version > PAIRED_BACKUP_SCHEMA_VERSION {
+        return Err(BackupError::UnrestorableSchema {
+            found: probe.schema_version,
+            supported: PAIRED_BACKUP_SCHEMA_VERSION,
+        });
+    }
+    serde_json::from_str(&text).map_err(corrupt)
+}
+
+/// List paired backups under a backups directory, newest first.
+///
+/// Incomplete temporaries and directories without a readable
+/// manifest are invisible. Newer-schema backups list with
+/// `restorable: false`. A missing `paired/` directory lists empty.
+pub fn list_paired_backups(backups_dir: &Path) -> Result<Vec<BackupListing>, BackupError> {
+    let paired = paired_dir(backups_dir);
+    if !paired.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut listings = Vec::new();
+    let entries = std::fs::read_dir(&paired).map_err(|error| io_error(&paired, &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io_error(&paired, &error))?;
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let backup_id = entry.file_name().to_string_lossy().into_owned();
+        if backup_id.starts_with('.') {
+            continue;
+        }
+        let manifest_path = dir.join(MANIFEST_FILE_NAME);
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        // Probe the schema first, leniently: a newer-schema
+        // manifest whose shape changed (fields renamed, removed,
+        // or retyped) still lists as unrestorable, degrading any
+        // unavailable metadata to the directory name / empty.
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(schema_version) = value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|version| u32::try_from(version).ok())
+        else {
+            continue;
+        };
+        if schema_version != PAIRED_BACKUP_SCHEMA_VERSION {
+            let probe_str = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            listings.push(BackupListing {
+                restorable: false,
+                backup_id: probe_str("backup_id").unwrap_or(backup_id),
+                dir,
+                created_at: probe_str("created_at").unwrap_or_default(),
+                from_version: probe_str("from_version"),
+                to_version: probe_str("to_version"),
+                schema_version,
+            });
+            continue;
+        }
+        let Ok(manifest) = serde_json::from_str::<PairedBackupManifest>(&text) else {
+            continue;
+        };
+        listings.push(BackupListing {
+            restorable: true,
+            backup_id: manifest.backup_id,
+            dir,
+            created_at: manifest.created_at,
+            from_version: manifest.from_version,
+            to_version: manifest.to_version,
+            schema_version: manifest.schema_version,
+        });
+    }
+    listings.sort_by(|left, right| right.backup_id.cmp(&left.backup_id));
+    Ok(listings)
+}

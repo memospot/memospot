@@ -36,6 +36,19 @@ impl ServerStatus {
         *self.inner.version.write().expect("version lock poisoned") = Some(version);
     }
 
+    /// Clear a recorded spawn failure.
+    ///
+    /// A successful (re)spawn or readiness delivery makes any
+    /// earlier failure stale: the loader must stop reporting it.
+    /// The next spawn failure, if any, records afresh.
+    pub fn clear_spawn_failure(&self) {
+        *self
+            .inner
+            .spawn_failure
+            .write()
+            .expect("spawn failure lock poisoned") = None;
+    }
+
     /// Record a Managed Memos server spawn failure and wake waiters.
     pub fn record_spawn_failure(&self, failure: ServerSpawnFailure) {
         *self
@@ -64,19 +77,23 @@ impl ServerStatus {
             .clone()
     }
 
-    /// Wait until a spawn failure has been recorded.
+    /// Wait until a spawn failure has been recorded, returning it.
     ///
-    /// Returns immediately when a failure was already recorded. A
-    /// failure recorded for a non-managed target never happens, so
-    /// waiters on such targets pend until dropped.
-    pub async fn wait_spawn_failure(&self) {
+    /// The failure is cloned out of the cell in the same step that
+    /// observes it, so a concurrent `clear_spawn_failure` can never
+    /// turn a completed wait into a missing value (callers must not
+    /// re-read the cell after waiting). Returns immediately when a
+    /// failure was already recorded. A failure recorded for a
+    /// non-managed target never happens, so waiters on such targets
+    /// pend until dropped.
+    pub async fn wait_spawn_failure(&self) -> ServerSpawnFailure {
         loop {
             // Keep creation above the cell check: `notified()` snapshots
             // tokio's `notify_waiters` generation, guaranteeing delivery
             // of a racing broadcast on first poll, before registration.
             let notified = self.inner.spawn_failed.notified();
-            if self.spawn_failure().is_some() {
-                return;
+            if let Some(failure) = self.spawn_failure() {
+                return failure;
             }
             notified.await;
         }

@@ -76,6 +76,63 @@ pub enum StartupError {
     MemosBinaryNotFound,
 }
 
+/// Why factored runtime resolution failed.
+///
+/// The subset of [`StartupError`] that resolution itself can now
+/// produce, kept typed so hot callers receive an error instead of a
+/// panic dialog. Cold startup converts each variant back to its
+/// matching `StartupError` (see the `From` impl), so the dialogs
+/// and their precedence are unchanged.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResolveRuntimeError {
+    /// A configured custom Memos data directory could not be resolved.
+    CustomMemosDataDirectory { path: PathBuf },
+    /// An existing Memos database file is not writable.
+    DatabaseFileNotWritable { path: PathBuf, error: String },
+    /// The Memos server binary was not found in any searched location.
+    MemosBinaryNotFound,
+}
+
+impl std::fmt::Display for ResolveRuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CustomMemosDataDirectory { path } => {
+                write!(
+                    f,
+                    "custom Memos data directory is not usable: {}",
+                    path.display()
+                )
+            }
+            Self::DatabaseFileNotWritable { path, error } => {
+                write!(
+                    f,
+                    "database file {} is not writable: {error}",
+                    path.display()
+                )
+            }
+            Self::MemosBinaryNotFound => {
+                write!(f, "Memos server binary not found in any searched location")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ResolveRuntimeError {}
+
+impl From<ResolveRuntimeError> for StartupError {
+    fn from(error: ResolveRuntimeError) -> Self {
+        match error {
+            ResolveRuntimeError::CustomMemosDataDirectory { path } => {
+                Self::CustomMemosDataDirectory { path }
+            }
+            ResolveRuntimeError::DatabaseFileNotWritable { path, error } => {
+                Self::DatabaseFileNotWritable { path, error }
+            }
+            ResolveRuntimeError::MemosBinaryNotFound => Self::MemosBinaryNotFound,
+        }
+    }
+}
+
 /// Configuration loader behind [`Ports::load_config`].
 type LoadConfig = dyn Fn(&Path) -> Result<Config, StartupError>;
 
@@ -149,7 +206,6 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
     } = inputs;
 
     ensure_data_directory(&memospot_data)?;
-    let user_paths = UserPaths::from_env(memospot_data.clone());
 
     let config_path = memospot_data.join("memospot.yaml");
     let mut current_config = (ports.load_config)(&config_path)?;
@@ -178,18 +234,55 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         current_config.memos.port = Some(effective_port);
     }
 
-    let server_target = resolve_server_target(&current_config, effective_port);
-    let (memos_bin, server_target) =
-        match user_paths.memos_binary(effective_memos.binary_path.as_deref()) {
-            MemosBinaryOutcome::Resolved(path) => (path, server_target),
-            MemosBinaryOutcome::Unset => {
-                (find_memos(&memospot_data, &memospot_cwd)?, server_target)
+    // Factored resolution: the snapshot carries the effective Memos
+    // settings (debug overrides applied, probed port in place), so
+    // the runtime built here is exactly the runtime the unfactored
+    // sequence built. Two of its errors (custom data directory,
+    // database writability) today surface only after the orphan
+    // gate below; preserve that precedence when a blocked recovery
+    // meets a managed target by checking the gate first on those
+    // paths. The recomputation runs only on that double-fault
+    // path.
+    let mut snapshot_config = current_config.clone();
+    snapshot_config.memos = effective_memos.clone();
+    let runtime = match resolve_runtime(
+        &snapshot_config,
+        &memospot_data,
+        &memospot_cwd,
+        &app_version,
+        is_debug,
+    ) {
+        Ok(runtime) => runtime,
+        Err(
+            error @ (ResolveRuntimeError::CustomMemosDataDirectory { .. }
+            | ResolveRuntimeError::DatabaseFileNotWritable { .. }),
+        ) => {
+            if matches!(recovery, RecoveryOutcome::Blocked { .. })
+                && let Ok((_, target)) = resolve_target_and_binary(
+                    &snapshot_config,
+                    &effective_memos,
+                    &memospot_data,
+                    &memospot_cwd,
+                )
+                && target.is_managed()
+                && let RecoveryOutcome::Blocked {
+                    pid,
+                    port,
+                    executable,
+                } = recovery.clone()
+            {
+                return Err(StartupError::OrphanedServerUnterminable {
+                    port,
+                    pid,
+                    executable,
+                    config_path,
+                });
             }
-            MemosBinaryOutcome::Unusable(path) => invalid_binary_target(path, server_target),
-            MemosBinaryOutcome::Unresolved(configured) => {
-                invalid_binary_target(PathBuf::from(configured), server_target)
-            }
-        };
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let server_target = &runtime.active_server.target;
 
     // Fail closed only for a managed target: a verified orphan that
     // survived recovery would share its database with the server
@@ -225,27 +318,18 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
                 );
             }
         }
-        RecoveryOutcome::Clear => {}
+        RecoveryOutcome::Clear(_) => {}
     }
 
-    let memos_data = match user_paths.memos_data(effective_memos.data.as_deref()) {
-        MemosDataOutcome::Default(path) | MemosDataOutcome::Resolved(path) => path,
-        MemosDataOutcome::Invalid(path) => {
-            return Err(StartupError::CustomMemosDataDirectory { path });
-        }
-    };
-    let memos_db_file = database_file(&effective_memos, &memos_data)?;
-
-    let user_agent = current_config
-        .memospot
-        .remote
-        .user_agent
-        .as_deref()
-        .filter(|v| !v.is_empty() && current_config.memospot.remote.enabled.unwrap_or_default())
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| {
-            format!("Mozilla/5.0 (x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Memospot/{app_version}")
-        });
+    // The demo purge lived inside the old database-file step, after
+    // the orphan gate; it stays there on the cold path. Resolution
+    // itself never purges, so hot callers can defer it until after
+    // the old server stopped.
+    // Cold behavior preserved: warn through the historical dialog
+    // and continue; the typed error is for hot callers' funnel.
+    if let Err(error) = purge_demo_databases(&effective_memos, &runtime.paths.memos_data) {
+        warn_dialog!("Failed to remove demo database:\n{}", error);
+    }
 
     let updater_due = updater::enabled_for(&current_config, is_flatpak)
         && updater::due_at(&current_config, now_secs);
@@ -253,7 +337,7 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         current_config.memospot.updater.last_check = Some(now_secs);
     }
 
-    let main_title = match &server_target {
+    let main_title = match server_target {
         ServerTarget::Managed { .. } => {
             if is_debug {
                 "Memospot - DEBUG".to_string()
@@ -271,22 +355,6 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         ServerTarget::Invalid { .. } | ServerTarget::InvalidBinary { .. } => {
             "Memospot".to_string()
         }
-    };
-
-    let runtime = RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin,
-            memos_data,
-            memos_db_file,
-            memospot_config_file: config_path,
-            memospot_cwd,
-            memospot_data,
-        },
-        active_server: ActiveServer {
-            target: server_target,
-            user_agent,
-        },
-        memos: effective_memos,
     };
 
     Ok(StartupPlan {
@@ -318,39 +386,191 @@ fn ensure_data_directory(path: &Path) -> Result<(), StartupError> {
     Ok(())
 }
 
-/// Resolve the Memos database file, ensuring existing files are writable.
-fn database_file(memos: &Memos, memos_data: &Path) -> Result<PathBuf, StartupError> {
-    let db_file = &format!("memos_{}.db", memos.mode.as_deref().unwrap_or_default());
-    let db_path = memos_data.join(db_file);
-    let files = vec![
+/// Resolve a fresh runtime snapshot from an effective configuration
+/// snapshot, with no dialogs and no side effects beyond path
+/// resolution.
+///
+/// The snapshot's `memos` settings are authoritative and already
+/// effective: callers apply debug overrides
+/// ([`apply_debug_overrides`] when `is_debug`) and set `memos.port`
+/// to the effective port (probed on cold paths, preferred-then-
+/// probed on hot paths) before calling. `is_debug` here forces
+/// only mode/demo parity; it deliberately does not adjust the
+/// port again. The demo purge is NOT part of resolution: callers
+/// run [`purge_demo_databases`] at their own sequencing point
+/// (cold: after the orphan gate; hot: after the old server
+/// stopped). Errors are typed ([`ResolveRuntimeError`]); cold
+/// startup converts them to `StartupError` dialogs unchanged.
+pub fn resolve_runtime(
+    config_snapshot: &Config,
+    memospot_data: &Path,
+    memospot_cwd: &Path,
+    app_version: &str,
+    is_debug: bool,
+) -> Result<RuntimeContext, ResolveRuntimeError> {
+    #[cfg(any(debug_assertions, test))]
+    let mut effective_memos = config_snapshot.memos.clone();
+    #[cfg(not(any(debug_assertions, test)))]
+    let effective_memos = config_snapshot.memos.clone();
+    #[cfg(any(debug_assertions, test))]
+    if is_debug {
+        // Debug demo parity only. The snapshot port is already the
+        // effective (probed) port; re-applying the debug port bump
+        // would silently move the server off it.
+        effective_memos.mode = Some("demo".to_string());
+        effective_memos.demo = Some(true);
+    }
+    #[cfg(not(any(debug_assertions, test)))]
+    let _ = is_debug;
+
+    let (memos_bin, server_target) = resolve_target_and_binary(
+        config_snapshot,
+        &effective_memos,
+        memospot_data,
+        memospot_cwd,
+    )?;
+
+    let user_paths = UserPaths::from_env(memospot_data.to_path_buf());
+    let memos_data = match user_paths.memos_data(effective_memos.data.as_deref()) {
+        MemosDataOutcome::Default(path) | MemosDataOutcome::Resolved(path) => path,
+        MemosDataOutcome::Invalid(path) => {
+            return Err(ResolveRuntimeError::CustomMemosDataDirectory { path });
+        }
+    };
+    check_database_files_writable(&effective_memos, &memos_data)?;
+    let memos_db_file = database_file_path(&effective_memos, &memos_data);
+
+    let user_agent = config_snapshot
+        .memospot
+        .remote
+        .user_agent
+        .as_deref()
+        .filter(|v| !v.is_empty() && config_snapshot.memospot.remote.enabled.unwrap_or_default())
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| {
+            format!("Mozilla/5.0 (x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Memospot/{app_version}")
+        });
+
+    Ok(RuntimeContext {
+        paths: RuntimePaths {
+            memos_bin,
+            memos_data,
+            memos_db_file,
+            memospot_config_file: memospot_data.join("memospot.yaml"),
+            memospot_cwd: memospot_cwd.to_path_buf(),
+            memospot_data: memospot_data.to_path_buf(),
+        },
+        active_server: ActiveServer {
+            target: server_target,
+            user_agent,
+        },
+        memos: effective_memos,
+    })
+}
+
+/// Resolve the server target and the Memos binary for an effective
+/// snapshot: the target from the snapshot port, converted to the
+/// invalid-binary state for an unusable configured binary.
+fn resolve_target_and_binary(
+    config_snapshot: &Config,
+    effective_memos: &Memos,
+    memospot_data: &Path,
+    memospot_cwd: &Path,
+) -> Result<(PathBuf, ServerTarget), ResolveRuntimeError> {
+    let user_paths = UserPaths::from_env(memospot_data.to_path_buf());
+    let effective_port = effective_memos.port.unwrap_or_default();
+    let server_target = resolve_server_target(config_snapshot, effective_port);
+    match user_paths.memos_binary(effective_memos.binary_path.as_deref()) {
+        MemosBinaryOutcome::Resolved(path) => Ok((path, server_target)),
+        MemosBinaryOutcome::Unset => {
+            Ok((find_memos(memospot_data, memospot_cwd)?, server_target))
+        }
+        MemosBinaryOutcome::Unusable(path) => Ok(invalid_binary_target(path, server_target)),
+        MemosBinaryOutcome::Unresolved(configured) => Ok(invalid_binary_target(
+            PathBuf::from(configured),
+            server_target,
+        )),
+    }
+}
+
+/// The mode-named Memos database file under a data directory.
+fn database_file_path(memos: &Memos, memos_data: &Path) -> PathBuf {
+    let db_file = format!("memos_{}.db", memos.mode.as_deref().unwrap_or_default());
+    memos_data.join(db_file)
+}
+
+/// The database file and its WAL/SHM siblings, in purge/check order.
+fn database_files(memos: &Memos, memos_data: &Path) -> Vec<PathBuf> {
+    let db_path = database_file_path(memos, memos_data);
+    vec![
         db_path.with_extension("db"),
         db_path.with_extension("db-wal"),
         db_path.with_extension("db-shm"),
-    ];
-    for file in files {
+    ]
+}
+
+/// Whether these settings run the purgeable demo database.
+fn is_demo(memos: &Memos) -> bool {
+    memos.demo == Some(true) || memos.mode.as_deref() == Some("demo")
+}
+
+/// Remove existing demo database files.
+///
+/// Demo database is not handled by migrations and can prevent
+/// Memos from starting if the schema is outdated. Returns the
+/// first removal failure as an error and makes no presentation
+/// decision: cold startup warns through the historical dialog and
+/// continues, while the hot-restart funnel routes it into
+/// rollback instead of starting the candidate over a demo
+/// database it could not purge.
+pub(crate) fn purge_demo_databases(memos: &Memos, memos_data: &Path) -> Result<(), String> {
+    if !is_demo(memos) {
+        return Ok(());
+    }
+    let mut failure: Option<String> = None;
+    for file in database_files(memos, memos_data) {
         if !file.exists() {
             continue;
         }
-        // Remove demo database.
-        //
-        // Demo database is not handled by
-        // migrations and can prevent Memos from starting if the schema is outdated.
-        if memos.demo == Some(true) || memos.mode.as_deref() == Some("demo") {
-            match std::fs::remove_file(&file) {
-                Ok(_) => warn!(
-                    "Demo database \"{}\" removed.",
-                    file.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                Err(e) => warn_dialog!("Failed to remove demo database:\n{}", e),
+        match std::fs::remove_file(&file) {
+            Ok(_) => warn!(
+                "Demo database \"{}\" removed.",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Err(e) => {
+                failure.get_or_insert_with(|| e.to_string());
             }
+        }
+    }
+    match failure {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
+}
+
+/// Ensure existing non-demo database files are writable.
+///
+/// Demo files are skipped: the purge owns them, at a sequencing
+/// point resolution deliberately does not choose.
+fn check_database_files_writable(
+    memos: &Memos,
+    memos_data: &Path,
+) -> Result<(), ResolveRuntimeError> {
+    if is_demo(memos) {
+        return Ok(());
+    }
+    for file in database_files(memos, memos_data) {
+        if !file.exists() {
             continue;
         }
-        check_writable(&file).map_err(|error| StartupError::DatabaseFileNotWritable {
-            path: file.clone(),
-            error: error.to_string(),
+        check_writable(&file).map_err(|error| {
+            ResolveRuntimeError::DatabaseFileNotWritable {
+                path: file.clone(),
+                error: error.to_string(),
+            }
         })?;
     }
-    Ok(db_path)
+    Ok(())
 }
 
 /// Report an unusable configured binary path, marking the managed target
@@ -378,7 +598,10 @@ fn invalid_binary_target(
 /// 4. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
 /// 5. /Applications/Memospot.app/Contents/MacOS (macOS).
 /// 6. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
-fn find_memos(memospot_data: &Path, memospot_cwd: &Path) -> Result<PathBuf, StartupError> {
+fn find_memos(
+    memospot_data: &Path,
+    memospot_cwd: &Path,
+) -> Result<PathBuf, ResolveRuntimeError> {
     let resolver = PathResolver::from_env();
 
     #[cfg(debug_assertions)]
@@ -440,7 +663,7 @@ fn find_memos(memospot_data: &Path, memospot_cwd: &Path) -> Result<PathBuf, Star
         }
     }
 
-    Err(StartupError::MemosBinaryNotFound)
+    Err(ResolveRuntimeError::MemosBinaryNotFound)
 }
 
 #[cfg(test)]

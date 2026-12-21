@@ -625,7 +625,12 @@ pub(crate) async fn request_paste_image<R: Runtime>(
                 .map_err(|_| fail(Reject::UnparseableOrigin))?,
         ),
     };
-    let runtime_url = state.runtime.active_server.target.url().unwrap_or_default();
+    let runtime_snapshot = state.runtime_snapshot();
+    let runtime_url = runtime_snapshot
+        .active_server
+        .target
+        .url()
+        .unwrap_or_default();
     let app = webview.app_handle().clone();
     read_gated_clipboard(
         &state.paste,

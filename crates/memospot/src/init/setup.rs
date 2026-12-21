@@ -10,7 +10,6 @@ use crate::runtime_config::RuntimePaths;
 use crate::sqlite;
 use crate::startup::StartupError;
 use crate::user_path::{BackupsDirOutcome, UserPaths};
-use crate::zip;
 use config::Config;
 use dialog::*;
 use log::{debug, info, warn};
@@ -36,11 +35,110 @@ pub fn resolve_data_path(app_name: &str) -> PathBuf {
     }
 }
 
+/// A fatal pre-spawn migration failure.
+///
+/// Today's split, kept typed at this seam: database connect and
+/// post-migration close failures and backup-directory preparation
+/// failures are fatal, while a failed migration run only warns and
+/// spawning continues. The cold-start caller maps a fatal error back
+/// to the historical panic dialog via
+/// [`FatalMigrationError::panic_dialog`]; hot callers receive the
+/// typed error instead of a panic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FatalMigrationError {
+    /// Connecting to the database failed at either connection point.
+    ConnectFailed(String),
+    /// Closing the post-migration connection failed.
+    CloseFailed(String),
+    /// The backup directory could not be created.
+    BackupDirectoryCreate { dir: PathBuf, error: String },
+    /// The backup directory path is a file.
+    BackupDirectoryIsFile { dir: PathBuf },
+    /// The backup directory is not writable.
+    BackupDirectoryNotWritable { dir: PathBuf, error: String },
+}
+
+impl std::fmt::Display for FatalMigrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConnectFailed(error) => {
+                write!(f, "failed to connect to database: {error}")
+            }
+            Self::CloseFailed(error) => {
+                write!(f, "failed to close database connection: {error}")
+            }
+            Self::BackupDirectoryCreate { dir, error } => {
+                write!(
+                    f,
+                    "unable to create backup directory {}: {error}",
+                    dir.display()
+                )
+            }
+            Self::BackupDirectoryIsFile { dir } => {
+                write!(f, "backup directory is a file: {}", dir.display())
+            }
+            Self::BackupDirectoryNotWritable { dir, error } => {
+                write!(
+                    f,
+                    "backup directory {} is not writable: {error}",
+                    dir.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for FatalMigrationError {}
+
+impl FatalMigrationError {
+    /// Report this fatal failure with the historical panic dialog
+    /// and unwind, exactly as the inline dialog calls did before the
+    /// typed seam. Cold start only.
+    pub fn panic_dialog(self) -> ! {
+        match self {
+            Self::ConnectFailed(error) => {
+                Err::<(), String>(error)
+                    .expect_dialog(fl!("panic-failed-to-connect-to-database"));
+                unreachable!("expect_dialog panics on the error it was given")
+            }
+            Self::CloseFailed(error) => {
+                Err::<(), String>(error)
+                    .expect_dialog(fl!("panic-failed-to-close-database-connection"));
+                unreachable!("expect_dialog panics on the error it was given")
+            }
+            Self::BackupDirectoryCreate { dir, error } => {
+                Err::<(), String>(error).expect_dialog(fl!(
+                    "panic-unable-to-create-backup-directory",
+                    dir = dir.to_string_lossy()
+                ));
+                unreachable!("expect_dialog panics on the error it was given")
+            }
+            Self::BackupDirectoryIsFile { dir } => {
+                panic_dialog!(fl!(
+                    "panic-backup-directory-is-a-file",
+                    dir = dir.to_string_lossy()
+                ));
+            }
+            Self::BackupDirectoryNotWritable { dir, error } => {
+                panic_dialog!(fl!(
+                    "panic-backup-directory-is-not-writable",
+                    dir = dir.to_string_lossy(),
+                    error = error
+                ));
+            }
+        }
+    }
+}
+
 /// Ensure that backup directory exists and is writable.
 ///
 /// Uses the default backups directory under the Memospot data directory when
-/// the configured User path is absent or unresolved.
-pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf {
+/// the configured User path is absent or unresolved. Failures are the
+/// fatal backup-directory variants of [`FatalMigrationError`].
+pub fn ensure_backup_directory(
+    config: &Config,
+    memospot_data: &Path,
+) -> Result<PathBuf, FatalMigrationError> {
     let path = match UserPaths::from_env(memospot_data.to_path_buf())
         .backups_dir(config.memospot.backups.path.as_deref())
     {
@@ -48,44 +146,49 @@ pub fn ensure_backup_directory(config: &Config, memospot_data: &Path) -> PathBuf
     };
 
     if !path.exists() {
-        std::fs::create_dir_all(&path).expect_dialog(fl!(
-            "panic-unable-to-create-backup-directory",
-            dir = path.to_string_lossy()
-        ));
+        std::fs::create_dir_all(&path).map_err(|error| {
+            FatalMigrationError::BackupDirectoryCreate {
+                dir: path.clone(),
+                error: error.to_string(),
+            }
+        })?;
     }
 
     if path.is_file() {
-        panic_dialog!(fl!(
-            "panic-backup-directory-is-a-file",
-            dir = path.to_string_lossy()
-        ));
+        return Err(FatalMigrationError::BackupDirectoryIsFile { dir: path });
     }
 
     if let Err(error) = check_writable(&path) {
-        panic_dialog!(fl!(
-            "panic-backup-directory-is-not-writable",
-            dir = path.to_string_lossy(),
-            error = error.to_string()
-        ));
+        return Err(FatalMigrationError::BackupDirectoryNotWritable {
+            dir: path.clone(),
+            error: error.to_string(),
+        });
     }
 
-    path
+    Ok(path)
 }
 
 /// Run database migrations.
-pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
+///
+/// Connect, close, and backup-directory failures return
+/// [`FatalMigrationError`]; a failed migration run only warns and
+/// returns normally so spawning continues, exactly as before.
+pub async fn migrate_database(
+    config: &Config,
+    paths: &RuntimePaths,
+) -> Result<(), FatalMigrationError> {
     if !config.memospot.migrations.enabled.unwrap_or_default() {
         warn!("database migration: disabled via configuration");
-        return;
+        return Ok(());
     }
     if !paths.memos_db_file.exists() {
-        return;
+        return Ok(());
     }
 
     let db_file = paths.memos_db_file.clone();
     let db_conn = sqlite::get_database_connection(&db_file)
         .await
-        .expect_dialog(fl!("panic-failed-to-connect-to-database"));
+        .map_err(|error| FatalMigrationError::ConnectFailed(error.to_string()))?;
 
     // The resource-path migrations relativize paths under these resolved
     // data directories. They are passed explicitly into the migrator;
@@ -100,17 +203,23 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
     let _ = db_conn.close().await;
     if migration_amount == 0 {
         debug!("database migration: no pending migrations found");
-        return;
+        return Ok(());
     }
 
     if config.memospot.backups.enabled.unwrap_or_default() {
-        let backup_path = ensure_backup_directory(config, &paths.memospot_data);
+        // Directory preparation failure is fatal (typed, mapped by
+        // the cold caller); the backup write itself only warns, as
+        // before. Format and naming are the database-only backup's.
+        let backups_dir = ensure_backup_directory(config, &paths.memospot_data)?;
         let datetime = local_now_stamp();
         let backup_name = format!("db-{datetime}-pre-migration.zst.zip");
-        let backup_path = backup_path.join(&backup_name);
+        let backup_path = backups_dir.join(&backup_name);
         let start_time = Instant::now();
-        let backup =
-            zip::related_files(&paths.memos_db_file, &["db-wal", "db-shm"], &backup_path);
+        let backup = crate::paired_backup::create_database_backup(
+            &backups_dir,
+            &paths.memos_db_file,
+            &backup_name,
+        );
         match backup.await {
             Ok(_) => {
                 info!(
@@ -129,7 +238,7 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
     let db_file = paths.memos_db_file.clone();
     let db_conn = sqlite::get_database_connection(&db_file)
         .await
-        .expect_dialog(fl!("panic-failed-to-connect-to-database"));
+        .map_err(|error| FatalMigrationError::ConnectFailed(error.to_string()))?;
 
     if let Err(e) = migrator.up(&db_conn, None).await {
         warn_dialog!(fl!(
@@ -140,13 +249,14 @@ pub async fn migrate_database(config: &Config, paths: &RuntimePaths) {
     db_conn
         .close()
         .await
-        .expect_dialog(fl!("panic-failed-to-close-database-connection"));
+        .map_err(|error| FatalMigrationError::CloseFailed(error.to_string()))?;
 
     info!(
         "database migration: Ran {} migrations in {:?}.",
         migration_amount,
         start_time.elapsed(),
     );
+    Ok(())
 }
 
 /// Load the application configuration, creating the file when missing.

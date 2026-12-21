@@ -143,6 +143,38 @@ fn safe_display_fails_closed_and_never_leaks_secrets() {
 }
 
 #[test]
+fn local_intended_covers_managed_and_invalid_binary_only() {
+    // GIVEN every target kind
+    // WHEN classified THEN only managed and invalid-binary intend
+    // the local server; remote and invalid URL never do
+    assert!(
+        ServerTarget::Managed {
+            url: "http://localhost:5230/".into()
+        }
+        .is_local_intended()
+    );
+    assert!(
+        ServerTarget::InvalidBinary {
+            path: "/opt/memos".into()
+        }
+        .is_local_intended()
+    );
+    assert!(
+        !ServerTarget::Remote {
+            url: "https://example.com/".into()
+        }
+        .is_local_intended()
+    );
+    assert!(
+        !ServerTarget::Invalid {
+            display: "<invalid URL>".into(),
+            reason: RemoteUrlErrorKind::MissingScheme,
+        }
+        .is_local_intended()
+    );
+}
+
+#[test]
 fn resolve_disabled_or_empty_uses_managed_server() {
     // GIVEN remote disabled and empty remote URLs
     let disabled = remote_config(false, "https://example.com/");

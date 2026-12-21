@@ -1,5 +1,5 @@
 use crate::managed_server::test_support::*;
-use crate::managed_server::{RecoveryOutcome, TerminationOutcome};
+use crate::managed_server::{RecoveryClearKind, RecoveryOutcome, TerminationOutcome};
 use config::Memos;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -14,7 +14,7 @@ fn recover_without_pid_file_never_probes() {
     // WHEN recovery runs THEN nothing is terminated or probed
     let outcome = server.recover_orphaned(&previous_memos());
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(outcome, RecoveryOutcome::Clear(RecoveryClearKind::NoRecord));
     assert_eq!(harness_.state.journal(), Vec::<String>::new());
 }
 
@@ -31,7 +31,10 @@ fn recover_terminates_recorded_identity_without_ping_response() {
     // first, without any ping
     let outcome = server.recover_orphaned(&previous_memos());
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::TerminatedVerified)
+    );
     assert_eq!(
         harness_.state.journal(),
         vec!["terminate_pid:4242".to_string()]
@@ -96,7 +99,10 @@ fn recover_not_running_without_responder_clears() {
     // WHEN recovery runs THEN it probes and clears
     let outcome = server.recover_orphaned(&previous_memos());
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::RecordGoneNoResponder)
+    );
     assert_eq!(
         harness_.state.journal(),
         vec![
@@ -118,7 +124,7 @@ fn recover_refused_with_responder_reports_unmanaged() {
         .state
         .termination_outcome
         .lock()
-        .expect("outcome lock") = TerminationOutcome::Refused;
+        .expect("outcome lock") = TerminationOutcome::VerifiedOtherProcess;
     let server = unbound(&harness_, true);
 
     // WHEN recovery runs THEN it terminates first, pings to arbitrate
@@ -136,6 +142,31 @@ fn recover_refused_with_responder_reports_unmanaged() {
 }
 
 #[test]
+fn recover_unverifiable_without_responder_clears_startup_only() {
+    // GIVEN a leftover PID file whose live identity cannot be
+    // inspected and nothing answers on the previous port
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    harness_.script_termination_outcome(TerminationOutcome::IdentityUnverifiable);
+    let server = unbound(&harness_, false);
+
+    // WHEN recovery runs THEN startup still clears (a hung orphan
+    // answers nothing either), but the kind records that ownership
+    // was never verified, so no restore proof can be built from it
+    let outcome = server.recover_orphaned(&previous_memos());
+
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::UnverifiableNoResponder)
+    );
+    assert_eq!(
+        crate::paired_backup::StoppedProof::from_recovery_outcome(&outcome),
+        None
+    );
+}
+
+#[test]
 fn recover_refused_without_responder_clears() {
     // GIVEN a leftover PID file whose live process does not match
     // and nothing answers on the previous port
@@ -146,13 +177,16 @@ fn recover_refused_without_responder_clears() {
         .state
         .termination_outcome
         .lock()
-        .expect("outcome lock") = TerminationOutcome::Refused;
+        .expect("outcome lock") = TerminationOutcome::VerifiedOtherProcess;
     let server = unbound(&harness_, false);
 
     // WHEN recovery runs THEN it pings and clears
     let outcome = server.recover_orphaned(&previous_memos());
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::VerifiedOtherNoResponder)
+    );
     assert_eq!(
         harness_.state.journal(),
         vec![
@@ -234,7 +268,10 @@ fn recover_passes_expected_binary_from_previous_settings() {
     // resolution startup applies to a configured path
     let outcome = server.recover_orphaned(&previous);
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::RecordGoneNoResponder)
+    );
     assert_eq!(
         *harness_
             .state
@@ -307,7 +344,10 @@ fn recover_prefers_recorded_executable_over_settings() {
     // executable, which is what the orphan actually runs
     let outcome = server.recover_orphaned(&previous);
 
-    assert_eq!(outcome, RecoveryOutcome::Clear);
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::Clear(RecoveryClearKind::RecordGoneNoResponder)
+    );
     assert_eq!(
         *harness_
             .state

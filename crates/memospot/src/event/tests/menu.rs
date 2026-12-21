@@ -256,8 +256,13 @@ fn menu_open_in_browser_prefers_window_url_then_startup_target() {
         vec!["open_url:http://localhost:5230/".to_string()]
     );
 
-    let mut state = event_state(&dir);
-    state.runtime.active_server.target = ServerTarget::Invalid {
+    let state = event_state(&dir);
+    state
+        .runtime
+        .write()
+        .expect("runtime lock poisoned")
+        .active_server
+        .target = ServerTarget::Invalid {
         display: "invalid".to_string(),
         reason: RemoteUrlErrorKind::MissingScheme,
     };

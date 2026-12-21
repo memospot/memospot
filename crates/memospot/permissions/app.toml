@@ -73,6 +73,11 @@ description = "Enables the set_config command."
 commands.allow = ["set_config"]
 
 [[permission]]
+identifier = "allow-restart-memos-server"
+description = "Enables the restart_memos_server command."
+commands.allow = ["restart_memos_server"]
+
+[[permission]]
 identifier = "allow-path-exists"
 description = "Enables the path_exists command."
 commands.allow = ["path_exists"]

@@ -1,6 +1,7 @@
 //! Shared fixtures and port stubs for the startup suites.
 
 use super::super::*;
+use crate::managed_server::RecoveryClearKind;
 use tempfile::TempDir;
 
 pub(super) const NOW_SECS: u64 = 2_000_000_000;
@@ -54,7 +55,7 @@ pub(super) fn stub_ports(
     Ports {
         load_config: Box::new(move |_| Ok(config.clone())),
         find_free_port: Box::new(probe),
-        recover_orphaned: Box::new(|_| RecoveryOutcome::Clear),
+        recover_orphaned: Box::new(|_| RecoveryOutcome::Clear(RecoveryClearKind::NoRecord)),
     }
 }
 

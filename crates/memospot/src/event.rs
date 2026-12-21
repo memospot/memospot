@@ -230,7 +230,7 @@ pub(crate) fn dispatch_menu_event(
         }
         MainMenu::AppBrowseDataDirectory => {
             let data_directory = state
-                .runtime
+                .runtime_snapshot()
                 .paths
                 .memospot_data
                 .to_string_lossy()
@@ -247,7 +247,14 @@ pub(crate) fn dispatch_menu_event(
             let url = effects
                 .main_window_url()
                 .map(|url| url.to_string())
-                .or_else(|| state.runtime.active_server.target.url().map(str::to_string));
+                .or_else(|| {
+                    state
+                        .runtime_snapshot()
+                        .active_server
+                        .target
+                        .url()
+                        .map(str::to_string)
+                });
             let Some(url) = url else {
                 error!("no URL available to open in browser");
                 return Ok(());
@@ -570,7 +577,11 @@ fn run_shutdown<R: Runtime>(app: &AppHandle<R>, report_error: bool) {
         if report_error {
             error_dialog!(
                 "Failed to save config file:\n`{}`\n\n{}",
-                state.runtime.paths.memospot_config_file.display(),
+                state
+                    .runtime_snapshot()
+                    .paths
+                    .memospot_config_file
+                    .display(),
                 e
             );
         } else {

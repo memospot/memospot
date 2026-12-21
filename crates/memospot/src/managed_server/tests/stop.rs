@@ -1,5 +1,5 @@
-use crate::managed_server::TerminationOutcome;
 use crate::managed_server::test_support::*;
+use crate::managed_server::{StopOutcome, TerminationOutcome};
 use crate::remote::ServerTarget;
 use config::Config;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
@@ -92,23 +92,19 @@ async fn stop_checkpoints_wal_into_main_database() {
         server.stop().await;
     });
 
-    // WHEN stop runs THEN it truncates the WAL while the writer
-    // is still open, which only its checkpoint step can do
-    let mut wal_truncated = false;
-    for _ in 0..500 {
-        if matches!(std::fs::metadata(&wal_file), Ok(metadata) if metadata.len() == 0) {
-            wal_truncated = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    writer.close().await.expect("close writer");
-    stop_task.await.expect("stop task");
+    // WHEN stop runs THEN it finishes while the writer is still
+    // open (its checkpoint step truncates the WAL), signalled by
+    // task completion rather than polling the WAL size
+    tokio::time::timeout(std::time::Duration::from_secs(10), stop_task)
+        .await
+        .expect("stop should finish while the writer is still open")
+        .expect("stop task");
 
     assert!(
-        wal_truncated,
+        matches!(std::fs::metadata(&wal_file), Ok(metadata) if metadata.len() == 0),
         "stop should truncate the WAL while the writer is still open"
     );
+    writer.close().await.expect("close writer");
     assert_eq!(
         harness_.state.journal(),
         vec![
@@ -265,8 +261,11 @@ async fn stop_with_unterminable_server_skips_checkpoint_and_keeps_pid_file() {
     // block on
     let mut stop = Box::pin(server.stop());
     assert!(
-        matches!(poll_once(stop.as_mut()).await, std::task::Poll::Ready(())),
-        "stop should skip the checkpoint wait after timed-out termination"
+        matches!(
+            poll_once(stop.as_mut()).await,
+            std::task::Poll::Ready(StopOutcome::SurvivorPossible)
+        ),
+        "stop should skip the checkpoint wait and report the survivor after timed-out termination"
     );
 
     assert_eq!(
@@ -324,5 +323,224 @@ async fn stop_prefers_recorded_executable_over_runtime() {
             .lock()
             .expect("expected binaries lock"),
         vec![Some(persisted)]
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_clean_stop_allows_later_start() {
+    // GIVEN a started managed server
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+
+    // WHEN a restart stop runs THEN it reports a clean stop and a
+    // later start spawns a replacement instead of no-opping
+    let outcome = server.stop_for_restart().await;
+    assert!(matches!(
+        outcome,
+        StopOutcome::CleanStop {
+            checkpoint: crate::managed_server::CheckpointOutcome::Verified
+        }
+    ));
+    assert!(server.start(&Config::default()).await.is_ok());
+
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+            "migrate".to_string(),
+            "spawn".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_survivor_blocks_later_start() {
+    // GIVEN a started managed server whose termination times out
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
+
+    // WHEN a restart stop runs THEN it reports the possible survivor
+    // and a later start spawns nothing on the same database
+    let outcome = server.stop_for_restart().await;
+    assert_eq!(outcome, StopOutcome::SurvivorPossible);
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert!(harness_.pid_file.exists());
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_verified_other_process_reports_not_running() {
+    // GIVEN a started managed server whose recorded PID now
+    // verifiably belongs to another process
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::VerifiedOtherProcess;
+
+    // WHEN a restart stop runs THEN it positively verifies the
+    // recorded server is not running and a later start spawns again
+    let outcome = server.stop_for_restart().await;
+    assert_eq!(outcome, StopOutcome::VerifiedNotRunning);
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+            "migrate".to_string(),
+            "spawn".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_verified_other_from_blocked_cleans_pid_and_respawns() {
+    // GIVEN a started server whose first restart stop timed out,
+    // leaving the lifecycle blocked with the PID record in place
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::TimedOut { executable: None };
+    assert_eq!(
+        server.stop_for_restart().await,
+        StopOutcome::SurvivorPossible
+    );
+    assert!(harness_.pid_file.exists());
+
+    // WHEN a retry restart stop verifies the recorded PID now
+    // belongs to another process THEN it reports positively
+    // verified not-running, removes the stale PID record, and a
+    // later start spawns again
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::VerifiedOtherProcess;
+    assert_eq!(
+        server.stop_for_restart().await,
+        StopOutcome::VerifiedNotRunning
+    );
+    assert!(!harness_.pid_file.exists());
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(
+        harness_
+            .state
+            .journal()
+            .iter()
+            .filter(|e| e.as_str() == "spawn")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_unverified_from_not_started_keeps_pid_and_blocks() {
+    // GIVEN a stale PID record whose live identity cannot be
+    // inspected, with no server started in this run
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    std::fs::write(&harness_.pid_file, "4242 1700000000").expect("pid file");
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    harness_.script_termination_outcome(TerminationOutcome::IdentityUnverifiable);
+
+    // WHEN a restart stop runs THEN it reports the unverified
+    // refusal, keeps the PID record the blocked state needs, and
+    // a later start spawns nothing
+    assert_eq!(
+        server.stop_for_restart().await,
+        StopOutcome::UnverifiedRefused
+    );
+    assert!(harness_.pid_file.exists());
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+        ]
+    );
+
+    // WHEN a retry stop then resolves the termination THEN the
+    // record is cleaned and a later start spawns again
+    harness_.script_termination_outcome(TerminationOutcome::Exited);
+    assert!(matches!(
+        server.stop_for_restart().await,
+        StopOutcome::CleanStop { .. }
+    ));
+    assert!(!harness_.pid_file.exists());
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(
+        harness_
+            .state
+            .journal()
+            .iter()
+            .filter(|e| e.as_str() == "spawn")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn stop_for_restart_unverified_refusal_reports_unverified() {
+    // GIVEN a started managed server whose live identity cannot be
+    // inspected during termination
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::IdentityUnverifiable;
+
+    // WHEN a restart stop runs claimed from running THEN it reports
+    // the unverified refusal; the dispatched-from-running finish
+    // leaves the server startable again
+    let outcome = server.stop_for_restart().await;
+    assert_eq!(outcome, StopOutcome::UnverifiedRefused);
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(
+        harness_.state.journal(),
+        vec![
+            "migrate".to_string(),
+            "spawn".to_string(),
+            "kill_children".to_string(),
+            "terminate_pid:4242".to_string(),
+            "migrate".to_string(),
+            "spawn".to_string(),
+        ]
     );
 }

@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use log::{debug, warn};
+use log::debug;
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use std::path::Path;
 
@@ -83,45 +83,65 @@ pub async fn checkpoint(db: &Path) -> Result<(), anyhow::Error> {
     Ok(())
 }
 
-/// Wait for database checkpoint.
+/// Checkpoint the WAL and verify the main database file holds the
+/// committed state.
 ///
-/// This is a blocking function.
-pub async fn wait_checkpoint(db_file: &Path) {
+/// Success requires a completed `wal_checkpoint(TRUNCATE)` and a
+/// `-wal` file that is absent or zero-size afterwards; anything else
+/// (connection or checkpoint errors, a non-empty WAL, timeout) is an
+/// error. The database file must exist: callers handle the absent
+/// database case themselves. Retries are bounded by the same 5 s
+/// budget the shutdown wait used, and run only while a `-wal` file
+/// is present: with no WAL to clear, a failed attempt fails fast
+/// instead of holding shutdown (or a backup) for the full budget.
+pub async fn checkpoint_verified(db_file: &Path) -> Result<(), anyhow::Error> {
     const INTERVAL_MS: u64 = 100;
     const TIMEOUT_MS: u128 = 5_000;
 
-    debug!("checkpointing WAL…");
-    let wal = &db_file.with_extension("db-wal");
-    if !wal.exists() {
-        debug!("checkpoint is not needed");
-        return;
+    if !db_file.exists() {
+        return Err(anyhow!("database file does not exist"));
     }
 
+    let wal = db_file.with_extension("db-wal");
+    debug!("checkpointing WAL…");
+
     let time_start = tokio::time::Instant::now();
-    let mut last_error: Option<anyhow::Error> = None;
+    let mut last_error: Option<anyhow::Error>;
     let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(INTERVAL_MS));
-    while wal.exists() {
+    loop {
+        match checkpoint(db_file).await {
+            Ok(()) => {
+                let wal_is_clear = match std::fs::metadata(&wal) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                    Ok(metadata) => metadata.len() == 0,
+                    Err(_) => false,
+                };
+                if wal_is_clear {
+                    debug!(
+                        "checkpoint took <{} ms. Database closed.",
+                        time_start.elapsed().as_millis()
+                    );
+                    return Ok(());
+                }
+                last_error = Some(anyhow!("WAL file is still present after checkpoint"));
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if std::fs::metadata(&wal).is_err() {
+                    break;
+                }
+            }
+        }
         if time_start.elapsed().as_millis() > TIMEOUT_MS {
-            last_error = anyhow!("operation timed out").into();
             break;
         }
         interval.tick().await;
-        if let Err(e) = checkpoint(db_file).await {
-            last_error = e.into()
-        }
     }
 
-    match last_error {
-        Some(e) => {
-            warn!("failed to checkpoint WAL: {e}. Giving up after {TIMEOUT_MS} ms.");
-        }
-        None => {
-            debug!(
-                "checkpoint took <{} ms. Database closed.",
-                time_start.elapsed().as_millis()
-            );
-        }
-    }
+    Err(match last_error {
+        Some(error) => error,
+        None => anyhow!("operation timed out"),
+    })
 }
 
 #[cfg(test)]

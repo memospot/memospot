@@ -8,13 +8,20 @@ mod managed_server;
 mod memos_api;
 mod memos_log;
 mod menu;
+// Step 2's updater consumes this interface; until then only its
+// tests exercise the paired operations (the database-only backup
+// is already wired into pre-migration setup).
+#[allow(dead_code)]
+mod paired_backup;
 mod paste_image;
 #[cfg(target_os = "linux")]
 mod paste_image_gtk;
 mod paths;
+mod readiness;
 mod remote;
 mod route;
 mod runtime_config;
+mod server_restart;
 mod server_status;
 mod sqlite;
 mod startup;
@@ -253,29 +260,46 @@ pub fn run() {
         initial_config,
         runtime.paths.memospot_config_file.clone(),
     );
-    let managed_memos_server = managed_memos_server.bind(runtime.clone());
-    let app_state = AppState::new(runtime, managed_memos_server, config);
+    let runtime = std::sync::Arc::new(std::sync::RwLock::new(runtime));
+    let managed_memos_server = managed_memos_server.bind(runtime);
+    let app_state = AppState::new(managed_memos_server, config);
 
-    if app_state.runtime.active_server.target.is_managed() {
+    if app_state
+        .runtime_snapshot()
+        .active_server
+        .target
+        .is_managed()
+    {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
         let current_ = app_state.config.snapshot().current;
         let server_status_ = app_state.server_status.clone();
         let memos_bin = app_state
-            .runtime
+            .runtime_snapshot()
             .paths
             .memos_bin
             .to_string_lossy()
             .into_owned();
         // Start migrates the database before spawning, under the same
         // starting state shutdown waits on (see `BoundManagedMemosServer::start`).
+        // A fatal migration failure keeps today's cold-start
+        // behavior: the historical panic dialog, not a recorded
+        // spawn failure. Spawn exhaustion records the failure the
+        // loader reads.
         async_runtime::spawn(async move {
             if let Err(error) = managed_memos_server_.start(&current_).await {
-                let error = format!("{error:#}");
-                warn!("failed to spawn Memos server: {error}");
-                server_status_.record_spawn_failure(ServerSpawnFailure {
-                    path: memos_bin,
-                    error,
-                });
+                match error {
+                    crate::managed_server::StartError::Migration(fatal) => {
+                        fatal.panic_dialog();
+                    }
+                    crate::managed_server::StartError::Spawn(error) => {
+                        let error = format!("{error:#}");
+                        warn!("failed to spawn Memos server: {error}");
+                        server_status_.record_spawn_failure(ServerSpawnFailure {
+                            path: memos_bin,
+                            error,
+                        });
+                    }
+                }
             }
         });
     }
@@ -284,7 +308,8 @@ pub fn run() {
     // This is used to keep the behavior consistent across platforms.
     #[cfg(target_os = "macos")]
     {
-        if let Some(url) = app_state.runtime.active_server.target.url() {
+        let runtime_snapshot = app_state.runtime_snapshot();
+        if let Some(url) = runtime_snapshot.active_server.target.url() {
             match url::Url::parse(url) {
                 Ok(parsed_url) => match parsed_url.host() {
                     Some(domain) => {
@@ -303,7 +328,7 @@ pub fn run() {
 
     let config_store = app_state.config.clone();
     let readiness_url = app_state
-        .runtime
+        .runtime_snapshot()
         .active_server
         .target
         .url()
@@ -336,6 +361,7 @@ pub fn run() {
             cmd::get_config,
             cmd::get_default_config,
             cmd::set_config,
+            cmd::restart_memos_server,
             cmd::path_exists,
             cmd::zoom_in,
             cmd::zoom_out,
@@ -396,24 +422,21 @@ pub fn run() {
             // The menu must be set at the application level to also work in macOS.
             app.set_menu(menu::build(app_handle)?)?;
 
-            // Single owner of the version handoff: poll once, store the
-            // version, and update the menu immediately on delivery.
-            // Skipped for invalid targets and when the server never becomes ready.
+            // Single owner of the version handoff: the shared
+            // post-ready routine polls once, stores the version,
+            // and updates the menu immediately on delivery. Skipped
+            // for invalid targets and when the server never becomes
+            // ready. The cold path discards the typed outcome: the
+            // loader reads the recorded spawn failure itself.
             if let Some(readiness_url) = readiness_url {
                 let version_handle = app_handle.clone();
                 async_runtime::spawn(async move {
-                    tokio::select! {
-                        biased;
-                        version = memos_api::wait_api_ready(&readiness_url) => {
-                            if let Some(version) = version {
-                                server_status_.record_version(version.clone());
-                                menu::update_memos_version_entry(&version_handle, &version);
-                            }
-                        }
-                        // Spawn failed: no version will arrive. The loader
-                        // reads the recorded failure itself.
-                        _ = server_status_.wait_spawn_failure() => {}
-                    }
+                    let _ = crate::readiness::await_ready(
+                        &version_handle,
+                        &server_status_,
+                        &readiness_url,
+                    )
+                    .await;
                 });
             }
 

@@ -1,7 +1,8 @@
 //! Application-wide configuration state.
 //!
 //! [`AppState`] is the single Tauri-managed source of truth for the editable
-//! configuration and the immutable runtime context derived from it at startup.
+//! configuration and the shared runtime snapshot derived from it at
+//! startup (replaced wholesale by hot restart).
 
 pub(crate) mod store;
 
@@ -52,11 +53,13 @@ pub struct ActiveServer {
     pub user_agent: String,
 }
 
-/// Immutable, startup-derived view of the running process.
+/// Startup-derived view of the running process.
 ///
-/// Created once during `run()` after the configuration file is loaded and all
+/// Created during `run()` after the configuration file is loaded and all
 /// derived values are calculated. It represents the active process, not every
-/// subsequent edit to the current configuration.
+/// subsequent edit to the current configuration. A hot restart
+/// replaces the whole snapshot (see `AppState::rebind_runtime`);
+/// the snapshot itself is never patched field by field.
 #[derive(TS, Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct RuntimeContext {
     /// Store paths used throughout the app.
@@ -67,7 +70,8 @@ pub struct RuntimeContext {
     ///
     /// Includes startup resolution, such as a free port, and debug-only
     /// overrides. Edits to the current configuration do not affect these
-    /// values until the application restarts.
+    /// values until the application restarts or a hot restart rebinds
+    /// a freshly resolved snapshot.
     pub memos: config::Memos,
 }
 
@@ -85,6 +89,11 @@ pub struct ServerSpawnFailure {
 pub struct ConfigUpdateResult {
     /// Whether the update only takes effect after restarting Memospot.
     pub restart_required: bool,
+    /// Whether the update changed server-start fields between two
+    /// local-intended configurations, so the running managed
+    /// server should hot-restart instead of waiting for a full
+    /// app restart.
+    pub server_hot_restart_needed: bool,
 }
 
 /// Tauri-managed application state.
@@ -94,8 +103,13 @@ pub struct ConfigUpdateResult {
 /// handlers and owned background tasks access it through `AppHandle`.
 #[derive(Clone)]
 pub struct AppState {
-    /// Immutable runtime context derived at startup.
-    pub runtime: RuntimeContext,
+    /// Shared runtime snapshot derived at startup.
+    ///
+    /// The same cell the bound managed server reads at start/stop
+    /// entry, so a wholesale rebind here is what the next start
+    /// acts on. Read through [`AppState::runtime_snapshot`];
+    /// readers never hold the lock across an await.
+    pub runtime: Arc<RwLock<RuntimeContext>>,
     /// Managed Memos server lifecycle, bound to the startup runtime.
     ///
     /// Start runs once from the startup task; both exit paths stop
@@ -124,6 +138,18 @@ pub struct AppState {
     /// Plain synchronized collections only, so every platform carries the
     /// field while only Linux fills it.
     pub paste: crate::paste_image::PasteImageState,
+    /// Single-flight lock for whole-server operations (hot restart
+    /// now; the Step 2 updater session claims the same lock).
+    ///
+    /// Claimed with `try_lock_owned` so a concurrent operation is
+    /// refused immediately instead of queueing behind a restart.
+    pub server_operation_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Journal recovery-required block, set by the Step 2 updater
+    /// recovery path. While active, hot restarts are refused.
+    ///
+    /// Introduced here ahead of its writer so the gate exists
+    /// before Step 2 can set it.
+    pub server_recovery_required: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppState {
@@ -133,7 +159,6 @@ impl AppState {
     /// state; zoom, paste-image state, and server status start at their
     /// defaults.
     pub fn new(
-        runtime: RuntimeContext,
         managed_memos_server: crate::managed_server::BoundManagedMemosServer,
         config: ConfigStore,
     ) -> Self {
@@ -144,6 +169,9 @@ impl AppState {
             .window
             .maximized
             .unwrap_or_default();
+        // The runtime cell comes from the bound server handle, so
+        // app state and server can never hold different snapshots.
+        let runtime = managed_memos_server.runtime_handle();
         Self {
             runtime,
             managed_memos_server,
@@ -152,7 +180,44 @@ impl AppState {
             zoom_level: Arc::new(RwLock::new(1.0)),
             window_states: crate::window_state::WindowStateQueue::new(config, maximized),
             paste: crate::paste_image::PasteImageState::default(),
+            server_operation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            server_recovery_required: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Whether a journal recovery-required block currently refuses
+    /// whole-server operations.
+    pub fn is_server_recovery_required(&self) -> bool {
+        self.server_recovery_required
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Set or clear the journal recovery-required block.
+    ///
+    /// Step 2's recovery sets this; Step 1 only introduces the flag
+    /// and its gate, so no production caller exists yet.
+    #[allow(dead_code)]
+    pub fn set_server_recovery_required(&self, required: bool) {
+        self.server_recovery_required
+            .store(required, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Clone the current runtime snapshot.
+    ///
+    /// The lock is held only for the clone; callers work on their
+    /// own snapshot afterwards.
+    pub fn runtime_snapshot(&self) -> RuntimeContext {
+        self.runtime.read().expect("runtime lock poisoned").clone()
+    }
+
+    /// Replace the entire runtime snapshot with a freshly resolved
+    /// one.
+    ///
+    /// Wholesale by construction: the bound server shares this
+    /// cell, so its next start acts on exactly this snapshot and
+    /// no selected-field patching can leave a mixed runtime.
+    pub fn rebind_runtime(&self, runtime: RuntimeContext) {
+        *self.runtime.write().expect("runtime lock poisoned") = runtime;
     }
 
     /// Drain queued window state, persist the configuration, then stop
@@ -170,7 +235,9 @@ impl AppState {
     pub async fn shutdown(&self) -> Result<(), store::ConfigError> {
         self.window_states.flush().await;
         let result = self.config.finalize_persistence().await;
-        self.managed_memos_server.stop().await;
+        // The shutdown path discards the typed stop outcome exactly
+        // as it discarded the old unit return.
+        let _ = self.managed_memos_server.stop().await;
         result
     }
 }
@@ -188,7 +255,7 @@ pub fn apply_debug_overrides(memos: &mut config::Memos) {
     memos.mode = Some("demo".to_string());
     memos.demo = Some(true);
     // Use an upper port to use a dedicated WebView cache for development.
-    let dev_port = memos.port.unwrap_or_default() + 1;
+    let dev_port = memos.port.unwrap_or_default().saturating_add(1);
     memos.port = Some(dev_port.clamp(1, 65535));
 }
 
@@ -203,4 +270,5 @@ enum ExportTSBindings {
     ServerTarget(ServerTarget),
     RemoteUrlErrorKind(RemoteUrlErrorKind),
     RemoteUrlResult(RemoteUrlResult),
+    RestartMemosServerResult(crate::server_restart::RestartMemosServerResult),
 }

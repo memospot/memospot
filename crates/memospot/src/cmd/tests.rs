@@ -19,6 +19,7 @@ fn build_app(store: ConfigStore) -> App<MockRuntime> {
     mock_builder()
         .invoke_handler(tauri::generate_handler![
             cmd::set_config,
+            cmd::restart_memos_server,
             cmd::normalize_remote_url,
             cmd::ping_memos,
             cmd::get_server_state,
@@ -375,6 +376,38 @@ fn set_config_rejects_main_window() {
 #[test]
 fn set_config_rejects_cloned_main_window() {
     assert_config_update_rejected("3f0c9a2e-7b1d-4c8a-9e2f-1a2b3c4d5e6f");
+}
+
+fn assert_restart_rejected(label: &str) {
+    // GIVEN a mock app with a non-settings webview
+    let dir = TempDir::new().expect("tempdir");
+    let config = Config::default();
+    let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
+    let app = build_app(store);
+    let webview = create_webview(&app, label);
+
+    // WHEN the non-settings window invokes the server restart
+    let error = match invoke_command(&webview, "restart_memos_server", json!({})) {
+        Ok(_) => panic!("server restart from `{label}` should be rejected"),
+        Err(error) => error,
+    };
+
+    // THEN the request is rejected at the settings-window gate,
+    // before the restart operation runs
+    assert_eq!(
+        error,
+        json!("Memos server restart is only accepted from the settings window")
+    );
+}
+
+#[test]
+fn restart_memos_server_rejects_main_window() {
+    assert_restart_rejected(Window::Main.as_str());
+}
+
+#[test]
+fn restart_memos_server_rejects_cloned_main_window() {
+    assert_restart_rejected("3f0c9a2e-7b1d-4c8a-9e2f-1a2b3c4d5e6f");
 }
 
 #[test]

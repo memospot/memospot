@@ -99,7 +99,10 @@ function makeSection(opts?: {
 
 beforeEach(() => {
     mockedSetAppConfig.mockClear();
-    mockedSetAppConfig.mockResolvedValue({ restart_required: false });
+    mockedSetAppConfig.mockResolvedValue({
+        restart_required: false,
+        server_hot_restart_needed: false
+    });
     mockedGetAppConfig.mockClear();
     mockedGetDefaultAppConfig.mockClear();
     mockedPathExists.mockClear();
@@ -151,19 +154,22 @@ describe("settingsSection — init and pending", () => {
         await section.init();
         section.input.theme = "dark";
         const result = await section.save();
-        expect(result).toEqual({ restart_required: false });
+        expect(result).toEqual({ restart_required: false, server_hot_restart_needed: false });
         expect(mockedSetAppConfig).toHaveBeenCalledTimes(1);
         expect(section.hasPendingChanges).toBe(false);
         expect(section.baselineInput.theme).toBe("dark");
     });
 
     it("save returns the restart notice when backend reports restart_required", async () => {
-        mockedSetAppConfig.mockResolvedValue({ restart_required: true });
+        mockedSetAppConfig.mockResolvedValue({
+            restart_required: true,
+            server_hot_restart_needed: false
+        });
         const section = makeSection();
         await section.init();
         section.input.theme = "dark";
         const result = await section.save();
-        expect(result).toEqual({ restart_required: true });
+        expect(result).toEqual({ restart_required: true, server_hot_restart_needed: false });
     });
 
     it("failed save throws and leaves input for the caller to roll back", async () => {
@@ -187,10 +193,16 @@ describe("settingsSection — init and pending", () => {
         const section = makeSection();
         await section.init();
         section.input.theme = "dark";
-        expect(await section.save()).toEqual({ restart_required: false });
+        expect(await section.save()).toEqual({
+            restart_required: false,
+            server_hot_restart_needed: false
+        });
         expect(mockedSetAppConfig).toHaveBeenCalledTimes(1);
         section.input.theme = "light";
-        expect(await section.save()).toEqual({ restart_required: false });
+        expect(await section.save()).toEqual({
+            restart_required: false,
+            server_hot_restart_needed: false
+        });
         expect(mockedSetAppConfig).toHaveBeenCalledTimes(2);
     });
 
@@ -215,7 +227,7 @@ describe("settingsSection — init and pending", () => {
         section.input.theme = "dark";
         section.input.locale = "fr-FR";
         const result2 = await section.save();
-        expect(result2).toEqual({ restart_required: false });
+        expect(result2).toEqual({ restart_required: false, server_hot_restart_needed: false });
         const patch = mockedSetAppConfig.mock.calls[0][0] as Operation[];
         expect(patch.some((op) => op.path.includes("locale"))).toBe(false);
     });
@@ -235,7 +247,7 @@ describe("settingsSection — init and pending", () => {
         const result = await section.save();
 
         // THEN the prepared value is persisted and reflected in both states
-        expect(result).toEqual({ restart_required: false });
+        expect(result).toEqual({ restart_required: false, server_hot_restart_needed: false });
         const patch = mockedSetAppConfig.mock.calls[0][0] as Operation[];
         expect(
             patch.some(
@@ -279,7 +291,10 @@ describe("settingsSection — init and pending", () => {
 
         // WHEN a valid value is saved THEN the async preparation persists
         section.input.theme = "dark";
-        expect(await section.save()).toEqual({ restart_required: false });
+        expect(await section.save()).toEqual({
+            restart_required: false,
+            server_hot_restart_needed: false
+        });
         expect(section.input.theme).toBe("dark/");
 
         // AND an invalid value is rejected by the async gate without a write
@@ -303,7 +318,7 @@ describe("settingsSection — init and pending", () => {
         // WHEN the user edits during the await
         const saving = section.save();
         section.input.theme = "light";
-        resolveWrite?.({ restart_required: false });
+        resolveWrite?.({ restart_required: false, server_hot_restart_needed: false });
         await saving;
 
         // THEN the newer edit remains pending against the saved baseline
@@ -321,7 +336,7 @@ describe("settingsSection — init and pending", () => {
         expect(section.hasPendingChanges).toBe(false);
         section.input.theme = "dark";
         const result = await section.save();
-        expect(result).toEqual({ restart_required: false });
+        expect(result).toEqual({ restart_required: false, server_hot_restart_needed: false });
         const patch = mockedSetAppConfig.mock.calls[0][0] as Operation[];
         expect(patch.some((op: Operation) => op.path.includes("locale"))).toBe(false);
     });

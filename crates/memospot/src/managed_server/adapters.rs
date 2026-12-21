@@ -34,8 +34,6 @@ pub(crate) struct SpawnSpec {
     pub stream_logs: bool,
 }
 
-pub(crate) type PortFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
-
 /// Recorded identity of a spawned process.
 ///
 /// `start_time` is the process start time in seconds since the Unix
@@ -57,9 +55,11 @@ pub(crate) struct ProcessIdentity {
 /// only outcome that proves a verified orphan is still running: it is
 /// returned only after the live process matched the recorded identity
 /// (by recorded start time, or by the legacy executable check) and
-/// stayed alive past the bounded wait. `Refused` proves nothing about
-/// ownership: the live process did not match, or its identity could
-/// not be inspected at all.
+/// stayed alive past the bounded wait. `VerifiedOtherProcess` proves
+/// the recorded PID now belongs to a different process, so no
+/// recorded server is running there. `IdentityUnverifiable` proves
+/// nothing about ownership: the live process identity could not be
+/// inspected at all.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TerminationOutcome {
     /// The process exited, or was already dead (including zombie).
@@ -67,9 +67,16 @@ pub(crate) enum TerminationOutcome {
     Exited,
     /// No process holds the recorded PID.
     NotRunning,
-    /// The live process does not match the recorded identity, or its
-    /// identity could not be inspected; nothing was killed.
-    Refused,
+    /// The live process verifiably belongs to another process:
+    /// its recorded start time differs, or its readable executable
+    /// is neither the Memos binary nor the expected binary. Nothing
+    /// was killed.
+    VerifiedOtherProcess,
+    /// The live process identity could not be inspected (system
+    /// information unavailable, or a legacy record whose executable
+    /// could not be read). Nothing was killed, and ownership stays
+    /// unresolved.
+    IdentityUnverifiable,
     /// A matching process was still alive when the wait timed out.
     /// Carries the live executable when it could be read.
     TimedOut { executable: Option<PathBuf> },
@@ -116,25 +123,37 @@ pub(crate) trait PingPort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
+pub(crate) type MigrationFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), crate::init::FatalMigrationError>> + Send + 'a>>;
+
 /// Database preparation that must finish before the server spawns.
 ///
 /// Runs inside `start`, while the lifecycle is in its starting state, so
 /// a concurrent stop waits for migration to finish instead of exiting
 /// mid-migration. The production adapter delegates to
-/// [`migrate_database`], which never returns an error: fatal failures
-/// panic via setup dialogs (connect and the post-migration close; the
-/// pending-check close is best-effort), matching prior behavior, while
-/// a failed migration run only warns and returns normally, after which
-/// `start` still spawns. A panic unwinds `start`,
-/// whose starting guard releases the claim so stop can proceed.
+/// [`migrate_database`], which keeps today's split at a typed seam:
+/// connect, post-migration close, and backup-directory failures are
+/// fatal and return [`crate::init::FatalMigrationError`] (the pending-
+/// check close stays best-effort inside), while a failed migration run
+/// only warns and returns normally, after which `start` still spawns.
+/// The cold caller maps a fatal error back to the historical panic
+/// dialog; hot callers receive the typed error instead of a panic.
 pub(crate) trait MigrationPort: Send + Sync {
-    fn migrate<'a>(&'a self, config: &'a Config, paths: &'a RuntimePaths) -> PortFuture<'a>;
+    fn migrate<'a>(
+        &'a self,
+        config: &'a Config,
+        paths: &'a RuntimePaths,
+    ) -> MigrationFuture<'a>;
 }
 
 pub(crate) struct ProductionMigrationPort;
 
 impl MigrationPort for ProductionMigrationPort {
-    fn migrate<'a>(&'a self, config: &'a Config, paths: &'a RuntimePaths) -> PortFuture<'a> {
+    fn migrate<'a>(
+        &'a self,
+        config: &'a Config,
+        paths: &'a RuntimePaths,
+    ) -> MigrationFuture<'a> {
         Box::pin(async move { migrate_database(config, paths).await })
     }
 }
@@ -190,7 +209,7 @@ impl ProcessPort for ProductionProcessPort {
                         "unable to initialize system information: {e}. \
                          Unable to terminate pid {pid}"
                     );
-                    return TerminationOutcome::Refused;
+                    return TerminationOutcome::IdentityUnverifiable;
                 }
             };
             let mut kill_sent = false;
@@ -212,34 +231,42 @@ impl ProcessPort for ProductionProcessPort {
                         ProcessStatus::Zombie | ProcessStatus::Dead => {
                             return TerminationOutcome::Exited;
                         }
-                        _ if !process_matches(
+                        _ => match process_matches(
                             process,
                             &identity,
                             expected_binary_.as_deref(),
-                        ) =>
-                        {
+                        ) {
                             // A mismatch after a sent kill means the
                             // recorded process exited and its PID was
                             // recycled mid-poll; before any kill it
                             // means the live process is not ours.
-                            return if kill_sent {
-                                TerminationOutcome::Exited
-                            } else {
-                                TerminationOutcome::Refused
-                            };
-                        }
-                        _ => {
-                            matched_executable =
-                                process.exe().map(Path::to_path_buf).or(matched_executable);
-                            if !kill_sent {
-                                if process.kill() {
-                                    kill_sent = true;
-                                } else if !kill_failure_warned {
-                                    kill_failure_warned = true;
-                                    warn!("unable to kill pid {pid}");
+                            ProcessMatch::VerifiedMismatch => {
+                                return if kill_sent {
+                                    TerminationOutcome::Exited
+                                } else {
+                                    TerminationOutcome::VerifiedOtherProcess
+                                };
+                            }
+                            ProcessMatch::Unverifiable => {
+                                return if kill_sent {
+                                    TerminationOutcome::Exited
+                                } else {
+                                    TerminationOutcome::IdentityUnverifiable
+                                };
+                            }
+                            ProcessMatch::Matched => {
+                                matched_executable =
+                                    process.exe().map(Path::to_path_buf).or(matched_executable);
+                                if !kill_sent {
+                                    if process.kill() {
+                                        kill_sent = true;
+                                    } else if !kill_failure_warned {
+                                        kill_failure_warned = true;
+                                        warn!("unable to kill pid {pid}");
+                                    }
                                 }
                             }
-                        }
+                        },
                     },
                 }
                 // The timeout is judged only after a fresh snapshot:
@@ -267,24 +294,56 @@ fn capture_start_time(pid: u32) -> Option<u64> {
         .filter(|start_time| *start_time > 0)
 }
 
+/// How a live process compares to a recorded identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProcessMatch {
+    /// The live process is the recorded process.
+    Matched,
+    /// The live process is verifiably a different process: a
+    /// recorded start time differs, or a readable executable is
+    /// neither the Memos binary nor the expected binary.
+    VerifiedMismatch,
+    /// Ownership could not be inspected: a legacy record whose
+    /// live executable could not be read.
+    Unverifiable,
+}
+
 /// Whether a live process is the process a recorded identity refers
 /// to. With a recorded start time, the live start time must match
 /// exactly. Without one (legacy PID file), the live executable must
 /// be the Memos server binary or match the expected binary from the
 /// previous run's settings, which covers custom `binary_path` names;
-/// an unreadable executable never matches.
+/// an unreadable executable is unverifiable rather than a mismatch.
 fn process_matches(
     process: &sysinfo::Process,
     identity: &ProcessIdentity,
     expected_binary: Option<&Path>,
-) -> bool {
+) -> ProcessMatch {
     match identity.start_time {
-        Some(start_time) => process.start_time() == start_time,
-        None => process.exe().is_some_and(|exe| {
-            is_memos_executable(exe)
-                || expected_binary
-                    .is_some_and(|expected| executable_matches_expected(exe, expected))
-        }),
+        Some(start_time) => {
+            // A live start time of 0 is sysinfo's "unknown" (see
+            // `capture_start_time`): unverifiable, not a mismatch.
+            if process.start_time() == start_time {
+                ProcessMatch::Matched
+            } else if process.start_time() == 0 {
+                ProcessMatch::Unverifiable
+            } else {
+                ProcessMatch::VerifiedMismatch
+            }
+        }
+        None => match process.exe() {
+            None => ProcessMatch::Unverifiable,
+            Some(exe) => {
+                if is_memos_executable(exe)
+                    || expected_binary
+                        .is_some_and(|expected| executable_matches_expected(exe, expected))
+                {
+                    ProcessMatch::Matched
+                } else {
+                    ProcessMatch::VerifiedMismatch
+                }
+            }
+        },
     }
 }
 

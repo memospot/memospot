@@ -103,7 +103,7 @@ async fn terminate_pid_skips_process_with_different_identity() {
     let _ = child.wait();
     assert_eq!(
         result.expect("mismatched identity should return promptly"),
-        TerminationOutcome::Refused
+        TerminationOutcome::VerifiedOtherProcess
     );
     assert!(still_running, "unrelated process must not be killed");
 }
@@ -131,7 +131,7 @@ async fn terminate_pid_without_recorded_identity_skips_unrelated_process() {
     let _ = child.wait();
     assert_eq!(
         result.expect("legacy identity should return promptly"),
-        TerminationOutcome::Refused
+        TerminationOutcome::VerifiedOtherProcess
     );
     assert!(still_running, "unrelated process must not be killed");
 }
@@ -253,7 +253,7 @@ async fn terminate_pid_without_recorded_identity_skips_other_memos_prefixed_proc
     let _ = child.wait();
     assert_eq!(
         result.expect("legacy identity should return promptly"),
-        TerminationOutcome::Refused
+        TerminationOutcome::VerifiedOtherProcess
     );
     assert!(still_running, "unrelated process must not be killed");
 }
@@ -316,7 +316,7 @@ async fn terminate_pid_without_recorded_identity_skips_same_named_process_elsewh
     let _ = child.wait();
     assert_eq!(
         result.expect("legacy identity should return promptly"),
-        TerminationOutcome::Refused
+        TerminationOutcome::VerifiedOtherProcess
     );
     assert!(still_running, "unrelated process must not be killed");
 }
@@ -346,7 +346,7 @@ async fn terminate_pid_without_recorded_identity_skips_process_outside_expected_
     let _ = child.wait();
     assert_eq!(
         result.expect("legacy identity should return promptly"),
-        TerminationOutcome::Refused
+        TerminationOutcome::VerifiedOtherProcess
     );
     assert!(still_running, "unrelated process must not be killed");
 }

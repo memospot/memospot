@@ -39,8 +39,8 @@ pub(crate) fn app_state(store: &ConfigStore, memospot_data: &Path) -> AppState {
         memos: Memos::default(),
     };
     AppState::new(
-        runtime.clone(),
-        ManagedMemosServer::system(memospot_data.to_path_buf()).bind(runtime),
+        ManagedMemosServer::system(memospot_data.to_path_buf())
+            .bind(std::sync::Arc::new(std::sync::RwLock::new(runtime))),
         store.clone(),
     )
 }

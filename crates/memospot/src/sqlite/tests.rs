@@ -108,3 +108,59 @@ async fn get_database_connection_opens_existing_file_with_special_name() {
 
     conn.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn checkpoint_verified_truncates_wal_into_main_database() {
+    // GIVEN a WAL-mode database with a committed row still in its WAL
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("memos_prod.db");
+    tokio::fs::write(&db, b"").await.expect("write db");
+    let conn = get_database_connection(&db).await.expect("connect");
+    conn.execute_unprepared("PRAGMA journal_mode=WAL;")
+        .await
+        .expect("wal mode");
+    conn.execute_unprepared("CREATE TABLE memo (id INTEGER PRIMARY KEY, body TEXT);")
+        .await
+        .expect("create table");
+    conn.execute_unprepared("INSERT INTO memo (body) VALUES ('checkpointed');")
+        .await
+        .expect("insert row");
+    conn.close().await.expect("close");
+
+    // WHEN the verifying checkpoint runs
+    checkpoint_verified(&db).await.expect("verified checkpoint");
+
+    // THEN the WAL is absent or empty and the row reads from the main file
+    let wal = db.with_extension("db-wal");
+    assert!(
+        std::fs::metadata(&wal)
+            .map(|m| m.len() == 0)
+            .unwrap_or(true)
+    );
+    let conn = get_database_connection(&db).await.expect("reconnect");
+    let row = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT body FROM memo WHERE id = 1",
+        ))
+        .await
+        .expect("query row")
+        .expect("row present");
+    let body: String = row.try_get("", "body").expect("body column");
+    assert_eq!(body, "checkpointed");
+    conn.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn checkpoint_verified_rejects_missing_database() {
+    // GIVEN a database path that does not exist
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("absent.db");
+
+    // WHEN the verifying checkpoint runs
+    let result = checkpoint_verified(&db).await;
+
+    // THEN it fails and creates no database file as a side effect
+    assert!(result.is_err());
+    assert!(!db.exists());
+}
