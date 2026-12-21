@@ -96,12 +96,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Не удалось записать файл конфигурации журнала:
     { $file }
-panic-orphaned-server-unterminable = Сервер Memos из предыдущего запуска всё ещё работает и не может быть остановлен!
+panic-orphaned-server-unterminable =
+    Сервер Memos из предыдущего запуска всё ещё работает и не может быть остановлен!
     Порт: { $port }
     PID: { $pid }
     Исполняемый файл: { $executable }
     Конфигурация: { $config }
-
+    
     Остановите этот процесс вручную и перезапустите Memospot.
     Запуск второго сервера с той же базой данных был предотвращён.
 panic-portpicker-error = Не удалось найти свободный порт для привязки Memos!
@@ -142,10 +143,11 @@ warn-failed-to-backup-database =
     Не удалось создать резервную копию базы данных:
     
     { $error }
-warn-unmanaged-memos-responder = На предыдущем порту уже работает сервер Memos!
+warn-unmanaged-memos-responder =
+    На предыдущем порту уже работает сервер Memos!
     Предыдущий порт: { $prev_port }
     Новый порт: { $new_port }
-
+    
     Memospot будет использовать новый порт.
     Если другой сервер использует эту же базу данных, остановите его; иначе обновите клиенты, привязанные к старому порту.
 windowmenu = &Окно
