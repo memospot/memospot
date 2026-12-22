@@ -55,6 +55,20 @@
   },
   "overrides": [
     {
+      // Document-start polyfill: theme-carry cookie writes must
+      // land synchronously before first paint; the Cookie Store
+      // API is asynchronous. Values are allowlisted themes with
+      // fixed attributes, encoded at the write site.
+      "includes": ["crates/memospot/src/polyfills/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noDocumentCookie": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["**/*.svelte"],
       "linter": {
         "rules": {
