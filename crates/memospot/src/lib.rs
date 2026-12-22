@@ -1,3 +1,4 @@
+mod backup_manager;
 mod cmd;
 #[cfg(target_os = "linux")]
 mod drop_files;
@@ -28,6 +29,7 @@ mod startup;
 mod updater;
 mod user_path;
 mod webview;
+mod whole_server;
 mod window;
 mod window_ext;
 mod window_state;
@@ -285,46 +287,27 @@ pub fn run() {
             });
     }
 
-    if app_state
+    // Captured for the setup spawn below: the managed start
+    // runs only in the surviving instance (after single-instance
+    // arbitration in setup), sequenced after the backup
+    // temporary sweep so the sweep can never unlink a temp this
+    // process is writing, and a second instance's resolve can
+    // never unlink the surviving instance's temp either.
+    let managed_memos_server_ = app_state.managed_memos_server.clone();
+    let current_ = app_state.config.snapshot().current;
+    let start_server_status_ = app_state.server_status.clone();
+    let memos_bin = app_state
+        .runtime_snapshot()
+        .paths
+        .memos_bin
+        .to_string_lossy()
+        .into_owned();
+    let start_managed_server = app_state
         .runtime_snapshot()
         .active_server
         .target
         .is_managed()
-        && !recovery_required_plan
-    {
-        let managed_memos_server_ = app_state.managed_memos_server.clone();
-        let current_ = app_state.config.snapshot().current;
-        let server_status_ = app_state.server_status.clone();
-        let memos_bin = app_state
-            .runtime_snapshot()
-            .paths
-            .memos_bin
-            .to_string_lossy()
-            .into_owned();
-        // Start migrates the database before spawning, under the same
-        // starting state shutdown waits on (see `BoundManagedMemosServer::start`).
-        // A fatal migration failure keeps today's cold-start
-        // behavior: the historical panic dialog, not a recorded
-        // spawn failure. Spawn exhaustion records the failure the
-        // loader reads.
-        async_runtime::spawn(async move {
-            if let Err(error) = managed_memos_server_.start(&current_).await {
-                match error {
-                    crate::managed_server::StartError::Migration(fatal) => {
-                        fatal.panic_dialog();
-                    }
-                    crate::managed_server::StartError::Spawn(error) => {
-                        let error = format!("{error:#}");
-                        warn!("failed to spawn Memos server: {error}");
-                        server_status_.record_spawn_failure(ServerSpawnFailure {
-                            path: memos_bin,
-                            error,
-                        });
-                    }
-                }
-            }
-        });
-    }
+        && !recovery_required_plan;
 
     // Allowing plain `http` for remote URLs is not desirable, but only macOS restricts it.
     // This is used to keep the behavior consistent across platforms.
@@ -394,6 +377,14 @@ pub fn run() {
             server_updater::commands::recover_server_updater,
             server_updater::commands::set_server_updater_source,
             server_updater::commands::set_server_updater_glob,
+            backup_manager::commands::open_backup_manager,
+            backup_manager::commands::get_backup_manager_state,
+            backup_manager::commands::list_backups,
+            backup_manager::commands::verify_backup,
+            backup_manager::commands::create_backup,
+            backup_manager::commands::restore_backup,
+            backup_manager::commands::delete_backup,
+            backup_manager::commands::cancel_backup_operation,
             cmd::path_exists,
             cmd::zoom_in,
             cmd::zoom_out,
@@ -461,6 +452,10 @@ pub fn run() {
             // instance's startup resolve.
             {
                 let paths = crate::server_updater::updater_paths(&journal_data_dir);
+                let backups_dir = crate::whole_server::backups_dir_for(
+                    &app_handle.state::<AppState>(),
+                    &journal_data_dir,
+                );
                 let auto_clear =
                     matches!(updater_journal, startup::UpdaterJournalPlan::AutoClear);
                 tauri::async_runtime::spawn(async move {
@@ -471,6 +466,39 @@ pub fn run() {
                     // no journal, so the sweep is unconditional;
                     // only the auto-clear deletion is conditional.
                     crate::server_updater::journal::sweep_staging(&paths).await;
+                    // Incomplete backup temporaries from a kill
+                    // mid-creation likewise leave no journal. The
+                    // managed start below writes its pre-migration
+                    // temp through the same name, so it runs only
+                    // after this sweep completes.
+                    crate::paired_backup::sweep_backup_temporaries(&backups_dir).await;
+                    if start_managed_server {
+                        // Start migrates the database before
+                        // spawning, under the same starting state
+                        // shutdown waits on (see
+                        // `BoundManagedMemosServer::start`). A fatal
+                        // migration failure keeps the historical
+                        // panic dialog, not a recorded spawn
+                        // failure. Spawn exhaustion records the
+                        // failure the loader reads.
+                        if let Err(error) = managed_memos_server_.start(&current_).await {
+                            match error {
+                                crate::managed_server::StartError::Migration(fatal) => {
+                                    fatal.panic_dialog();
+                                }
+                                crate::managed_server::StartError::Spawn(error) => {
+                                    let error = format!("{error:#}");
+                                    warn!("failed to spawn Memos server: {error}");
+                                    start_server_status_.record_spawn_failure(
+                                        ServerSpawnFailure {
+                                            path: memos_bin,
+                                            error,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                 });
             }
 

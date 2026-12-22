@@ -34,6 +34,8 @@ pub enum Window {
     Settings,
     #[strum(serialize = "server-updater")]
     ServerUpdater,
+    #[strum(serialize = "backup-manager")]
+    BackupManager,
 }
 
 impl Window {
@@ -184,6 +186,57 @@ pub fn open_server_updater_window<R: Runtime>(app: AppHandle<R>) {
         .menu(empty_menu);
 
         build_window(new_window, "server-updater");
+    });
+}
+
+/// Open the backup-manager window, showing and focusing it if
+/// it already exists (close hides it instead of destroying it,
+/// so the backend operation keeps running while hidden).
+///
+/// Fire-and-forget like [`open_server_updater_window`]: build
+/// failures are logged at this seam.
+pub fn open_backup_manager_window<R: Runtime>(app: AppHandle<R>) {
+    if let Some(existing) = app.get_webview_window(Window::BackupManager.into()) {
+        // The window only ever hides (never destroys) on close,
+        // so an existing window whose show/focus fails cannot be
+        // replaced by a fresh build under the same label.
+        if existing.show().is_ok() && existing.set_focus().is_ok() {
+            return;
+        }
+        error!("failed to show existing backup-manager window");
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let empty_menu = match crate::menu::build_empty(&app) {
+            Ok(menu) => menu,
+            Err(e) => {
+                error!("failed to build empty menu for backup-manager window: {e}");
+                match tauri::menu::Menu::with_items(&app, &[]) {
+                    Ok(menu) => menu,
+                    Err(e) => {
+                        error!("failed to build fallback empty menu: {e}");
+                        return;
+                    }
+                }
+            }
+        };
+        let new_window = WebviewWindowBuilder::new(
+            &app,
+            Window::BackupManager.to_string(),
+            WebviewUrl::App(Route::BackupManager.into()),
+        )
+        .title(crate::fl!("window-backup-manager"))
+        .center()
+        .min_inner_size(720.0, 520.0)
+        .inner_size(900.0, 640.0)
+        .auto_resize()
+        .disable_drag_drop_handler()
+        .zoom_hotkeys_enabled(true)
+        .visible(cfg!(debug_assertions))
+        .focused(true)
+        .menu(empty_menu);
+
+        build_window(new_window, "backup-manager");
     });
 }
 

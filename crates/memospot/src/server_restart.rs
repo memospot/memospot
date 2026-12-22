@@ -654,7 +654,10 @@ pub(crate) enum Reconnect {
 }
 
 pub(crate) fn reconnect_decision(label: &str, current_url: &Url, new_url: &Url) -> Reconnect {
-    if label == Window::Settings.as_str() || label == Window::ServerUpdater.as_str() {
+    if label == Window::Settings.as_str()
+        || label == Window::ServerUpdater.as_str()
+        || label == Window::BackupManager.as_str()
+    {
         return Reconnect::Skip;
     }
     if current_url.path() == Route::Loader.text() || current_url.origin() == new_url.origin() {

@@ -19,6 +19,7 @@ import {
     confirmServerUpdaterUnverified,
     getServerUpdaterState,
     listServerUpdaterReleases,
+    openBackupManager,
     recoverServerUpdater,
     resolveServerUpdaterAsset,
     rollbackServerUpdater,
@@ -479,6 +480,13 @@ const rollbackDisabled = $derived(
       {#if updaterState.current.demoMode}
         <p class="mt-1 text-sm">{m.serverUpdaterDemoMode()}</p>
       {/if}
+      <Button
+        class="mt-2"
+        variant="secondary"
+        onclick={() => openBackupManager().catch((err) => (actionError = String(err)))}
+      >
+        {m.backupManagerManageShort()}
+      </Button>
     {:else}
       <p class="mt-1 text-sm">…</p>
     {/if}

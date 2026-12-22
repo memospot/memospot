@@ -2,7 +2,7 @@
 //! GitHub port, a scripted budgeted-ready port, and app-state
 //! builders over the managed-server fake process harness.
 
-use super::commit::{BudgetedReadyPort, OperationPorts};
+use super::commit::OperationPorts;
 use super::github::{
     AssetInfo, CancelFn, GitHubError, GitHubFuture, GitHubPort, ProgressFn, ReleaseInfo,
 };
@@ -12,6 +12,7 @@ use crate::paired_backup::hash_file;
 use crate::readiness::ReadyError;
 use crate::runtime_config::{AppState, ConfigStore};
 use crate::server_status::ServerStatus;
+use crate::whole_server::{BudgetedReadyPort, WholeServerPorts};
 use async_zip::base::write::ZipFileWriter;
 use async_zip::tokio::write::ZipFileWriter as TokioZipFileWriter;
 use async_zip::{Compression, ZipEntryBuilder};
@@ -143,12 +144,17 @@ impl GitHubPort for FakeGitHub {
 /// Scripted budgeted-ready outcomes, consumed in order.
 pub(crate) struct FakeBudgetedReady {
     results: Mutex<VecDeque<Result<String, ReadyError>>>,
+    /// Invoked synchronously inside the gate, before the
+    /// scripted outcome returns: deterministic cancel signalling
+    /// without spawning the operation under test.
+    pub(crate) on_ready: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakeBudgetedReady {
     pub(crate) fn new(results: Vec<Result<String, ReadyError>>) -> Self {
         Self {
             results: Mutex::new(results.into()),
+            on_ready: Mutex::new(None),
         }
     }
 }
@@ -164,6 +170,10 @@ impl BudgetedReadyPort<tauri::test::MockRuntime> for FakeBudgetedReady {
         _update_menu: bool,
         _shutting_down: &'a std::sync::atomic::AtomicBool,
     ) -> Pin<Box<dyn Future<Output = Result<String, ReadyError>> + Send + 'a>> {
+        let on_ready = self.on_ready.lock().expect("on_ready lock").clone();
+        if let Some(callback) = on_ready {
+            callback();
+        }
         let result = self
             .results
             .lock()
@@ -182,9 +192,11 @@ pub(crate) fn test_ports(
 ) -> OperationPorts<tauri::test::MockRuntime> {
     OperationPorts {
         github,
-        ready,
-        probe_port,
-        is_debug: false,
+        whole: WholeServerPorts {
+            ready,
+            probe_port,
+            is_debug: false,
+        },
     }
 }
 

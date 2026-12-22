@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount } from "svelte";
 import { toast } from "svelte-sonner";
+import { Button } from "#lib/components/ui/button";
 import { Setting, SettingToggle } from "#lib/components/ui/setting/index";
 import { Switch } from "#lib/components/ui/switch/index";
 import { envFromKV, envToKV } from "#lib/environmentVariables";
@@ -12,7 +13,7 @@ import {
     type SectionActionsProps,
     useSectionActions
 } from "#lib/settingsUi.svelte";
-import { normalizeRemoteUrl, pingMemos } from "#lib/tauri";
+import { normalizeRemoteUrl, openBackupManager, pingMemos } from "#lib/tauri";
 import type { Config } from "#lib/types/gen/Config";
 
 let { onActionsChange }: SectionActionsProps = $props();
@@ -228,7 +229,15 @@ useSectionActions(
     searchId="memospot-backups"
     searchKeywords={keywordsFromLocale(m.settingsMemospotBackupsSearchKeywords)}
   >
-    <Switch bind:checked={section.input.backupsEnabled} />
+    <div class="flex items-center gap-2">
+      <Switch bind:checked={section.input.backupsEnabled} />
+      <Button
+        variant="secondary"
+        onclick={() => openBackupManager().catch((err) => toast.error(String(err)))}
+      >
+        {m.backupManagerManage()}
+      </Button>
+    </div>
   </Setting>
 
   <Setting

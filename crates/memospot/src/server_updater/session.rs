@@ -138,6 +138,26 @@ impl Default for ServerUpdaterSession {
     }
 }
 
+impl crate::whole_server::OperationSession for ServerUpdaterSession {
+    fn is_cancelled(&self) -> bool {
+        ServerUpdaterSession::is_cancelled(self)
+    }
+
+    fn log(&self, line: String) {
+        ServerUpdaterSession::log(self, line);
+    }
+
+    fn set_leg_phase(&self, phase: crate::whole_server::LegPhase) {
+        self.set_phase(match phase {
+            crate::whole_server::LegPhase::Stopping => OperationPhase::Stopping,
+            crate::whole_server::LegPhase::BackingUp => OperationPhase::BackingUp,
+            crate::whole_server::LegPhase::RollingBack => OperationPhase::RollingBack,
+            crate::whole_server::LegPhase::Starting => OperationPhase::Starting,
+            crate::whole_server::LegPhase::HealthChecking => OperationPhase::HealthChecking,
+        });
+    }
+}
+
 impl ServerUpdaterSession {
     pub(crate) fn new() -> Self {
         Self {

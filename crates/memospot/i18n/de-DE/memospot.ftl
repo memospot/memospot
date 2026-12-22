@@ -6,6 +6,7 @@ appmenu-open-in-browser = Im Browser… &öffnen
 appmenu-quit = &Beenden
 appmenu-settings = &Einstellungen
 appmenu-update-memos-server = &Memos-Server aktualisieren…
+window-backup-manager = Sicherungen verwalten…
 dialog-generic-error = Fehler
 dialog-generic-info = Informationen
 dialog-update-check-failed =

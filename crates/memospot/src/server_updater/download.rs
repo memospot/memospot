@@ -149,7 +149,7 @@ async fn prepare_inner(
 ) -> Result<StagedInstall, PrepareError> {
     let needed = asset
         .size
-        .saturating_add(archive::extraction_cap(asset.size));
+        .saturating_add(crate::zip::extraction_cap(asset.size));
     if let Some(available) = free_space_at(staging_dir)
         && available < needed
     {

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Run the managed local Memos server, keep it clean across restarts, gate loading on API readiness, and update the server binary in place from the built-in updater screen with paired backups and journal crash recovery.
+Run the managed local Memos server, keep it clean across restarts, gate loading on API readiness, update the server binary in place from the built-in updater screen with paired backups and journal crash recovery, and manage paired and database-only backups from a dedicated backup manager screen.
 
 ## Requirements
 
@@ -422,8 +422,19 @@ An install journal SHALL record each commit phase durably before the mutation it
 #### Scenario: Operations stay refused until recovery completes
 
 - **WHEN** recovery is required
-- **THEN** install, manual rollback, and hot restart (see Hot Restart of the Managed Server) are refused with the reason stated
-- **AND** only the recovery retry proceeds
+- **THEN** install, manual rollback, hot restart (see Hot Restart of the Managed Server), backup creation, backup restore, and backup deletion are refused with the reason stated
+- **AND** backup listing and per-entry verification remain available
+- **AND** only the recovery retry proceeds among server-mutating operations
+
+#### Scenario: Crash mid-restore falls back to the safety backup
+
+- **WHEN** the app is killed during a backup-manager restore and the journal's target backup no longer verifies
+- **THEN** the recovery retry restores the safety backup recorded in the journal instead of staying recovery-required on the target
+
+#### Scenario: Both restore pairs unusable stays in recovery-required
+
+- **WHEN** neither the journal's target backup nor its safety backup verifies
+- **THEN** recovery refuses naming both backups and their failures, no journal is rewritten, and recovery-required remains until the artifacts are repaired or replaced
 
 #### Scenario: Unverifiable newest backup is skipped without binding
 
@@ -449,3 +460,174 @@ Selecting a prerelease, installing an older version than the running one, or jum
 
 - **WHEN** the selected release crosses a major/minor boundary from the running version
 - **THEN** a confirmation naming both versions is required before anything downloads
+
+### Requirement: Backup Manager Listing and Verification
+
+The system SHALL present paired backups and pre-migration database backups in one newest-first list, including entries that cannot be restored, and SHALL verify an individual backup on request without stopping the server.
+
+#### Scenario: Paired backups list with their detail
+
+- **WHEN** the user opens the backup manager
+- **THEN** each paired backup shows its creation time, the versions it spans, its database mode, and its size
+
+#### Scenario: Corrupt paired entries surface with their reason
+
+- **WHEN** a paired backup's manifest is missing or unreadable
+- **THEN** it still appears in the list as a corrupt, unrestorable entry naming the reason
+
+#### Scenario: Newer-format backups list as unrestorable
+
+- **WHEN** a paired backup was written in a backup format newer than this app supports
+- **THEN** it appears as unrestorable with that reason stated
+
+#### Scenario: Pre-migration backups list beside paired ones
+
+- **WHEN** pre-migration database backups exist in the backups directory
+- **THEN** they appear in the same newest-first list with their timestamp and size
+
+#### Scenario: Incomplete backups never appear
+
+- **WHEN** a backup creation was interrupted before it completed
+- **THEN** no entry for it appears in the list
+
+#### Scenario: Verification reports one entry without stopping the server
+
+- **WHEN** the user verifies a paired backup or a pre-migration archive
+- **THEN** the result reports that entry's hash or archive integrity and the running server keeps serving untouched
+- **AND** a later restore still re-verifies, so damage introduced after verification refuses that restore
+
+#### Scenario: Listing and verification work in remote mode
+
+- **WHEN** a remote server is configured
+- **THEN** the backup list and per-entry verification remain available while creation, restore, and deletion state their refusal
+
+### Requirement: Manual Paired Backup Creation
+
+The system SHALL let the user create a paired backup of the current database, binary, and stored version on demand, without restarting Memospot.
+
+#### Scenario: Creating from a running server restarts it afterwards
+
+- **WHEN** the user creates a backup while the managed server is running
+- **THEN** a restorable paired backup of the current pair exists afterwards and the server is serving the same version and data again
+
+#### Scenario: Creating from a stopped server leaves it stopped
+
+- **WHEN** the user creates a backup while no managed server is running
+- **THEN** the paired backup exists afterwards and no managed server is running
+
+#### Scenario: Cancelling after the stop still finishes the backup
+
+- **WHEN** the user cancels a creation after the server has stopped for it
+- **THEN** the backup still completes and a previously running server serves again afterwards
+
+#### Scenario: Creation refused with a stated reason
+
+- **WHEN** a remote server is configured, recovery is required (see Journal Crash Recovery), or another server operation is already running
+- **THEN** creation is refused naming the reason and no backup appears
+
+#### Scenario: Creation in demo mode keeps the backup file
+
+- **WHEN** the user creates a backup in demo mode
+- **THEN** the backup file persists on disk for later use subject to the restore drift gate, while the demo database itself is removed at the next demo start
+
+### Requirement: Undoable Paired Restore
+
+The system SHALL restore a chosen paired backup (exact binary, database, and dist tree) only after explicit confirmation, and SHALL first capture a safety paired backup of the current state so the restore can be undone.
+
+#### Scenario: Confirmed restore serves the exact pair
+
+- **WHEN** the user confirms restoring a paired backup
+- **THEN** the server serves that backup's version and database, data written after the backup was taken is gone, and the safety backup of the pre-restore state appears in the list
+
+#### Scenario: The safety backup undoes a restore
+
+- **WHEN** the user restores the safety backup taken by an earlier restore
+- **THEN** the pre-restore version and database serve again
+
+#### Scenario: Restore refusals happen before anything stops
+
+- **WHEN** the backup's recorded database path differs from the current database path, a custom binary path is configured, recovery is required (see Journal Crash Recovery), another server operation is running, or the target backup fails verification
+- **THEN** the restore is refused before the server stops, naming the reason (and both paths on drift), and the running server keeps serving the current data untouched
+
+#### Scenario: Confirmation states what will be lost
+
+- **WHEN** the user is asked to confirm a paired restore
+- **THEN** the confirmation names the backup's versions and timestamp and states that data written after the backup was taken will be lost
+
+#### Scenario: Demo paired restore applies only the binary tier
+
+- **WHEN** the user confirms a paired restore in demo mode
+- **THEN** the confirmation states that the restored database is removed by the demo purge at start so only the restored binary tier applies, and the server afterwards serves demo data on the restored binary's version
+
+#### Scenario: Failed start returns to the safety pair
+
+- **WHEN** the restored server fails to become ready after a paired restore
+- **THEN** the safety pair is restored and serving and the outcome reports the safety backup
+
+#### Scenario: Cancelling a restore after the stop returns to safety
+
+- **WHEN** the user cancels a paired restore after the server has stopped but before the target pair is installed
+- **THEN** the safety backup is taken, the journal is deleted when one was written, and the previous state is serving again when a server was running before
+
+#### Scenario: Cancelling during restore or health check funnels to safety
+
+- **WHEN** the user cancels a paired restore while the target pair is being installed or its server is being health-checked
+- **THEN** the operation ends with the safety pair restored and serving
+
+### Requirement: Database-Only Restore
+
+The system SHALL restore a pre-migration archive's database set (main file plus its WAL when present) without changing the server binary, under the same pre-stop refusal discipline as paired restore (see Undoable Paired Restore) except that no source-path drift check is possible. Database-only restore SHALL be refused in demo mode.
+
+#### Scenario: Validated database set installs alone
+
+- **WHEN** the user confirms restoring a pre-migration backup whose archive holds one database file and its same-stem WAL and SHM siblings
+- **THEN** the server afterwards serves that database (including data carried only in the backup's WAL), the binary version is unchanged, and a safety backup of the pre-restore state exists
+
+#### Scenario: Stale sidecars never replay over the restored database
+
+- **WHEN** a database-only restore succeeds and the backup carried no WAL
+- **THEN** the previous WAL and SHM are gone and data that existed only in them does not reappear after the restart
+
+#### Scenario: Archive shape and integrity gates abort untouched
+
+- **WHEN** a pre-migration archive holds entries other than one same-stem database set, or its database fails sequential integrity checking
+- **THEN** the restore is refused before the server stops and the current database is byte-identical afterwards
+
+#### Scenario: Demo mode refuses database-only restore
+
+- **WHEN** the user attempts a database-only restore in demo mode
+- **THEN** the restore is refused with that reason stated and the demo database is untouched
+
+#### Scenario: Mode mismatch warns in the confirmation
+
+- **WHEN** the archive's database file mode differs from the current database mode
+- **THEN** the confirmation warns naming both database files, states that the restore is database-only, shows the current server version, and names the backup timestamp
+
+#### Scenario: Failure returns the full pre-restore state
+
+- **WHEN** the restored database fails to start or become ready
+- **THEN** the full safety pair is restored and serving through the same rollback path as a failed paired restore, and the outcome states that the binary was restored too, unlike a successful database-only restore
+
+### Requirement: Backup Deletion
+
+The system SHALL let the user delete paired, corrupt, and pre-migration backups after confirmation, and SHALL never delete a backup the install journal may still need.
+
+#### Scenario: Confirmed deletion removes the entry
+
+- **WHEN** the user confirms deletion
+- **THEN** the confirmation names the backup's kind, version or timestamp, and size, and afterwards the backup and its files are gone
+
+#### Scenario: Journal-referenced backups cannot be deleted
+
+- **WHEN** the install journal names a backup as its restore target or its safety pair
+- **THEN** deletion of that backup is refused naming the journal as the reason
+
+#### Scenario: Deletion refused while recovery is required or an operation runs
+
+- **WHEN** recovery is required (see Journal Crash Recovery), a remote server is configured, or a backup or server operation is already running
+- **THEN** every deletion is refused with the reason stated and no backup is removed
+
+#### Scenario: No automatic pruning
+
+- **WHEN** the app restarts or time passes with old backups present
+- **THEN** every backup remains listed until the user deletes it

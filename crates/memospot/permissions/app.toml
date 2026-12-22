@@ -128,6 +128,46 @@ description = "Enables the set_server_updater_glob command."
 commands.allow = ["set_server_updater_glob"]
 
 [[permission]]
+identifier = "allow-open-backup-manager"
+description = "Enables the open_backup_manager command."
+commands.allow = ["open_backup_manager"]
+
+[[permission]]
+identifier = "allow-get-backup-manager-state"
+description = "Enables the get_backup_manager_state command."
+commands.allow = ["get_backup_manager_state"]
+
+[[permission]]
+identifier = "allow-list-backups"
+description = "Enables the list_backups command."
+commands.allow = ["list_backups"]
+
+[[permission]]
+identifier = "allow-verify-backup"
+description = "Enables the verify_backup command."
+commands.allow = ["verify_backup"]
+
+[[permission]]
+identifier = "allow-create-backup"
+description = "Enables the create_backup command."
+commands.allow = ["create_backup"]
+
+[[permission]]
+identifier = "allow-restore-backup"
+description = "Enables the restore_backup command."
+commands.allow = ["restore_backup"]
+
+[[permission]]
+identifier = "allow-delete-backup"
+description = "Enables the delete_backup command."
+commands.allow = ["delete_backup"]
+
+[[permission]]
+identifier = "allow-cancel-backup-operation"
+description = "Enables the cancel_backup_operation command."
+commands.allow = ["cancel_backup_operation"]
+
+[[permission]]
 identifier = "allow-path-exists"
 description = "Enables the path_exists command."
 commands.allow = ["path_exists"]

@@ -18,10 +18,7 @@ pub(crate) use dto::{
     ReleaseListPage, ResolveAssetResult, ServerUpdaterPreferences, ServerUpdaterState,
 };
 
-use super::commit::{
-    OperationPorts, ProductionBudgetedReady, backups_dir_for, binary_path_is_set,
-    check_blockers, current_version,
-};
+use super::commit::{OperationPorts, check_blockers};
 use super::github::{ProductionGitHub, ReleaseInfo};
 use super::install::{InstallRequest, run_install};
 use super::journal::{JournalRead, UpdaterPaths, read_journal, updater_paths};
@@ -33,6 +30,10 @@ use crate::remote::ServerTarget;
 use crate::runtime_config::AppState;
 use crate::startup::binary_origin;
 use crate::user_path::is_executable_file;
+use crate::whole_server::{
+    ProductionBudgetedReady, WholeServerPorts, backups_dir_for, binary_path_is_set,
+    current_version,
+};
 use crate::window::Window;
 use config::Config;
 use log::warn;
@@ -201,9 +202,11 @@ fn spawn_operation<R: Runtime, Fut>(
                 tauri::async_runtime::block_on(async move {
                     let ports = OperationPorts {
                         github: std::sync::Arc::new(ProductionGitHub::new()),
-                        ready: std::sync::Arc::new(ProductionBudgetedReady),
-                        probe_port: std::sync::Arc::new(portpicker::find_free_port),
-                        is_debug: cfg!(debug_assertions),
+                        whole: WholeServerPorts {
+                            ready: std::sync::Arc::new(ProductionBudgetedReady),
+                            probe_port: std::sync::Arc::new(portpicker::find_free_port),
+                            is_debug: cfg!(debug_assertions),
+                        },
                     };
                     operation(app, state, ports).await;
                 });

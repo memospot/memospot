@@ -258,7 +258,12 @@ gen-bindings:
         "crates/memospot/src/runtime_config"
         "crates/memospot/src/remote.rs"
         "crates/memospot/src/server_updater"
+        "crates/memospot/src/backup_manager"
+        "crates/memospot/src/backup_manager.rs"
+        "crates/memospot/src/whole_server"
+        "crates/memospot/src/whole_server.rs"
         "crates/memospot/src/paired_backup.rs"
+        "crates/memospot/src/paired_backup"
     )
     for file in "${check_files[@]}"; do
         status=0

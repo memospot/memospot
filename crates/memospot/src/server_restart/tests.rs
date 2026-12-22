@@ -628,4 +628,15 @@ fn reconnect_decision_navigates_port_changes_and_skips_settings() {
         reconnect_decision("settings", &spa, &new_url),
         Reconnect::Skip
     );
+
+    // AND the server-updater and backup-manager windows are
+    // likewise left alone on the old origin
+    assert_eq!(
+        reconnect_decision("server-updater", &spa, &new_url),
+        Reconnect::Skip
+    );
+    assert_eq!(
+        reconnect_decision("backup-manager", &spa, &new_url),
+        Reconnect::Skip
+    );
 }

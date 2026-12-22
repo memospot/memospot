@@ -13,6 +13,8 @@ pub enum Route {
     Settings,
     #[strum(serialize = "/server-updater")]
     ServerUpdater,
+    #[strum(serialize = "/backup-manager")]
+    BackupManager,
 }
 impl Route {
     pub fn id(&self) -> u8 {

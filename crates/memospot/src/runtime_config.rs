@@ -154,6 +154,11 @@ pub struct AppState {
     /// rollback, and recovery operations mutate it; the updater
     /// window reads snapshots and `server-updater-state` events.
     pub server_updater: crate::server_updater::session::ServerUpdaterSession,
+    /// Backend-owned backup-manager session: create, restore,
+    /// verify, and delete operations mutate it; the
+    /// backup-manager window reads snapshots and
+    /// `backup-manager-state` events.
+    pub backup_manager: crate::backup_manager::session::BackupManagerSession,
     /// Set once shutdown begins. The updater waits observe it
     /// alongside the per-session cancel flag, and the readiness
     /// gate skips its blocking menu refresh while it is set.
@@ -191,6 +196,7 @@ impl AppState {
             server_operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             server_recovery_required: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             server_updater: crate::server_updater::session::ServerUpdaterSession::default(),
+            backup_manager: crate::backup_manager::session::BackupManagerSession::default(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -200,13 +206,14 @@ impl AppState {
         self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Mark shutdown begun and signal any active updater session
-    /// to cancel at its next boundary (waking download and
-    /// confirmation waits).
-    pub fn signal_updater_shutdown(&self) {
+    /// Mark shutdown begun and signal any active updater or
+    /// backup-manager session to cancel at its next boundary
+    /// (waking download and confirmation waits).
+    pub fn signal_sessions_shutdown(&self) {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.server_updater.signal_cancel();
+        self.backup_manager.signal_cancel();
     }
 
     /// Whether a journal recovery-required block currently refuses
@@ -243,9 +250,10 @@ impl AppState {
         *self.runtime.write().expect("runtime lock poisoned") = runtime;
     }
 
-    /// Signal updater cancellation, take the whole-server
-    /// operation lock, drain queued window state, persist the
-    /// configuration, then stop the managed server, in that order.
+    /// Signal updater and backup-manager cancellation, take
+    /// the whole-server operation lock, drain queued window
+    /// state, persist the configuration, then stop the managed
+    /// server, in that order.
     ///
     /// A persistence failure is returned after the server stop, so the
     /// failure never skips the stop. Callers own reporting: the exit
@@ -257,12 +265,12 @@ impl AppState {
     /// execution (unless a previous stop was interrupted, which a
     /// later stop re-runs).
     pub async fn shutdown(&self) -> Result<(), store::ConfigError> {
-        // Signal any active updater session first (waking
-        // download and confirmation waits), then take the
+        // Signal any active updater or backup-manager session
+        // first (waking download and confirmation waits), then take the
         // whole-server operation lock: commit-phase operations
         // finish their health-check/rollback under it before
         // persistence and stop run.
-        self.signal_updater_shutdown();
+        self.signal_sessions_shutdown();
         // Bounded wait: an operation wedged on a main-thread
         // dispatch must not freeze shutdown forever. On timeout
         // the stop below still coalesces onto its single
@@ -324,4 +332,7 @@ enum ExportTSBindings {
     ReleaseListPage(crate::server_updater::commands::ReleaseListPage),
     ResolveAssetResult(crate::server_updater::commands::ResolveAssetResult),
     SessionState(crate::server_updater::session::SessionState),
+    BackupManagerState(crate::backup_manager::dto::BackupManagerState),
+    BackupEntry(crate::backup_manager::dto::BackupEntry),
+    BackupManagerSessionState(crate::backup_manager::session::BackupManagerSessionState),
 }
