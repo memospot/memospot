@@ -17,6 +17,20 @@ fn restart_classification_marks_restart_required_settings() {
     after.memospot.window.reduce_animation = Some(true);
     assert!(!before.restart_required(&after));
 
+    // WHEN only server-updater preferences change THEN no restart
+    // is required: they apply live on the updater screen.
+    after = before.clone();
+    after.memospot.server_updater.source = Some("usememos/memos".to_string());
+    after.memospot.server_updater.globs.insert(
+        "usememos/memos".to_string(),
+        "memos_*_linux_*.tar.gz".to_string(),
+    );
+    assert!(!before.restart_required(&after));
+    // AND a preferences-only save never hot-restarts the server.
+    assert!(!Config::server_hot_restart_needed(
+        &before, &after, true, true
+    ));
+
     // WHEN server/process settings change THEN a restart is required.
     after.memos.port = Some(9999);
     assert!(before.restart_required(&after));

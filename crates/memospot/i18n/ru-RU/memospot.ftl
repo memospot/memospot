@@ -5,6 +5,7 @@ appmenu-check-for-updates = &Проверить наличие обновлен�
 appmenu-open-in-browser = &Открыть в браузере…
 appmenu-quit = &Выйти
 appmenu-settings = &Настройки
+appmenu-update-memos-server = &Обновить сервер Memos…
 dialog-generic-error = Ошибка
 dialog-generic-info = Информация
 dialog-update-check-failed =

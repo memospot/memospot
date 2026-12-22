@@ -25,6 +25,7 @@ memospot-build-internals = { path = "../memospot-build-internals" }
 # Local crates
 config = { path = "../config" }
 dialog = { path = "../dialog" }
+flate2 = { workspace = true }
 homedir = { path = "../homedir" }
 migration = { path = "../migration" }
 portpicker = { path = "../portpicker" }
@@ -56,8 +57,9 @@ sha2 = { workspace = true }
 strum = { workspace = true, features = ["derive", "phf"] }
 strum_macros = { workspace = true }
 sysinfo = { workspace = true }
+tar = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 tokio-util = { workspace = true }
 ts-rs = { workspace = true }
 url = { workspace = true, features = ["serde"] }

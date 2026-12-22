@@ -1,0 +1,172 @@
+import type { OperationPhase } from "./types/gen/OperationPhase";
+import type { SessionState } from "./types/gen/SessionState";
+
+const TERMINAL_PHASES: ReadonlySet<OperationPhase> = new Set([
+    "idle",
+    "succeeded",
+    "rolledBack",
+    "failed",
+    "cancelled",
+    "critical"
+]);
+
+export function isActivePhase(phase: OperationPhase | null | undefined): boolean {
+    return phase !== null && phase !== undefined && !TERMINAL_PHASES.has(phase);
+}
+
+/**
+ * Merge an incoming session snapshot into the current one.
+ * Revisions increase on every backend mutation, so a stale poll
+ * can never regress past a newer event (or vice versa).
+ */
+export function mergeSessionState(
+    current: SessionState | null,
+    incoming: SessionState
+): SessionState {
+    if (current === null) {
+        return incoming;
+    }
+    return Number(incoming.revision) >= Number(current.revision) ? incoming : current;
+}
+
+/** Determinate progress in percent, or null when no total is known yet. */
+export function progressPercent(state: SessionState | null): number | null {
+    if (state === null) {
+        return null;
+    }
+    const total = Number(state.totalBytes);
+    if (!(total > 0)) {
+        return null;
+    }
+    const received = Number(state.receivedBytes);
+    return Math.min(100, Math.max(0, (received / total) * 100));
+}
+
+export function formatBytes(value: number | bigint): string {
+    let bytes = Number(value);
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return "0 B";
+    }
+    const units = ["B", "KiB", "MiB", "GiB"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) {
+        bytes /= 1024;
+        unit += 1;
+    }
+    const rendered = unit === 0 ? String(Math.round(bytes)) : bytes.toFixed(1);
+    return `${rendered} ${units[unit]}`;
+}
+
+export function formatElapsed(milliseconds: number): string {
+    const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+export type ParsedVersionTag = {
+    major: number;
+    minor: number;
+    patch: number;
+};
+
+/** Parse the numeric core of a release tag (`v0.24.1`, `26.12.20-dev.x`). */
+export function parseVersionTag(tag: string): ParsedVersionTag | null {
+    const trimmed = tag.trim().replace(/^v(?=\d)/, "");
+    const core = trimmed.split(/[-+]/)[0];
+    const parts = core.split(".");
+    if (parts.length !== 3) {
+        return null;
+    }
+    const numbers = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+    if (numbers.some((part) => Number.isNaN(part))) {
+        return null;
+    }
+    const [major, minor, patch] = numbers as [number, number, number];
+    return { major, minor, patch };
+}
+
+/** Whether moving between two tags crosses a major/minor boundary. */
+export function isMajorMinorJump(currentTag: string, candidateTag: string): boolean {
+    const current = parseVersionTag(currentTag);
+    const candidate = parseVersionTag(candidateTag);
+    if (current === null || candidate === null) {
+        return false;
+    }
+    return current.major !== candidate.major || current.minor !== candidate.minor;
+}
+
+/** Funnel phases in display order, for the progress stepper. */
+export const PHASE_ORDER: readonly OperationPhase[] = [
+    "downloading",
+    "awaitingConfirmation",
+    "extracting",
+    "stopping",
+    "backingUp",
+    "swapping",
+    "starting",
+    "healthChecking",
+    "rollingBack",
+    "recovering"
+];
+
+/** Semver-ish tag comparison: -1/0/1, or null when either side is unparseable. */
+export function compareVersionTags(a: string, b: string): number | null {
+    const left = parseVersionTag(a);
+    const right = parseVersionTag(b);
+    if (left === null || right === null) {
+        return null;
+    }
+    for (const key of ["major", "minor", "patch"] as const) {
+        if (left[key] !== right[key]) {
+            return left[key] < right[key] ? -1 : 1;
+        }
+    }
+    const pre = (tag: string): string[] => {
+        const core =
+            tag
+                .trim()
+                .replace(/^v(?=\d)/, "")
+                .split("+")[0] ?? "";
+        const dash = core.indexOf("-");
+        return dash === -1 ? [] : core.slice(dash + 1).split(".");
+    };
+    const leftPre = pre(a);
+    const rightPre = pre(b);
+    if (leftPre.length === 0 && rightPre.length === 0) return 0;
+    if (leftPre.length === 0) return 1;
+    if (rightPre.length === 0) return -1;
+    const length = Math.min(leftPre.length, rightPre.length);
+    for (let index = 0; index < length; index += 1) {
+        const x = leftPre[index] ?? "";
+        const y = rightPre[index] ?? "";
+        if (x === y) continue;
+        const xNumeric = /^\d+$/.test(x);
+        const yNumeric = /^\d+$/.test(y);
+        if (xNumeric && yNumeric) {
+            return Number(x) < Number(y) ? -1 : 1;
+        }
+        if (xNumeric !== yNumeric) {
+            return xNumeric ? -1 : 1;
+        }
+        return x < y ? -1 : 1;
+    }
+    if (leftPre.length === rightPre.length) return 0;
+    return leftPre.length < rightPre.length ? -1 : 1;
+}
+
+/** Release relation recomputed locally so a version change mid-session cannot leave stale rows. */
+export function relationFor(
+    current: string | null | undefined,
+    candidate: string
+): "current" | "newer" | "older" | null {
+    if (current === null || current === undefined) {
+        return null;
+    }
+    const compared = compareVersionTags(current, candidate);
+    if (compared === null) {
+        return null;
+    }
+    if (compared === 0) return "current";
+    return compared < 0 ? "newer" : "older";
+}

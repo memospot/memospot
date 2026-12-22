@@ -59,6 +59,9 @@ pub(crate) trait EventEffects {
     fn set_zoom(&self, zoom: f64);
     /// Open the settings window, or focus the existing one.
     fn open_settings(&self);
+    /// Open the server-updater window, showing and focusing the
+    /// existing one when there is one.
+    fn open_server_updater(&self);
     /// Open a fresh clone of the main window with `title`.
     fn open_main_clone(&self, title: String);
     /// Open `url` in the default application.
@@ -216,6 +219,13 @@ pub(crate) fn dispatch_menu_event(
     let Some(action) = MainMenu::from_repr(event_id) else {
         bail!("unrecognized menu action for event id #{event_id}");
     };
+    // The updater entry also works from non-main windows (the
+    // macOS app menu is application-wide): it never needs the
+    // main window to exist.
+    if matches!(action, MainMenu::AppServerUpdater) {
+        effects.open_server_updater();
+        return Ok(());
+    }
     if !effects.has_main_window() {
         bail!("main window not found");
     }
@@ -328,6 +338,26 @@ pub(crate) fn dispatch_menu_event(
     Ok(())
 }
 
+/// What a close request does to the window named `label`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WindowCloseAction {
+    /// Close normally (destroy the window).
+    Normal,
+    /// Prevent the close and hide instead: the updater window's
+    /// backend operation outlives the window, and reopening
+    /// reattaches to its live state.
+    Hide,
+}
+
+/// Pure close policy: only the server-updater window hides.
+pub(crate) fn window_close_action(label: &str) -> WindowCloseAction {
+    if label == Window::ServerUpdater.as_str() {
+        WindowCloseAction::Hide
+    } else {
+        WindowCloseAction::Normal
+    }
+}
+
 /// Dispatch a window event for the window named `label`.
 ///
 /// Destroyed windows forget their paste-image token and Linux file
@@ -429,6 +459,10 @@ impl<R: Runtime> EventEffects for TauriEventEffects<R> {
         crate::window::open_settings_window(self.app.clone());
     }
 
+    fn open_server_updater(&self) {
+        crate::window::open_server_updater_window(self.app.clone());
+    }
+
     fn open_main_clone(&self, title: String) {
         crate::window::open_main_clone_window(self.app.clone(), title);
     }
@@ -491,8 +525,16 @@ impl<R: Runtime> EventEffects for TauriEventEffects<R> {
             .webview_windows()
             .into_iter()
             .filter(|(label, _)| label != Window::Main.as_str())
-            .for_each(|(_, window)| {
-                window.close().ok();
+            .for_each(|(label, window)| {
+                if label == Window::ServerUpdater.as_str() {
+                    // Destroy bypasses the hide-on-close intercept:
+                    // keeping the hidden updater window alive here
+                    // would stop the last-window-closed exit on
+                    // Windows/Linux, stranding a windowless process.
+                    window.destroy().ok();
+                } else {
+                    window.close().ok();
+                }
             });
     }
 
@@ -521,6 +563,18 @@ pub fn handle_run_events<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) {
             .unwrap_or_else(|e| error!("failed to handle menu event: {e}"));
         }
         RunEvent::WindowEvent { label, event, .. } => {
+            // Hide-on-close for the updater window lives here,
+            // where the close-request api is still available;
+            // the decision itself is the pure window_close_action.
+            if let WindowEvent::CloseRequested { api, .. } = &event
+                && window_close_action(&label) == WindowCloseAction::Hide
+            {
+                api.prevent_close();
+                if let Some(window) = app.get_webview_window(Window::ServerUpdater.into()) {
+                    window.hide().ok();
+                }
+                return;
+            }
             let effects = TauriEventEffects { app: app.clone() };
             dispatch_window_event(
                 &app.state::<AppState>(),

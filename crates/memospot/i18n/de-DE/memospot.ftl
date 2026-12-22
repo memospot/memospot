@@ -5,6 +5,7 @@ appmenu-check-for-updates = Suche nach Aktualisierungen…
 appmenu-open-in-browser = Im Browser… &öffnen
 appmenu-quit = &Beenden
 appmenu-settings = &Einstellungen
+appmenu-update-memos-server = &Memos-Server aktualisieren…
 dialog-generic-error = Fehler
 dialog-generic-info = Informationen
 dialog-update-check-failed =

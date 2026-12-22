@@ -8,9 +8,8 @@ mod managed_server;
 mod memos_api;
 mod memos_log;
 mod menu;
-// Step 2's updater consumes this interface; until then only its
-// tests exercise the paired operations (the database-only backup
-// is already wired into pre-migration setup).
+// The server updater consumes the paired operations; the
+// database-only backup is also wired into pre-migration setup.
 #[allow(dead_code)]
 mod paired_backup;
 mod paste_image;
@@ -23,6 +22,7 @@ mod route;
 mod runtime_config;
 mod server_restart;
 mod server_status;
+mod server_updater;
 mod sqlite;
 mod startup;
 mod updater;
@@ -170,9 +170,11 @@ pub fn run() {
         initial_config,
         current_config,
         updater_due: should_run_updater,
+        updater_journal,
         main_title,
         unmanaged_responder_port,
     } = plan;
+    let recovery_required_plan = updater_journal.requires_recovery();
 
     init::set_env_vars(&current_config);
 
@@ -260,15 +262,35 @@ pub fn run() {
         initial_config,
         runtime.paths.memospot_config_file.clone(),
     );
+    let journal_data_dir = runtime.paths.memospot_data.clone();
     let runtime = std::sync::Arc::new(std::sync::RwLock::new(runtime));
     let managed_memos_server = managed_memos_server.bind(runtime);
     let app_state = AppState::new(managed_memos_server, config);
+
+    if recovery_required_plan {
+        // An active install journal blocks spawning an
+        // unconfirmed binary: the updater screen's recovery
+        // retry is the only path forward (no panic-dialog loop).
+        let journal_paths = crate::server_updater::updater_paths(&journal_data_dir);
+        app_state.set_server_recovery_required(true);
+        app_state
+            .server_status
+            .record_spawn_failure(ServerSpawnFailure {
+                path: journal_paths.active_binary.to_string_lossy().into_owned(),
+                error: format!(
+                    "Memos server update recovery is required (install journal at {}); \
+                 open Update Memos Server from the app menu to recover",
+                    journal_paths.journal_file.display()
+                ),
+            });
+    }
 
     if app_state
         .runtime_snapshot()
         .active_server
         .target
         .is_managed()
+        && !recovery_required_plan
     {
         let managed_memos_server_ = app_state.managed_memos_server.clone();
         let current_ = app_state.config.snapshot().current;
@@ -362,6 +384,16 @@ pub fn run() {
             cmd::get_default_config,
             cmd::set_config,
             cmd::restart_memos_server,
+            server_updater::commands::get_server_updater_state,
+            server_updater::commands::list_server_updater_releases,
+            server_updater::commands::resolve_server_updater_asset,
+            server_updater::commands::start_server_updater_install,
+            server_updater::commands::confirm_server_updater_unverified,
+            server_updater::commands::cancel_server_updater_install,
+            server_updater::commands::rollback_server_updater,
+            server_updater::commands::recover_server_updater,
+            server_updater::commands::set_server_updater_source,
+            server_updater::commands::set_server_updater_glob,
             cmd::path_exists,
             cmd::zoom_in,
             cmd::zoom_out,
@@ -422,13 +454,33 @@ pub fn run() {
             // The menu must be set at the application level to also work in macOS.
             app.set_menu(menu::build(app_handle)?)?;
 
+            // Deferred journal housekeeping, after single-instance
+            // arbitration (setup runs only in the surviving
+            // instance): auto-clear deletion and the staging
+            // sweep never race a live session from a second
+            // instance's startup resolve.
+            {
+                let paths = crate::server_updater::updater_paths(&journal_data_dir);
+                let auto_clear =
+                    matches!(updater_journal, startup::UpdaterJournalPlan::AutoClear);
+                tauri::async_runtime::spawn(async move {
+                    if auto_clear {
+                        let _ = crate::server_updater::journal::delete_journal(&paths).await;
+                    }
+                    // Staging from a kill during download leaves
+                    // no journal, so the sweep is unconditional;
+                    // only the auto-clear deletion is conditional.
+                    crate::server_updater::journal::sweep_staging(&paths).await;
+                });
+            }
+
             // Single owner of the version handoff: the shared
             // post-ready routine polls once, stores the version,
             // and updates the menu immediately on delivery. Skipped
             // for invalid targets and when the server never becomes
             // ready. The cold path discards the typed outcome: the
             // loader reads the recorded spawn failure itself.
-            if let Some(readiness_url) = readiness_url {
+            if let Some(readiness_url) = readiness_url.filter(|_| !recovery_required_plan) {
                 let version_handle = app_handle.clone();
                 async_runtime::spawn(async move {
                     let _ = crate::readiness::await_ready(

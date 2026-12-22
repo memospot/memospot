@@ -30,6 +30,7 @@ pub(crate) struct FakeState {
     pub(super) terminated_identities: Mutex<Vec<ProcessIdentity>>,
     pub(super) terminated_expected_binaries: Mutex<Vec<Option<PathBuf>>>,
     pub(super) termination_outcome: Mutex<TerminationOutcome>,
+    pub(super) scan_results: Mutex<VecDeque<Vec<ProcessIdentity>>>,
     pub(super) specs: Mutex<Vec<CapturedSpawn>>,
     pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
     pub(super) pid_existed_during_terminate: Mutex<Option<bool>>,
@@ -195,6 +196,19 @@ impl ProcessPort for FakeProcessPort {
             outcome
         })
     }
+
+    fn find_by_executable(&self, expected: &Path) -> Option<Vec<ProcessIdentity>> {
+        self.state
+            .record(format!("find_by_executable:{}", expected.display()));
+        Some(
+            self.state
+                .scan_results
+                .lock()
+                .expect("scan results lock")
+                .pop_front()
+                .unwrap_or_default(),
+        )
+    }
 }
 
 struct FakePingPort {
@@ -235,6 +249,12 @@ impl Harness {
             .termination_outcome
             .lock()
             .expect("termination outcome lock") = outcome;
+    }
+
+    /// Script the process sets successive executable scans return.
+    pub(crate) fn script_scan_results(&self, results: Vec<Vec<ProcessIdentity>>) {
+        *self.state.scan_results.lock().expect("scan results lock") =
+            results.into_iter().collect();
     }
 }
 

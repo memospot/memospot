@@ -20,10 +20,11 @@ use std::collections::HashMap;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tauri::utils::platform::resource_dir as tauri_resource_dir;
 use tauri_utils::PackageInfo;
+use url::Url;
 
 mod adapters;
 mod lifecycle;
@@ -230,6 +231,39 @@ impl BoundManagedMemosServer {
         previous_memos: &config::Memos,
     ) -> RecoveryOutcome {
         self.server.recover_orphaned_async(previous_memos).await
+    }
+
+    /// Live processes running `expected` as their executable,
+    /// found through the process port's canonicalized matching.
+    /// The full scan runs off the async executor.
+    pub(crate) async fn scan_for_executable(
+        &self,
+        expected: &Path,
+    ) -> Option<Vec<ProcessIdentity>> {
+        let process = self.server.inner.process.clone();
+        let expected_ = expected.to_path_buf();
+        tokio::task::spawn_blocking(move || process.find_by_executable(&expected_))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Probe API reachability through the bound ping port.
+    pub(crate) async fn ping(&self, url: &Url, timeout_millis: u64) -> bool {
+        self.server.inner.ping.ping(url, timeout_millis, "").await
+    }
+
+    /// Terminate one scan-found process by its verified identity.
+    pub(crate) async fn terminate_identity(
+        &self,
+        identity: ProcessIdentity,
+        expected: &Path,
+    ) -> TerminationOutcome {
+        self.server
+            .inner
+            .process
+            .terminate_pid(identity, Some(expected))
+            .await
     }
 
     /// Migrate the database, spawn the Managed Memos server, and save
@@ -555,7 +589,8 @@ impl BoundManagedMemosServer {
 ///
 /// On Linux, Memos will fail to access a `dist` folder under /usr/bin
 /// (where Tauri places the binary), so we look for the `dist` folder
-/// following this order of precedence:
+/// following this order of precedence (see [`effective_dist_dir`]
+/// for the override-tier rule):
 /// 1. User-provided working directory from the YAML configuration file.
 /// 2. Tauri resource directory.
 /// 3. Memospot data directory.
@@ -563,7 +598,31 @@ impl BoundManagedMemosServer {
 ///
 /// Finally, if no `dist` folder is found, fall back to Memospot data directory.
 fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
+    effective_dist_dir(runtime).unwrap_or_else(|| runtime.paths.memospot_data.clone())
+}
+
+/// The directory whose `dist` tree the spawn working directory
+/// serves, when any candidate carries one.
+///
+/// Origin-aware: an override-tier binary is paired with the
+/// override `dist` first (a configured working directory serves
+/// other binaries, and a stale override dist must never pair
+/// with a bundled or explicit binary). Other origins keep the
+/// historical order: configured working directory, resource
+/// directory, data directory, executable directory.
+pub(crate) fn effective_dist_dir(runtime: &RuntimeContext) -> Option<PathBuf> {
     let mut search_paths: Vec<PathBuf> = Vec::new();
+
+    let origin = crate::startup::binary_origin(
+        &runtime.paths.memos_bin,
+        runtime.memos.binary_path.as_deref(),
+        &runtime.paths.memospot_data,
+    );
+    if origin == crate::paired_backup::BinaryOrigin::Override {
+        search_paths.push(
+            crate::server_updater::updater_paths(&runtime.paths.memospot_data).active_dir,
+        );
+    }
 
     // Prefer a configured working directory that resolves to an existing
     // directory.
@@ -599,11 +658,10 @@ fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
             continue;
         }
         if path.join("dist").is_dir() {
-            return path;
+            return Some(path);
         }
     }
-    // Fallback to data directory.
-    runtime.paths.memospot_data.clone()
+    None
 }
 
 /// Make environment variable key suitable for Memos server.

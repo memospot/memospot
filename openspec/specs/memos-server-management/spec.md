@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Run the managed local Memos server, keep it clean across restarts, gate loading on API readiness, and update the server binary safely. The shell updater supports Linux, macOS, and Windows via Git Bash excluding Cygwin; the PowerShell updater supports Windows. The PowerShell updater suppresses download progress output because it can throttle downloads.
+Run the managed local Memos server, keep it clean across restarts, gate loading on API readiness, and update the server binary in place from the built-in updater screen with paired backups and journal crash recovery.
 
 ## Requirements
 
@@ -246,86 +246,206 @@ For a valid resolved target, the system SHALL probe API readiness during startup
 - **AND** performs no request
 - **AND** the application remains running
 
-### Requirement: Default to Latest Version
+### Requirement: Built-in Server Update Installation
 
-Both updater scripts on their supported platforms SHALL download and install the latest stable release of the Memos server when executed without any arguments.
+The system SHALL let the user install a selected Memos server release from the built-in updater screen without restarting Memospot and without modifying the bundled server binary. The new server SHALL replace the running managed server in place, installed under the Memospot data directory (see runtime-configuration for binary resolution precedence).
 
-#### Scenario: Running scripts without arguments
+#### Scenario: Install a newer release in place
 
-- **WHEN** the user executes either updater script on its supported platform without passing a version argument
-- **THEN** the script fetches the latest tag from the GitHub API and proceeds to install that version
+- **WHEN** the user installs a newer release from the updater screen
+- **THEN** the managed server is replaced by the new version without restarting Memospot
+- **AND** the updater screen reports the new version and the paired backup that was taken
+- **AND** main windows reconnect to the new server (see webview-integration)
 
-### Requirement: Specific Version Installation
+#### Scenario: Protected install location needs no elevation
 
-Both updater scripts on their supported platforms SHALL accept an optional command-line argument to explicitly specify the Memos version to install.
+- **WHEN** the bundled server binary sits where modifying it would require elevation
+- **THEN** the update still completes without elevation
+- **AND** the bundled binary is unchanged
 
-#### Scenario: Running scripts with a target version argument
+#### Scenario: Broken override is surfaced
 
-- **WHEN** the user executes the script and explicitly provides a version string argument (e.g., `v0.25.0`)
-- **THEN** the script downloads and installs that exact version rather than the latest version
+- **WHEN** an installed override binary exists but is not usable
+- **THEN** startup ignores it and uses the bundled binary (see runtime-configuration)
+- **AND** the updater screen surfaces the override as broken
 
-### Requirement: Shell Argument Validation
+#### Scenario: Install refused with a stated reason
 
-The shell updater script SHALL reject more than one version argument and version tags containing characters outside letters, digits, `.`, `_`, and `-` without replacing server files.
+- **WHEN** a remote server is configured or a custom binary path is set (see runtime-configuration)
+- **THEN** install is unavailable and the screen states the reason
+- **AND** the running server is untouched
 
-#### Scenario: Too many arguments
+### Requirement: Release Sources and Asset Matching
 
-- **WHEN** the user executes the shell script with more than one argument
-- **THEN** the script reports an error, exits without replacing server files, and does not continue with download steps
+The system SHALL offer the Memospot builds and upstream Memos release sources plus a custom GitHub repository, validate custom source input inline, and resolve the download asset by glob against the selected release's assets. Auto resolution SHALL walk ordered preset patterns and never select a build above the host CPU tier.
 
-#### Scenario: Invalid version tag
+#### Scenario: Zero glob matches list available assets
 
-- **WHEN** the user executes the shell script with a version tag containing other characters
-- **THEN** the script reports an invalid version tag error, exits without replacing server files, and does not continue with download steps
+- **WHEN** no asset matches the active glob
+- **THEN** installing is blocked and every available asset is listed with its size
 
-### Requirement: Server Binary and Database Backups
+#### Scenario: Multiple glob matches require a pick
 
-Both updater scripts on their supported platforms SHALL back up the existing server binary and database files before replacement.
+- **WHEN** several assets match the active glob
+- **THEN** installing is blocked until the user picks one of the matching assets by name and size
 
-#### Scenario: Updating an existing installation
+#### Scenario: Auto resolution stays within the CPU tier
 
-- **WHEN** the script detects an existing Memos server binary or database file before extraction
-- **THEN** the script creates timestamped backup archives in `server-updater-backups`
-- **AND** database backups include `memos_prod.db` plus `-wal`/`-shm` files when present
+- **WHEN** auto resolution runs on a CPU without AVX2 support
+- **THEN** the selected asset is never the AVX2-tier build
 
-### Requirement: Safe Execution for Truncated Copies
+#### Scenario: Invalid custom source errors inline
 
-Both updater scripts on their supported platforms SHALL replace or delete no server files when executed directly from a truncated saved copy, whether the truncation lands on a line boundary or mid-line. Piped or streamed execution is outside this guarantee.
+- **WHEN** the custom source input is not a valid owner/repo slug or github.com URL
+- **THEN** an inline error is shown and no releases are requested
 
-#### Scenario: Partially downloaded script
+#### Scenario: Rate-limited listing names the budget
 
-- **WHEN** a copy of either script truncated at a line boundary before its last line is executed directly
-- **THEN** no server files are replaced or deleted
+- **WHEN** a release listing is rate-limited by GitHub
+- **THEN** the failure names the remaining requests and the reset time instead of a bare error
 
-#### Scenario: Mid-line truncated script
+#### Scenario: Release rows identify relative versions
 
-- **WHEN** a copy of either script truncated mid-line, without a trailing newline, is executed directly
-- **THEN** the script exits without running the installer and no server files are replaced or deleted
+- **WHEN** releases load
+- **THEN** each row shows its tag, publish date, and prerelease or current-version badge where applicable
+- **AND** newer/older labels appear only when both the release tag and the running version parse
 
-### Requirement: Progress Output
+### Requirement: Checksum Verification or Explicit Confirmation
 
-The Windows PowerShell script SHALL NOT show download progress output.
+The system SHALL verify the downloaded asset against the release checksum file before the running server is stopped. When no usable checksum entry exists, the install SHALL pause for explicit user confirmation instead of proceeding silently.
 
-#### Scenario: Downloading the Memos binary via PowerShell
+#### Scenario: Matching checksum proceeds
 
-- **WHEN** `memos-server-updater.ps1` downloads the binary
-- **THEN** the download completes without progress output
+- **WHEN** the downloaded asset hash matches the release checksum entry
+- **THEN** the install continues without asking
 
-### Requirement: Installation Guardrails
+#### Scenario: Checksum mismatch aborts before the stop
 
-Both updater scripts on their supported platforms SHALL abort without replacing the current binary if a critical step fails.
+- **WHEN** the downloaded asset hash differs from the release checksum entry
+- **THEN** the update aborts, the running server keeps serving, and staged files are removed
 
-#### Scenario: Download or extraction failure
+#### Scenario: Missing checksum pauses for confirmation
 
-- **WHEN** the release lookup fails, the download of the Memos asset fails, the SHA256 sum is mismatched, or extraction validation fails
-- **THEN** the script aborts the update process and does not continue with replacement steps
+- **WHEN** the release carries no usable checksum entry for the asset
+- **THEN** the install pauses with a warning and proceeds only after explicit confirmation
+- **AND** cancelling the pause leaves the running server untouched
 
-### Requirement: Verify Download Integrity
+### Requirement: Mandatory Paired Backup Before Swap
 
-Both updater scripts on their supported platforms SHALL verify release checksums before installation.
+Every committed update SHALL first capture a paired backup of the current database, previous binary, and stored current version. A backup that cannot be created SHALL abort the update before anything is swapped.
 
-#### Scenario: Release asset downloaded
+#### Scenario: Backup precedes the swap
 
-- **WHEN** the release artifact and SHA256 sums are downloaded
-- **THEN** the script compares the expected and computed SHA256 values
-- **AND** aborts if they do not match
+- **WHEN** an install commits
+- **THEN** a restorable paired backup of the pre-update database and binary exists before the new binary serves
+
+#### Scenario: Backup failure restarts the previous server
+
+- **WHEN** the paired backup cannot be created
+- **THEN** nothing is swapped and the previous server is serving again
+
+### Requirement: Hot-Swap Progress and Phase-Aware Cancel
+
+The updater screen SHALL show operation progress (phase and download counters) while an install runs. Cancelling SHALL take effect at phase boundaries: before the commit point the old server stays untouched, and after it the previous pair is restored.
+
+#### Scenario: Progress is visible during download
+
+- **WHEN** an install is downloading
+- **THEN** received and total bytes are shown in a progress display
+
+#### Scenario: Cancel during download leaves the old server untouched
+
+- **WHEN** the user cancels during download or extraction
+- **THEN** the previous server keeps serving and no backup or swap occurred
+
+#### Scenario: Cancel after the commit point restores the previous pair
+
+- **WHEN** the user cancels while the new server starts or is health-checked
+- **THEN** the previous pair is restored and serving when the operation ends
+
+#### Scenario: Quitting during an install
+
+- **WHEN** the user quits the app during an install
+- **THEN** shutdown signals the session first, the commit completes or rolls back under the operation lock without waiting out a readiness budget, and exit then finishes
+- **AND** the next launch either serves the previous version or requires recovery with the journal retained (see Journal Crash Recovery)
+
+### Requirement: Automatic Rollback on Failed Health Check
+
+When the new server fails its readiness check after the swap, the system SHALL automatically restore the paired backup and serve the previous version again, reporting that data written after the backup was taken may be lost.
+
+#### Scenario: Failed health check restores the previous pair
+
+- **WHEN** the new server never becomes ready or reports a mismatched version
+- **THEN** the previous binary and database are restored and serving
+- **AND** the outcome reports the rollback and the possible loss of post-backup data
+
+#### Scenario: Unstoppable new server stays in recovery-required
+
+- **WHEN** the new server cannot be stopped reliably during rollback
+- **THEN** the operation ends in a critical recovery-required state instead of reporting success
+
+### Requirement: Manual Rollback with Data-Loss Warning
+
+The system SHALL let the user roll back to the latest paired backup only after an explicit data-loss confirmation, restoring that exact pair. There is no revert-to-bundled action.
+
+#### Scenario: Confirmed rollback restores the pair
+
+- **WHEN** the user confirms the data-loss warning and rolls back
+- **THEN** the paired database and binary are restored and serving
+- **AND** data written after the backup was taken is gone
+
+#### Scenario: Declined rollback changes nothing
+
+- **WHEN** the user dismisses the data-loss warning
+- **THEN** the running server is untouched
+
+#### Scenario: Blocked rollback states its reason
+
+- **WHEN** rollback is requested with a remote target, a custom binary path, a newer backup than the confirmed one, or a drifted database path
+- **THEN** rollback refuses before stopping anything and names both paths on drift where applicable
+
+### Requirement: Journal Crash Recovery
+
+An install journal SHALL record each commit phase durably before the mutation it guards. After a crash mid-commit, startup SHALL NOT spawn an unconfirmed binary or loop a fatal dialog; instead the updater screen SHALL offer recovery that restores the paired backup.
+
+#### Scenario: Crash before the swap needs no restore
+
+- **WHEN** the app is killed after the backup but before any swap mutation
+- **THEN** the next launch serves the previous version without a recovery action
+
+#### Scenario: Crash after the swap recovers on the banner retry
+
+- **WHEN** the app is killed after the new binary was swapped in
+- **THEN** the next launch starts no server and shows recovery-required instead of a fatal dialog
+- **AND** completing the recovery retry restores the previous pair and serves it
+
+#### Scenario: Operations stay refused until recovery completes
+
+- **WHEN** recovery is required
+- **THEN** install, manual rollback, and hot restart (see Hot Restart of the Managed Server) are refused with the reason stated
+- **AND** only the recovery retry proceeds
+
+#### Scenario: Unverifiable newest backup is skipped without binding
+
+- **WHEN** no readable journal names a pair and the newest restorable backup's artifacts no longer verify
+- **THEN** recovery restores the newest backup whose artifacts verify instead, naming the skipped backups in the session log
+- **AND** when no backup verifies, recovery refuses without writing a journal, so a retry after the artifacts are repaired can still proceed
+
+### Requirement: Prerelease and Downgrade Confirmation
+
+Selecting a prerelease, installing an older version than the running one, or jumping across a major/minor boundary SHALL require explicit user confirmation before the install starts.
+
+#### Scenario: Prerelease selection asks first
+
+- **WHEN** the user installs a prerelease release
+- **THEN** a confirmation naming the tag is required before anything downloads
+
+#### Scenario: Downgrade asks first
+
+- **WHEN** the user installs a release older than the running version
+- **THEN** a downgrade confirmation is required before anything downloads
+
+#### Scenario: Major/minor jump asks first
+
+- **WHEN** the selected release crosses a major/minor boundary from the running version
+- **THEN** a confirmation naming both versions is required before anything downloads

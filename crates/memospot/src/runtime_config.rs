@@ -138,18 +138,26 @@ pub struct AppState {
     /// Plain synchronized collections only, so every platform carries the
     /// field while only Linux fills it.
     pub paste: crate::paste_image::PasteImageState,
-    /// Single-flight lock for whole-server operations (hot restart
-    /// now; the Step 2 updater session claims the same lock).
+    /// Single-flight lock for whole-server operations (hot
+    /// restart and the server-updater session).
     ///
     /// Claimed with `try_lock_owned` so a concurrent operation is
     /// refused immediately instead of queueing behind a restart.
     pub server_operation_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Journal recovery-required block, set by the Step 2 updater
-    /// recovery path. While active, hot restarts are refused.
-    ///
-    /// Introduced here ahead of its writer so the gate exists
-    /// before Step 2 can set it.
+    /// Journal recovery-required block, set by startup journal
+    /// classification and journal-retained critical failures,
+    /// cleared by the recovery retry. While active, install,
+    /// manual rollback, and hot restart are refused; only
+    /// recovery proceeds.
     pub server_recovery_required: Arc<std::sync::atomic::AtomicBool>,
+    /// Backend-owned server-updater session: the install,
+    /// rollback, and recovery operations mutate it; the updater
+    /// window reads snapshots and `server-updater-state` events.
+    pub server_updater: crate::server_updater::session::ServerUpdaterSession,
+    /// Set once shutdown begins. The updater waits observe it
+    /// alongside the per-session cancel flag, and the readiness
+    /// gate skips its blocking menu refresh while it is set.
+    pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppState {
@@ -182,7 +190,23 @@ impl AppState {
             paste: crate::paste_image::PasteImageState::default(),
             server_operation_lock: Arc::new(tokio::sync::Mutex::new(())),
             server_recovery_required: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            server_updater: crate::server_updater::session::ServerUpdaterSession::default(),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Whether app shutdown has begun.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Mark shutdown begun and signal any active updater session
+    /// to cancel at its next boundary (waking download and
+    /// confirmation waits).
+    pub fn signal_updater_shutdown(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.server_updater.signal_cancel();
     }
 
     /// Whether a journal recovery-required block currently refuses
@@ -194,9 +218,8 @@ impl AppState {
 
     /// Set or clear the journal recovery-required block.
     ///
-    /// Step 2's recovery sets this; Step 1 only introduces the flag
-    /// and its gate, so no production caller exists yet.
-    #[allow(dead_code)]
+    /// Startup classification and journal-retained critical
+    /// failures set it; the recovery retry clears it.
     pub fn set_server_recovery_required(&self, required: bool) {
         self.server_recovery_required
             .store(required, std::sync::atomic::Ordering::SeqCst);
@@ -220,8 +243,9 @@ impl AppState {
         *self.runtime.write().expect("runtime lock poisoned") = runtime;
     }
 
-    /// Drain queued window state, persist the configuration, then stop
-    /// the managed server, in that order.
+    /// Signal updater cancellation, take the whole-server
+    /// operation lock, drain queued window state, persist the
+    /// configuration, then stop the managed server, in that order.
     ///
     /// A persistence failure is returned after the server stop, so the
     /// failure never skips the stop. Callers own reporting: the exit
@@ -233,6 +257,31 @@ impl AppState {
     /// execution (unless a previous stop was interrupted, which a
     /// later stop re-runs).
     pub async fn shutdown(&self) -> Result<(), store::ConfigError> {
+        // Signal any active updater session first (waking
+        // download and confirmation waits), then take the
+        // whole-server operation lock: commit-phase operations
+        // finish their health-check/rollback under it before
+        // persistence and stop run.
+        self.signal_updater_shutdown();
+        // Bounded wait: an operation wedged on a main-thread
+        // dispatch must not freeze shutdown forever. On timeout
+        // the stop below still coalesces onto its single
+        // execution, and any live operation keeps its journal.
+        let _operation_guard = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.server_operation_lock.lock(),
+        )
+        .await
+        {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                log::error!(
+                    "timed out waiting for the server operation lock during shutdown; \
+                     proceeding without it"
+                );
+                None
+            }
+        };
         self.window_states.flush().await;
         let result = self.config.finalize_persistence().await;
         // The shutdown path discards the typed stop outcome exactly
@@ -271,4 +320,8 @@ enum ExportTSBindings {
     RemoteUrlErrorKind(RemoteUrlErrorKind),
     RemoteUrlResult(RemoteUrlResult),
     RestartMemosServerResult(crate::server_restart::RestartMemosServerResult),
+    ServerUpdaterState(crate::server_updater::commands::ServerUpdaterState),
+    ReleaseListPage(crate::server_updater::commands::ReleaseListPage),
+    ResolveAssetResult(crate::server_updater::commands::ResolveAssetResult),
+    SessionState(crate::server_updater::session::SessionState),
 }

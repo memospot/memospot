@@ -79,7 +79,7 @@ export function savedConfigRestartUnavailable(config: Config): boolean {
     // authority at `/`, `?`, or `#` only — backslashes are ordinary
     // authority characters there, and WHATWG parsing normalizes
     // them the same way `url` does for special schemes.
-    const authorityEnd = authorityAndPath.search(/[\/?#]/);
+    const authorityEnd = authorityAndPath.search(/[/?#]/);
     const authority =
         authorityEnd >= 0 ? authorityAndPath.slice(0, authorityEnd) : authorityAndPath;
     if (authority === "" || authority.includes("@")) return true;

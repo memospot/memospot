@@ -32,6 +32,7 @@ fn managed_plan_persists_resolved_port_and_stamps_updater() {
         initial_config: config,
         current_config,
         updater_due: true,
+        updater_journal: crate::startup::UpdaterJournalPlan::None,
         main_title: "Memospot".to_string(),
         unmanaged_responder_port: None,
     };
@@ -70,6 +71,7 @@ fn debug_plan_never_persists_the_overridden_port() {
         initial_config: config,
         current_config,
         updater_due: true,
+        updater_journal: crate::startup::UpdaterJournalPlan::None,
         main_title: "Memospot - DEBUG".to_string(),
         unmanaged_responder_port: None,
     };

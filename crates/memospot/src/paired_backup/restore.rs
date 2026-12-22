@@ -116,16 +116,6 @@ async fn verify_file(
     Ok(())
 }
 
-fn paths_equal(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
-}
-
 /// Copy a file to its staged sibling temp path in the destination
 /// directory, returning the temp path. The destination itself is
 /// untouched until the commit rename.
@@ -398,12 +388,13 @@ pub async fn restore_paired_backup(
     match proof.kind() {
         StoppedProofKind::CleanStopVerifiedCheckpoint
         | StoppedProofKind::VerifiedNotRunning
-        | StoppedProofKind::RecoveryClear(_) => {}
+        | StoppedProofKind::RecoveryClear(_)
+        | StoppedProofKind::ScanVerified => {}
     }
 
     let manifest = verify_paired_backup(backup_dir).await?;
 
-    if !paths_equal(&destination.database_path, &manifest.source_db_path) {
+    if !crate::startup::same_path(&destination.database_path, &manifest.source_db_path) {
         return Err(BackupError::DatabasePathDrift {
             destination: destination.database_path.clone(),
             source: manifest.source_db_path.clone(),

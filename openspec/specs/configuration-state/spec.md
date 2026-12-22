@@ -91,6 +91,25 @@ Live settings (theme, reduce-animation, locale) SHALL apply without a restart. S
 - **WHEN** the user changes remote-server or other full-restart-only configuration
 - **THEN** the values are persisted and reported as restart-required while the current server process and active URL continue using their startup values
 
+### Requirement: Server Updater Preferences
+
+Server-updater preferences (release source selection and per-source asset glob overrides) SHALL persist immediately when set from the updater window, outside the settings save flow. Only user-edited globs SHALL be stored; a source without an edited glob uses auto resolution. Preference changes SHALL never report a restart as required and SHALL never restart the managed server.
+
+#### Scenario: Source selection persists without restart impact
+
+- **WHEN** the user changes the updater source selection
+- **THEN** the selection is persisted immediately and no restart is reported as required
+
+#### Scenario: Edited glob persists per source
+
+- **WHEN** the user edits the asset glob for a source
+- **THEN** only that source's edited glob is stored and used for later resolutions from that source
+
+#### Scenario: Reset glob resumes auto resolution
+
+- **WHEN** the user resets an edited glob to auto
+- **THEN** the stored override for that source is removed and auto patterns apply again
+
 ### Requirement: Window state is saved without losing settings
 
 Window move, resize, and maximize SHALL update the saved window state without losing a concurrent settings change. Geometry reported while maximized SHALL NOT overwrite the saved geometry, and events without a maximized toggle SHALL leave the saved maximized preference unchanged. Quitting SHALL persist changed window state.

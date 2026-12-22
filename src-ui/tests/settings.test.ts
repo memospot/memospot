@@ -38,6 +38,7 @@ function configWithTheme(theme: string): Config {
             migrations: { enabled: true },
             log: { enabled: false },
             remote: { enabled: false, url: null, user_agent: null },
+            server_updater: { source: null, globs: {} },
             updater: { enabled: true, check_interval: "3d", last_check: null },
             window: {
                 center: true,

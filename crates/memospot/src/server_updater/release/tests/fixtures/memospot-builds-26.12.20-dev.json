@@ -1,0 +1,137 @@
+{
+  "assets": [
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/container-digests.json",
+      "name": "container-digests.json",
+      "size": 890
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-darwin-arm64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-darwin-arm64.tar.gz",
+      "size": 25769188
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-darwin-x86_64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-darwin-x86_64.tar.gz",
+      "size": 27206353
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-darwin-x86_64_v2.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-darwin-x86_64_v2.tar.gz",
+      "size": 27201203
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-darwin-x86_64_v3.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-darwin-x86_64_v3.tar.gz",
+      "size": 27196826
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-freebsd-arm64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-freebsd-arm64.tar.gz",
+      "size": 24473017
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-freebsd-x86_64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-freebsd-x86_64.tar.gz",
+      "size": 26600542
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-freebsd-x86_64_v2.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-freebsd-x86_64_v2.tar.gz",
+      "size": 26591937
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-freebsd-x86_64_v3.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-freebsd-x86_64_v3.tar.gz",
+      "size": 26591649
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-arm64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-arm64.tar.gz",
+      "size": 24599430
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-armv5l.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-armv5l.tar.gz",
+      "size": 25117593
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-armv6l.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-armv6l.tar.gz",
+      "size": 25084158
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-armv7l.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-armv7l.tar.gz",
+      "size": 25068871
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-i386.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-i386.tar.gz",
+      "size": 25286155
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-ppc64le.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-ppc64le.tar.gz",
+      "size": 24497207
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-riscv64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-riscv64.tar.gz",
+      "size": 25936134
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-s390x.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-s390x.tar.gz",
+      "size": 26463702
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-x86_64.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-x86_64.tar.gz",
+      "size": 26735873
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-x86_64_v2.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-x86_64_v2.tar.gz",
+      "size": 26730784
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-linux-x86_64_v3.tar.gz",
+      "name": "memos-v26.12.20-dev.3f0390d-linux-x86_64_v3.tar.gz",
+      "size": 26724063
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-windows-arm64.zip",
+      "name": "memos-v26.12.20-dev.3f0390d-windows-arm64.zip",
+      "size": 24528241
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-windows-i386.zip",
+      "name": "memos-v26.12.20-dev.3f0390d-windows-i386.zip",
+      "size": 25970763
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-windows-x86_64.zip",
+      "name": "memos-v26.12.20-dev.3f0390d-windows-x86_64.zip",
+      "size": 26955406
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-windows-x86_64_v2.zip",
+      "name": "memos-v26.12.20-dev.3f0390d-windows-x86_64_v2.zip",
+      "size": 26946899
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d-windows-x86_64_v3.zip",
+      "name": "memos-v26.12.20-dev.3f0390d-windows-x86_64_v3.zip",
+      "size": 26944663
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.12.20-dev.3f0390d/memos-v26.12.20-dev.3f0390d_SHA256SUMS.txt",
+      "name": "memos-v26.12.20-dev.3f0390d_SHA256SUMS.txt",
+      "size": 2760
+    }
+  ],
+  "prerelease": true,
+  "published_at": "2026-12-20T14:21:05Z",
+  "tag_name": "26.12.20-dev.3f0390d"
+}

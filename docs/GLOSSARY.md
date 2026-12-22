@@ -11,3 +11,19 @@ _Avoid_: managed process, memos_process, sidecar child
 **User path**:
 A filesystem location configured by the user for Memos or Memospot: the Memos data directory, the Memos binary path, the Memos working directory, or the backups directory.
 _Avoid_: custom path, configured path string
+
+**Paired backup**:
+A matched set of the Memos database, the server binary that ran against it, and its version, captured together so the three can be restored as one consistent server state. Every server update captures one before swapping binaries.
+_Avoid_: database backup (when the binary travels with it), snapshot file
+
+**Server-updater override**:
+The Memos server binary (and its sibling frontend tree, when the download carried one) installed under the Memospot data directory by the built-in updater. A usable override takes precedence over the bundled binary, so updates never modify the bundled files and survive app updates.
+_Avoid_: custom binary (reserved for the configured binary path), installed binary
+
+**Install journal**:
+The durable record an update writes under the Memospot data directory before each commit step, naming the paired backup, the target version, and the recorded paths. After a crash it is the evidence startup needs to refuse serving an unconfirmed binary.
+_Avoid_: transaction log, update state file
+
+**Recovery-required**:
+The state after a crash mid-commit, or a failed rollback that could not restore service, where startup has deliberately not spawned a server. Only the updater screen's recovery retry, which restores the paired backup, clears it.
+_Avoid_: broken state, failed startup

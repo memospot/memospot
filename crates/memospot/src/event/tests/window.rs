@@ -1,5 +1,8 @@
 use super::support::*;
-use crate::event::{WindowEventKind, dispatch_window_event};
+use crate::event::{
+    WindowCloseAction, WindowEventKind, dispatch_window_event, window_close_action,
+};
+use crate::window::Window;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -90,4 +93,21 @@ fn linux_file_drop_forwards_before_label_classification() {
         effects.journal(),
         vec![format!("forward_drop:{label}:/tmp/cat.png,/tmp/notes.md")]
     );
+}
+
+#[test]
+fn only_the_server_updater_window_hides_on_close() {
+    // GIVEN every window label WHEN the close policy is asked
+    // THEN only the updater window hides instead of closing
+    assert_eq!(
+        window_close_action(Window::ServerUpdater.as_str()),
+        WindowCloseAction::Hide
+    );
+    for label in [
+        Window::Main.as_str(),
+        Window::Settings.as_str(),
+        "clone-uuid",
+    ] {
+        assert_eq!(window_close_action(label), WindowCloseAction::Normal);
+    }
 }

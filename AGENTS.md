@@ -56,7 +56,7 @@ Everything runs through `just`. Do NOT run raw `cargo`/`npm`/`bun` commands for 
 - `src-ui/` — SvelteKit frontend (`@memospot/src-ui` bun workspace package).
 - `build-scripts/` — bun/TS build tooling; bin scripts live in `build-scripts/bin/` (e.g. `download-memos.ts`, `is-stale.ts`).
 - `server-dist/` — downloaded Memos server binaries (gitignored), wired into the app as Tauri `externalBin` sidecar; per-target names like `memos-x86_64-unknown-linux-gnu`.
-- `memos-server-updater.sh` / `memos-server-updater.ps1` — user-facing scripts that replace the bundled Memos server binary.
+- The bundled Memos server is updated in-app from the server-updater screen (`/server-updater`); there are no user-facing updater scripts.
 
 ## Rust
 

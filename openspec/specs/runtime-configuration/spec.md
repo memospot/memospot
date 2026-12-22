@@ -89,12 +89,25 @@ The system SHALL resolve the Memos data directory and server binary before start
 #### Scenario: Binary path is unset or blank
 
 - **WHEN** no Memos binary path is configured or the configured value is blank
-- **THEN** the application directory, data directory, and standard installation locations are searched and the first existing binary is used
+- **THEN** a usable server-updater override binary in the data directory is used when present, otherwise the application directory, data directory, and standard installation locations are searched and the first existing binary is used
+
+#### Scenario: Override binary wins over the bundled search
+
+- **WHEN** no Memos binary path is configured and an executable server-updater override binary exists in the data directory
+- **THEN** startup uses the override binary instead of any bundled binary
+- **AND** a sibling override `dist` tree, when present, is the frontend the server serves
+
+#### Scenario: Unusable override falls through to bundled
+
+- **WHEN** a server-updater override binary exists but is not executable
+- **THEN** startup falls through to the bundled search
+- **AND** the updater screen surfaces the override as broken (see memos-server-management)
 
 #### Scenario: Configured binary path is usable
 
 - **WHEN** a non-blank configured Memos binary path resolves to an existing file with executable permissions on platforms that expose them
 - **THEN** startup uses that binary instead of searching the fallback locations
+- **AND** an explicit binary wins even when a usable server-updater override also exists
 
 #### Scenario: Configured binary path cannot be used
 

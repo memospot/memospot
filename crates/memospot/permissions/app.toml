@@ -78,6 +78,56 @@ description = "Enables the restart_memos_server command."
 commands.allow = ["restart_memos_server"]
 
 [[permission]]
+identifier = "allow-get-server-updater-state"
+description = "Enables the get_server_updater_state command."
+commands.allow = ["get_server_updater_state"]
+
+[[permission]]
+identifier = "allow-list-server-updater-releases"
+description = "Enables the list_server_updater_releases command."
+commands.allow = ["list_server_updater_releases"]
+
+[[permission]]
+identifier = "allow-resolve-server-updater-asset"
+description = "Enables the resolve_server_updater_asset command."
+commands.allow = ["resolve_server_updater_asset"]
+
+[[permission]]
+identifier = "allow-start-server-updater-install"
+description = "Enables the start_server_updater_install command."
+commands.allow = ["start_server_updater_install"]
+
+[[permission]]
+identifier = "allow-confirm-server-updater-unverified"
+description = "Enables the confirm_server_updater_unverified command."
+commands.allow = ["confirm_server_updater_unverified"]
+
+[[permission]]
+identifier = "allow-cancel-server-updater-install"
+description = "Enables the cancel_server_updater_install command."
+commands.allow = ["cancel_server_updater_install"]
+
+[[permission]]
+identifier = "allow-rollback-server-updater"
+description = "Enables the rollback_server_updater command."
+commands.allow = ["rollback_server_updater"]
+
+[[permission]]
+identifier = "allow-recover-server-updater"
+description = "Enables the recover_server_updater command."
+commands.allow = ["recover_server_updater"]
+
+[[permission]]
+identifier = "allow-set-server-updater-source"
+description = "Enables the set_server_updater_source command."
+commands.allow = ["set_server_updater_source"]
+
+[[permission]]
+identifier = "allow-set-server-updater-glob"
+description = "Enables the set_server_updater_glob command."
+commands.allow = ["set_server_updater_glob"]
+
+[[permission]]
 identifier = "allow-path-exists"
 description = "Enables the path_exists command."
 commands.allow = ["path_exists"]

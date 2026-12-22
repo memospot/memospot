@@ -9,10 +9,14 @@ import { open as TauriOpen } from "@tauri-apps/plugin-shell";
 import type { Operation } from "fast-json-patch";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
+import type { ReleaseListPage } from "./types/gen/ReleaseListPage";
 import type { RemoteUrlResult } from "./types/gen/RemoteUrlResult";
+import type { ResolveAssetResult } from "./types/gen/ResolveAssetResult";
 import type { RestartMemosServerResult } from "./types/gen/RestartMemosServerResult";
 import type { ServerSpawnFailure } from "./types/gen/ServerSpawnFailure";
 import type { ServerTarget } from "./types/gen/ServerTarget";
+import type { ServerUpdaterPreferences } from "./types/gen/ServerUpdaterPreferences";
+import type { ServerUpdaterState } from "./types/gen/ServerUpdaterState";
 
 const browserError = new Error("Not running in Tauri!");
 const TAURI = typeof window !== "undefined" && isTauri();
@@ -161,4 +165,84 @@ export async function restartApp(): Promise<void> {
  */
 export async function restartMemosServer(): Promise<RestartMemosServerResult> {
     return (await invoke("restart_memos_server")) as RestartMemosServerResult;
+}
+
+/**
+ * Server-updater commands. Only the server-updater window may
+ * call these; the backend rejects every other window label.
+ */
+export async function getServerUpdaterState(): Promise<ServerUpdaterState> {
+    return (await invoke("get_server_updater_state")) as ServerUpdaterState;
+}
+
+export async function listServerUpdaterReleases(
+    source: string,
+    page: number
+): Promise<ReleaseListPage> {
+    return (await invoke("list_server_updater_releases", {
+        source: source,
+        page: page
+    })) as ReleaseListPage;
+}
+
+export async function resolveServerUpdaterAsset(
+    source: string,
+    tag: string,
+    globOverride: string | null
+): Promise<ResolveAssetResult> {
+    return (await invoke("resolve_server_updater_asset", {
+        source: source,
+        tag: tag,
+        globOverride: globOverride
+    })) as ResolveAssetResult;
+}
+
+export async function startServerUpdaterInstall(
+    source: string,
+    tag: string,
+    assetName: string,
+    assetSize: number,
+    globOverride: string | null
+): Promise<void> {
+    await invoke("start_server_updater_install", {
+        source: source,
+        tag: tag,
+        assetName: assetName,
+        assetSize: assetSize,
+        globOverride: globOverride
+    });
+}
+
+export async function confirmServerUpdaterUnverified(): Promise<void> {
+    await invoke("confirm_server_updater_unverified");
+}
+
+export async function cancelServerUpdaterInstall(): Promise<void> {
+    await invoke("cancel_server_updater_install");
+}
+
+export async function rollbackServerUpdater(backupId: string): Promise<void> {
+    await invoke("rollback_server_updater", { backupId: backupId });
+}
+
+export async function recoverServerUpdater(): Promise<void> {
+    await invoke("recover_server_updater");
+}
+
+export async function setServerUpdaterSource(
+    source: string
+): Promise<ServerUpdaterPreferences> {
+    return (await invoke("set_server_updater_source", {
+        source: source
+    })) as ServerUpdaterPreferences;
+}
+
+export async function setServerUpdaterGlob(
+    source: string,
+    glob: string | null
+): Promise<ServerUpdaterPreferences> {
+    return (await invoke("set_server_updater_glob", {
+        source: source,
+        glob: glob
+    })) as ServerUpdaterPreferences;
 }

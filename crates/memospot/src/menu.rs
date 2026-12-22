@@ -77,6 +77,11 @@ pub enum MainMenu {
     HelpMemosReleaseNotes,
     #[strum(serialize = "helpmenu-memos-version")]
     HelpMemosVersion,
+    // Appended last: menu ids are positional discriminants, so
+    // inserting a variant mid-enum would renumber every later id.
+    // Submenu placement is independent of declaration order.
+    #[strum(serialize = "appmenu-update-memos-server")]
+    AppServerUpdater,
 }
 impl MainMenu {
     /// Get the MenuId for the item.
@@ -126,6 +131,12 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         MenuItemBuilder::with_id(MainMenu::AppUpdate.id(), MainMenu::AppUpdate.text())
             .build(handle)?;
 
+    let update_memos_server = MenuItemBuilder::with_id(
+        MainMenu::AppServerUpdater.id(),
+        MainMenu::AppServerUpdater.text(),
+    )
+    .build(handle)?;
+
     let open_in_browser = MenuItemBuilder::with_id(
         MainMenu::AppOpenInBrowser.id(),
         MainMenu::AppOpenInBrowser.text(),
@@ -148,6 +159,7 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .item(&browse_data_directory)
         .item(&browse_downloads_directory)
         .item(&check_for_updates)
+        .item(&update_memos_server)
         .item(&open_in_browser)
         .separator()
         .services()
@@ -166,6 +178,7 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &browse_data_directory,
             &browse_downloads_directory,
             &check_for_updates,
+            &update_memos_server,
             &open_in_browser,
             &PredefinedMenuItem::separator(handle)?,
             &quit,
@@ -310,26 +323,36 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 /// Runs immediately with the delivered version: no polling. Skipped when
 /// the version is unknown, leaving the build-time placeholder in place.
 ///
+/// The update is posted to the main thread instead of blocking on
+/// it: readiness callers may run while the main thread is itself
+/// blocked in shutdown waiting on the operation lock, and a
+/// blocking dispatch would deadlock the two.
+///
 /// * This function must never interrupt the program flow.
 pub fn update_memos_version_entry<R: Runtime>(handle: &AppHandle<R>, version: &str) {
-    let Some(main_window) = handle.get_webview_window(Window::Main.into()) else {
-        debug!("unable to set Memos version in Help menu. Main window not found.");
-        return;
-    };
-    let Some(menu) = main_window.menu() else {
-        return;
-    };
-
-    // Find and update the Memos version entry in the Help menu.
-    let version_text = format!("Memos v{version}");
-    menu.items()
-        .iter()
-        .flat_map(|item| item.iter())
-        .filter_map(|menu| menu.as_submenu())
-        .find_map(|submenu| {
-            submenu
-                .get(&MainMenu::HelpMemosVersion.id())
-                .and_then(|entry| entry.as_menuitem().cloned())
-        })
-        .map(|menuitem| menuitem.set_text(version_text));
+    let version = version.to_string();
+    let handle_ = handle.clone();
+    let posted = handle.run_on_main_thread(move || {
+        let Some(main_window) = handle_.get_webview_window(Window::Main.into()) else {
+            debug!("unable to set Memos version in Help menu. Main window not found.");
+            return;
+        };
+        let Some(menu) = main_window.menu() else {
+            return;
+        };
+        let version_text = format!("Memos v{version}");
+        menu.items()
+            .iter()
+            .flat_map(|item| item.iter())
+            .filter_map(|menu| menu.as_submenu())
+            .find_map(|submenu| {
+                submenu
+                    .get(&MainMenu::HelpMemosVersion.id())
+                    .and_then(|entry| entry.as_menuitem().cloned())
+            })
+            .map(|menuitem| menuitem.set_text(version_text));
+    });
+    if let Err(error) = posted {
+        debug!("unable to post Memos version menu update: {error}");
+    }
 }

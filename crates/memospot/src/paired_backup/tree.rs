@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
 
 /// SHA-256 of one file, streamed in fixed-size chunks.
-pub(super) async fn hash_file(path: &Path) -> Result<String, BackupError> {
+pub(crate) async fn hash_file(path: &Path) -> Result<String, BackupError> {
     let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|error| io_error(path, &error))?;

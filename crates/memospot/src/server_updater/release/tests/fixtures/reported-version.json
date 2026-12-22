@@ -1,0 +1,8 @@
+{
+  "version": "26.12.20-dev.3f0390d",
+  "commit": "3f0390d",
+  "demo": false,
+  "instanceUrl": "",
+  "accessMode": "INSTANCE_ACCESS_MODE_PRIVATE",
+  "needsSetup": true
+}

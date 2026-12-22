@@ -1,0 +1,137 @@
+{
+  "assets": [
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/container-digests.json",
+      "name": "container-digests.json",
+      "size": 1748
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-darwin-arm64.tar.gz",
+      "name": "memos-26.11.3-darwin-arm64.tar.gz",
+      "size": 25130944
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-darwin-x86_64.tar.gz",
+      "name": "memos-26.11.3-darwin-x86_64.tar.gz",
+      "size": 26574523
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-darwin-x86_64_v2.tar.gz",
+      "name": "memos-26.11.3-darwin-x86_64_v2.tar.gz",
+      "size": 26564866
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-darwin-x86_64_v3.tar.gz",
+      "name": "memos-26.11.3-darwin-x86_64_v3.tar.gz",
+      "size": 26563488
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-freebsd-arm64.tar.gz",
+      "name": "memos-26.11.3-freebsd-arm64.tar.gz",
+      "size": 23855755
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-freebsd-x86_64.tar.gz",
+      "name": "memos-26.11.3-freebsd-x86_64.tar.gz",
+      "size": 25969203
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-freebsd-x86_64_v2.tar.gz",
+      "name": "memos-26.11.3-freebsd-x86_64_v2.tar.gz",
+      "size": 25959880
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-freebsd-x86_64_v3.tar.gz",
+      "name": "memos-26.11.3-freebsd-x86_64_v3.tar.gz",
+      "size": 25955544
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-arm64.tar.gz",
+      "name": "memos-26.11.3-linux-arm64.tar.gz",
+      "size": 23978305
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-armv5l.tar.gz",
+      "name": "memos-26.11.3-linux-armv5l.tar.gz",
+      "size": 24492829
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-armv6l.tar.gz",
+      "name": "memos-26.11.3-linux-armv6l.tar.gz",
+      "size": 24462892
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-armv7l.tar.gz",
+      "name": "memos-26.11.3-linux-armv7l.tar.gz",
+      "size": 24443863
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-i386.tar.gz",
+      "name": "memos-26.11.3-linux-i386.tar.gz",
+      "size": 24655898
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-ppc64le.tar.gz",
+      "name": "memos-26.11.3-linux-ppc64le.tar.gz",
+      "size": 23878412
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-riscv64.tar.gz",
+      "name": "memos-26.11.3-linux-riscv64.tar.gz",
+      "size": 25304863
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-s390x.tar.gz",
+      "name": "memos-26.11.3-linux-s390x.tar.gz",
+      "size": 25822224
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-x86_64.tar.gz",
+      "name": "memos-26.11.3-linux-x86_64.tar.gz",
+      "size": 26103493
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-x86_64_v2.tar.gz",
+      "name": "memos-26.11.3-linux-x86_64_v2.tar.gz",
+      "size": 26100248
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-linux-x86_64_v3.tar.gz",
+      "name": "memos-26.11.3-linux-x86_64_v3.tar.gz",
+      "size": 26090867
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-windows-arm64.zip",
+      "name": "memos-26.11.3-windows-arm64.zip",
+      "size": 23910195
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-windows-i386.zip",
+      "name": "memos-26.11.3-windows-i386.zip",
+      "size": 25337646
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-windows-x86_64.zip",
+      "name": "memos-26.11.3-windows-x86_64.zip",
+      "size": 26318460
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-windows-x86_64_v2.zip",
+      "name": "memos-26.11.3-windows-x86_64_v2.zip",
+      "size": 26315637
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3-windows-x86_64_v3.zip",
+      "name": "memos-26.11.3-windows-x86_64_v3.zip",
+      "size": 26307421
+    },
+    {
+      "browser_download_url": "https://github.com/memospot/memos-builds/releases/download/26.11.3/memos-26.11.3_SHA256SUMS.txt",
+      "name": "memos-26.11.3_SHA256SUMS.txt",
+      "size": 2424
+    }
+  ],
+  "prerelease": false,
+  "published_at": "2026-11-28T21:12:52Z",
+  "tag_name": "26.11.3"
+}
