@@ -116,6 +116,7 @@ pub(super) async fn create_backup_at(
 ) -> PairedBackupManifest {
     let binary_path = dir.path().join(format!("target-memos-{version}"));
     std::fs::write(&binary_path, binary_bytes).expect("target binary");
+    make_executable(&binary_path);
     create_paired_backup(&CreatePairedBackup {
         backups_dir: fx.backups_dir(),
         database_path: db_path_of(&fx.state),

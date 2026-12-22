@@ -440,6 +440,29 @@ pub async fn restore_paired_backup(
             return Err(abort_restore(error, &staged_sidecars, backup_dir).await);
         }
     };
+    // The override must be executable to be resolved at all: a
+    // backup whose binary copy lost its mode bits (restored
+    // from elsewhere) would otherwise be silently ignored in
+    // favor of a bundled or system binary. Mirror the install
+    // swap leg's chmod on the staged copy before commit.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let chmodded = async {
+            let mut permissions = tokio::fs::metadata(&binary_stage)
+                .await
+                .map_err(|error| io_error(&binary_stage, &error))?
+                .permissions();
+            permissions.set_mode(0o755);
+            tokio::fs::set_permissions(&binary_stage, permissions)
+                .await
+                .map_err(|error| io_error(&binary_stage, &error))
+        }
+        .await;
+        if let Err(error) = chmodded {
+            return Err(abort_restore(error, &staged_sidecars, backup_dir).await);
+        }
+    }
     let database_stage = match &manifest.database {
         Some(database) => match stage_copy(
             &artifact_path(backup_dir, &database.file_name)?,

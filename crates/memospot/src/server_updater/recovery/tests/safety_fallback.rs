@@ -52,6 +52,7 @@ async fn safety_fallback_fixture(
     let make_backup = |version: &str, bytes: &[u8]| {
         let binary_path = dir.path().join(format!("bin-{version}"));
         std::fs::write(&binary_path, bytes).expect("backup binary source");
+        make_executable(&binary_path);
         crate::paired_backup::CreatePairedBackup {
             backups_dir: backups_dir.clone(),
             database_path: db_path_of(&state),
