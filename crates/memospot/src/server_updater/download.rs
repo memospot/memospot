@@ -268,12 +268,9 @@ async fn prepare_inner(
     {
         // Best-effort quarantine removal so Gatekeeper does not
         // block the swapped-in binary on first spawn.
+        let binary_path = extracted.binary_path.to_string_lossy().into_owned();
         let _ = tokio::process::Command::new("xattr")
-            .args([
-                "-d",
-                "com.apple.quarantine",
-                &extracted.binary_path.to_string_lossy(),
-            ])
+            .args(["-d", "com.apple.quarantine", binary_path.as_str()])
             .output()
             .await;
     }

@@ -59,7 +59,7 @@ strum_macros = { workspace = true }
 sysinfo = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 tokio-util = { workspace = true }
 ts-rs = { workspace = true }
 url = { workspace = true, features = ["serde"] }
