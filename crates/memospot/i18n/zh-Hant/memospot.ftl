@@ -5,6 +5,7 @@ appmenu-check-for-updates = &檢查更新…
 appmenu-open-in-browser = &在瀏覽器中打開…
 appmenu-quit = &退出
 appmenu-settings = &設置
+appmenu-update-memos-server = &更新 Memos 伺服器…
 dialog-generic-error = 錯誤
 dialog-generic-info = 資訊
 dialog-update-check-failed =
@@ -96,12 +97,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     無法寫入日誌配置文件：
     { $file }
-panic-orphaned-server-unterminable = 上一次執行的 Memos 伺服器仍在執行且無法停止！
+panic-orphaned-server-unterminable =
+    上一次執行的 Memos 伺服器仍在執行且無法停止！
     連接埠：{ $port }
     PID：{ $pid }
     執行檔：{ $executable }
     設定：{ $config }
-
+    
     請手動停止該程序，然後重新啟動 Memospot。
     已阻止在同一個資料庫上啟動第二個伺服器。
 panic-portpicker-error = 無法找到可用的端口來綁定 Memos！
@@ -142,10 +144,11 @@ warn-failed-to-backup-database =
     備份數據庫失敗：
     
     { $error }
-warn-unmanaged-memos-responder = 上一個連接埠上已有一個 Memos 伺服器在執行！
+warn-unmanaged-memos-responder =
+    上一個連接埠上已有一個 Memos 伺服器在執行！
     上一個連接埠：{ $prev_port }
     新連接埠：{ $new_port }
-
+    
     Memospot 將使用新的連接埠。
     如果另一個伺服器共用此資料庫，請將其停止；否則請更新固定到舊連接埠的用戶端。
 windowmenu = &窗口
