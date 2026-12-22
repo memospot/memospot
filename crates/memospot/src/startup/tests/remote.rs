@@ -60,6 +60,7 @@ fn invalid_remote_resolves_to_recovery_plan_without_updater() {
         initial_config: config.clone(),
         current_config: config,
         updater_due: false,
+        updater_journal: crate::startup::UpdaterJournalPlan::None,
         main_title: "Memospot".to_string(),
         unmanaged_responder_port: None,
     };

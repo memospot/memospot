@@ -169,6 +169,26 @@ pub struct StartupInputs {
     pub ports: Ports,
 }
 
+/// What startup found in the server-updater install journal.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum UpdaterJournalPlan {
+    /// No journal, or none requiring action.
+    None,
+    /// A pre-spawn `backed_up` journal whose override still
+    /// matches the backup: delete it after single-instance
+    /// arbitration (setup owns the mutation).
+    AutoClear,
+    /// An active journal blocks spawning until the updater
+    /// screen's recovery retry restores the paired backup.
+    RecoveryRequired,
+}
+
+impl UpdaterJournalPlan {
+    pub fn requires_recovery(&self) -> bool {
+        matches!(self, Self::RecoveryRequired)
+    }
+}
+
 /// The whole startup decision: everything `run()` needs to execute.
 ///
 /// `current_config` already carries startup mutations (resolved port in
@@ -180,6 +200,7 @@ pub struct StartupPlan {
     pub initial_config: Config,
     pub current_config: Config,
     pub updater_due: bool,
+    pub updater_journal: UpdaterJournalPlan,
     pub main_title: String,
     /// Previous port with an unmanaged Memos responder, when startup
     /// will spawn the managed server on a different port.
@@ -219,6 +240,17 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         apply_debug_overrides(&mut effective_memos);
     }
 
+    // Server-updater journal pre-check (read-only): an active
+    // journal yields recovery-required instead of any
+    // orphan-abort panic dialog below. Auto-clear deletion and
+    // the staging sweep defer to setup, after single-instance
+    // arbitration, so a second instance can never mutate a live
+    // session's journal here.
+    let updater_paths = crate::server_updater::updater_paths(&memospot_data);
+    let mut journal_outcome = crate::server_updater::journal::startup_outcome(&updater_paths);
+    let recovery_required = journal_outcome
+        == crate::server_updater::journal::StartupJournalOutcome::RecoveryRequired;
+
     // Cleanup orphaned Memos processes using the effective startup port.
     // Recovery runs here, before port resolution below replaces it.
     let recovery = (ports.recover_orphaned)(&effective_memos);
@@ -253,35 +285,83 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         is_debug,
     ) {
         Ok(runtime) => runtime,
-        Err(
-            error @ (ResolveRuntimeError::CustomMemosDataDirectory { .. }
-            | ResolveRuntimeError::DatabaseFileNotWritable { .. }),
-        ) => {
-            if matches!(recovery, RecoveryOutcome::Blocked { .. })
-                && let Ok((_, target)) = resolve_target_and_binary(
+        Err(error) => {
+            if recovery_required {
+                // An active journal turns every resolution failure
+                // into the recovery-required plan below: no panic
+                // dialog, and the retry re-resolves after the user
+                // repairs configuration. The fallback runtime only
+                // carries best-effort paths for the recovery UI.
+                fallback_runtime(
                     &snapshot_config,
                     &effective_memos,
+                    effective_port,
                     &memospot_data,
                     &memospot_cwd,
+                    &app_version,
                 )
-                && target.is_managed()
-                && let RecoveryOutcome::Blocked {
-                    pid,
-                    port,
-                    executable,
-                } = recovery.clone()
-            {
-                return Err(StartupError::OrphanedServerUnterminable {
-                    port,
-                    pid,
-                    executable,
-                    config_path,
-                });
+            } else if matches!(
+                error,
+                ResolveRuntimeError::CustomMemosDataDirectory { .. }
+                    | ResolveRuntimeError::DatabaseFileNotWritable { .. }
+            ) {
+                if matches!(recovery, RecoveryOutcome::Blocked { .. })
+                    && let Ok((_, target)) = resolve_target_and_binary(
+                        &snapshot_config,
+                        &effective_memos,
+                        &memospot_data,
+                        &memospot_cwd,
+                    )
+                    && target.is_managed()
+                    && let RecoveryOutcome::Blocked {
+                        pid,
+                        port,
+                        executable,
+                    } = recovery.clone()
+                {
+                    return Err(StartupError::OrphanedServerUnterminable {
+                        port,
+                        pid,
+                        executable,
+                        config_path,
+                    });
+                }
+                return Err(error.into());
+            } else {
+                return Err(error.into());
             }
-            return Err(error.into());
         }
-        Err(error) => return Err(error.into()),
     };
+
+    // Auto-clear only survives when no drift appeared during
+    // resolution: a moved database or a shadowing explicit
+    // binary turns it into recovery-required naming the drift.
+    if let crate::server_updater::journal::StartupJournalOutcome::AutoClear(ref journal) =
+        journal_outcome
+    {
+        let shadowed = !effective_memos
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+            && !same_path(&runtime.paths.memos_bin, &updater_paths.active_binary);
+        if shadowed || !same_path(&runtime.paths.memos_db_file, &journal.database_file) {
+            warn!(
+                "server-updater journal drift at startup (database {} vs {}, \
+                 binary {} vs {}); recovery required",
+                runtime.paths.memos_db_file.display(),
+                journal.database_file.display(),
+                runtime.paths.memos_bin.display(),
+                updater_paths.active_binary.display(),
+            );
+            journal_outcome =
+                crate::server_updater::journal::StartupJournalOutcome::RecoveryRequired;
+        }
+    }
+    let recovery_required = journal_outcome
+        == crate::server_updater::journal::StartupJournalOutcome::RecoveryRequired;
+
     let server_target = &runtime.active_server.target;
 
     // Fail closed only for a managed target: a verified orphan that
@@ -296,7 +376,7 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
             port,
             executable,
         } => {
-            if server_target.is_managed() {
+            if server_target.is_managed() && !recovery_required {
                 return Err(StartupError::OrphanedServerUnterminable {
                     port,
                     pid,
@@ -362,6 +442,17 @@ pub fn resolve(inputs: StartupInputs) -> Result<StartupPlan, StartupError> {
         initial_config,
         current_config,
         updater_due,
+        updater_journal: match journal_outcome {
+            crate::server_updater::journal::StartupJournalOutcome::None => {
+                UpdaterJournalPlan::None
+            }
+            crate::server_updater::journal::StartupJournalOutcome::AutoClear(_) => {
+                UpdaterJournalPlan::AutoClear
+            }
+            crate::server_updater::journal::StartupJournalOutcome::RecoveryRequired => {
+                UpdaterJournalPlan::RecoveryRequired
+            }
+        },
         main_title,
         unmanaged_responder_port,
     })
@@ -440,16 +531,7 @@ pub fn resolve_runtime(
     check_database_files_writable(&effective_memos, &memos_data)?;
     let memos_db_file = database_file_path(&effective_memos, &memos_data);
 
-    let user_agent = config_snapshot
-        .memospot
-        .remote
-        .user_agent
-        .as_deref()
-        .filter(|v| !v.is_empty() && config_snapshot.memospot.remote.enabled.unwrap_or_default())
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| {
-            format!("Mozilla/5.0 (x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Memospot/{app_version}")
-        });
+    let user_agent = resolve_user_agent(config_snapshot, app_version);
 
     Ok(RuntimeContext {
         paths: RuntimePaths {
@@ -468,6 +550,98 @@ pub fn resolve_runtime(
     })
 }
 
+/// Whether two paths denote the same file, canonicalizing both
+/// when possible (symlinked data directories, macOS `/tmp`).
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// The tier a resolved binary came from: an explicitly configured
+/// `binary_path` wins, then the server-updater override, then the
+/// bundled search.
+pub(crate) fn binary_origin(
+    memos_bin: &Path,
+    configured_binary_path: Option<&str>,
+    memospot_data: &Path,
+) -> crate::paired_backup::BinaryOrigin {
+    use crate::paired_backup::BinaryOrigin;
+    if configured_binary_path
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        let override_binary = crate::server_updater::updater_paths(memospot_data).active_binary;
+        if same_path(memos_bin, &override_binary) {
+            return BinaryOrigin::Override;
+        }
+        BinaryOrigin::Bundled
+    } else {
+        BinaryOrigin::Explicit
+    }
+}
+
+fn resolve_user_agent(config_snapshot: &Config, app_version: &str) -> String {
+    config_snapshot
+        .memospot
+        .remote
+        .user_agent
+        .as_deref()
+        .filter(|v| !v.is_empty() && config_snapshot.memospot.remote.enabled.unwrap_or_default())
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| {
+            format!("Mozilla/5.0 (x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Memospot/{app_version}")
+        })
+}
+
+/// Best-effort runtime for the recovery-required plan when real
+/// resolution failed: paths come from the same user-path outcomes
+/// resolution uses, with the deterministic override binary when
+/// unset. No spawn ever reads this snapshot's binary while
+/// recovery is required; the retry re-resolves for real.
+fn fallback_runtime(
+    config_snapshot: &Config,
+    effective_memos: &Memos,
+    effective_port: u16,
+    memospot_data: &Path,
+    memospot_cwd: &Path,
+    app_version: &str,
+) -> RuntimeContext {
+    let user_paths = UserPaths::from_env(memospot_data.to_path_buf());
+    let memos_bin = match user_paths.memos_binary(effective_memos.binary_path.as_deref()) {
+        MemosBinaryOutcome::Resolved(path) | MemosBinaryOutcome::Unusable(path) => path,
+        MemosBinaryOutcome::Unset => {
+            crate::server_updater::updater_paths(memospot_data).active_binary
+        }
+        MemosBinaryOutcome::Unresolved(configured) => PathBuf::from(configured),
+    };
+    let memos_data = match user_paths.memos_data(effective_memos.data.as_deref()) {
+        MemosDataOutcome::Default(path)
+        | MemosDataOutcome::Resolved(path)
+        | MemosDataOutcome::Invalid(path) => path,
+    };
+    RuntimeContext {
+        paths: RuntimePaths {
+            memos_db_file: database_file_path(effective_memos, &memos_data),
+            memos_bin,
+            memos_data,
+            memospot_config_file: memospot_data.join("memospot.yaml"),
+            memospot_cwd: memospot_cwd.to_path_buf(),
+            memospot_data: memospot_data.to_path_buf(),
+        },
+        active_server: ActiveServer {
+            target: resolve_server_target(config_snapshot, effective_port),
+            user_agent: resolve_user_agent(config_snapshot, app_version),
+        },
+        memos: effective_memos.clone(),
+    }
+}
+
 /// Resolve the server target and the Memos binary for an effective
 /// snapshot: the target from the snapshot port, converted to the
 /// invalid-binary state for an unusable configured binary.
@@ -483,7 +657,13 @@ fn resolve_target_and_binary(
     match user_paths.memos_binary(effective_memos.binary_path.as_deref()) {
         MemosBinaryOutcome::Resolved(path) => Ok((path, server_target)),
         MemosBinaryOutcome::Unset => {
-            Ok((find_memos(memospot_data, memospot_cwd)?, server_target))
+            let override_binary =
+                crate::server_updater::updater_paths(memospot_data).active_binary;
+            if crate::user_path::is_executable_file(&override_binary) {
+                Ok((override_binary, server_target))
+            } else {
+                Ok((find_memos(memospot_data, memospot_cwd)?, server_target))
+            }
         }
         MemosBinaryOutcome::Unusable(path) => Ok(invalid_binary_target(path, server_target)),
         MemosBinaryOutcome::Unresolved(configured) => Ok(invalid_binary_target(

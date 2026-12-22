@@ -20,7 +20,8 @@ fn registered_commands() -> Vec<String> {
             let line = line.trim();
             let rest = line
                 .strip_prefix("cmd::")
-                .or_else(|| line.strip_prefix("paste_image::"))?;
+                .or_else(|| line.strip_prefix("paste_image::"))
+                .or_else(|| line.strip_prefix("server_updater::commands::"))?;
             let name = rest.trim_end_matches(',').trim();
             (!name.is_empty()).then(|| name.to_string())
         })

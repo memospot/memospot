@@ -108,6 +108,13 @@ pub(crate) trait ProcessPort: Send + Sync {
         identity: ProcessIdentity,
         expected_binary: Option<&Path>,
     ) -> TerminationFuture<'_>;
+    /// Live processes whose executable matches `expected`, using
+    /// the same canonicalized, `(deleted)`-suffix-aware matching
+    /// as termination. Used by journal recovery, where spawn may
+    /// have preceded the PID record entirely. `None` means the
+    /// process list could not be enumerated at all — callers must
+    /// not read it as "no process found".
+    fn find_by_executable(&self, expected: &Path) -> Option<Vec<ProcessIdentity>>;
 }
 
 /// Reachability probe for orphan recovery.
@@ -279,6 +286,26 @@ impl ProcessPort for ProductionProcessPort {
                 }
             }
         })
+    }
+
+    fn find_by_executable(&self, expected: &Path) -> Option<Vec<ProcessIdentity>> {
+        let Ok(mut sys) = System::new() else {
+            return None;
+        };
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        Some(
+            sys.processes()
+                .values()
+                .filter_map(|process| {
+                    let exe = process.exe()?;
+                    executable_matches_expected(exe, expected).then_some(process)
+                })
+                .map(|process| ProcessIdentity {
+                    pid: process.pid().as_u32(),
+                    start_time: Some(process.start_time()).filter(|start_time| *start_time > 0),
+                })
+                .collect(),
+        )
     }
 }
 

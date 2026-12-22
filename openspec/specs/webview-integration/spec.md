@@ -20,7 +20,7 @@ The system SHALL run the Memos frontend within a native desktop window.
 
 ### Requirement: Main windows reconnect after an in-place server restart
 
-After the managed Memos server restarts in place (see memos-server-management), every main-route window SHALL reconnect to the restarted server without changing route, while the settings window keeps its content. A window still on the loading route SHALL reload so the loader flow re-reads the freshly resolved server state; a window already showing Memos SHALL reload, or navigate to the same path and query on the rebound origin when the port changed.
+After the managed Memos server restarts in place (see memos-server-management), every main-route window SHALL reconnect to the restarted server without changing route, while the settings and server-updater windows keep their content. A window still on the loading route SHALL reload so the loader flow re-reads the freshly resolved server state; a window already showing Memos SHALL reload, or navigate to the same path and query on the rebound origin when the port changed.
 
 #### Scenario: Loader window reloads
 
@@ -41,6 +41,30 @@ After the managed Memos server restarts in place (see memos-server-management), 
 
 - **WHEN** an in-place restart completes with the settings window open
 - **THEN** the settings window keeps its route and content
+
+#### Scenario: Server-updater window is unaffected
+
+- **WHEN** an in-place restart completes with the server-updater window open
+- **THEN** the server-updater window keeps its route and content
+
+### Requirement: Server Updater Window Lifecycle
+
+The system SHALL provide a dedicated server-updater window. Closing it SHALL hide it instead of destroying it, and reopening SHALL reattach to the live backend operation state.
+
+#### Scenario: Open or focus
+
+- **WHEN** the server updater is opened while its window exists hidden or visible
+- **THEN** the window is shown and focused instead of a second window being created
+
+#### Scenario: Close hides the window
+
+- **WHEN** the user closes the server-updater window during an operation
+- **THEN** the window disappears and the operation continues in the background
+
+#### Scenario: Reopen reattaches to live state
+
+- **WHEN** the server-updater window is reopened during or after an operation
+- **THEN** it shows the operation's current phase and progress without restarting the operation
 
 ### Requirement: Custom User Agent
 

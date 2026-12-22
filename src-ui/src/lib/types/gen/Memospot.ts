@@ -4,6 +4,7 @@ import type { EnvironmentVariables } from "./EnvironmentVariables";
 import type { Log } from "./Log";
 import type { Migrations } from "./Migrations";
 import type { RemoteServer } from "./RemoteServer";
+import type { ServerUpdater } from "./ServerUpdater";
 import type { Updater } from "./Updater";
 import type { Window } from "./Window";
 
@@ -24,6 +25,10 @@ migrations: Migrations, log: Log,
  * Remote server settings.
  */
 remote: RemoteServer, 
+/**
+ * Built-in Memos server updater preferences.
+ */
+server_updater: ServerUpdater, 
 /**
  * Updater settings.
  */

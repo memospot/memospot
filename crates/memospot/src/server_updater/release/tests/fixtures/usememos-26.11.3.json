@@ -1,0 +1,47 @@
+{
+  "assets": [
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/checksums.txt",
+      "name": "checksums.txt",
+      "size": 693
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_darwin_amd64.tar.gz",
+      "name": "memos_26.11.3_darwin_amd64.tar.gz",
+      "size": 26566004
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_darwin_arm64.tar.gz",
+      "name": "memos_26.11.3_darwin_arm64.tar.gz",
+      "size": 25127782
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_linux_amd64.tar.gz",
+      "name": "memos_26.11.3_linux_amd64.tar.gz",
+      "size": 26098183
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_linux_arm64.tar.gz",
+      "name": "memos_26.11.3_linux_arm64.tar.gz",
+      "size": 23975779
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_linux_armv7.tar.gz",
+      "name": "memos_26.11.3_linux_armv7.tar.gz",
+      "size": 24436729
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_windows_amd64.zip",
+      "name": "memos_26.11.3_windows_amd64.zip",
+      "size": 26509110
+    },
+    {
+      "browser_download_url": "https://github.com/usememos/memos/releases/download/26.11.3/memos_26.11.3_windows_arm64.zip",
+      "name": "memos_26.11.3_windows_arm64.zip",
+      "size": 24050944
+    }
+  ],
+  "prerelease": false,
+  "published_at": "2026-11-28T05:54:50Z",
+  "tag_name": "26.11.3"
+}

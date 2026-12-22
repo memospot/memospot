@@ -19,14 +19,17 @@ use std::path::{Path, PathBuf};
 mod restore;
 mod tree;
 
-// Re-exported at the module seam for future Step 2 callers; only
-// tests consume them in Step 1.
+// Re-exported at the module seam for the updater's paired
+// operations.
 #[allow(unused_imports)]
 pub use restore::{restore_paired_backup, verify_paired_backup};
-use tree::{copy_tree, hash_file, hash_tree};
+pub(crate) use tree::hash_file;
+use tree::{copy_tree, hash_tree};
 
 #[cfg(test)]
 mod tests;
+
+use ts_rs::TS;
 
 /// Manifest schema this build can verify and restore.
 pub const PAIRED_BACKUP_SCHEMA_VERSION: u32 = 1;
@@ -37,7 +40,7 @@ const DIST_DIR_NAME: &str = "dist";
 const BACKUP_KIND: &str = "paired";
 
 /// Where the backed-up binary came from at capture time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(TS, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BinaryOrigin {
     /// Bundled with the Memospot install.
@@ -128,6 +131,16 @@ pub struct RestoreDestination {
     pub override_dist_path: PathBuf,
 }
 
+/// How a journal-recovery process scan verified ownership: the
+/// scan found the override process and termination by verified
+/// identity confirmed it exited, or the scan found nothing and
+/// nothing answers on the journal's bound port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanVerification {
+    Terminated,
+    AbsentNoResponder,
+}
+
 /// Proof that no managed server can still hold the database, the
 /// only way a restore may proceed.
 ///
@@ -149,6 +162,10 @@ enum StoppedProofKind {
     VerifiedNotRunning,
     /// A startup orphan-recovery clear.
     RecoveryClear(crate::managed_server::RecoveryClearKind),
+    /// A journal-recovery process scan verified no server runs
+    /// the override binary (terminated by verified identity, or
+    /// absent with no responder on the bound port).
+    ScanVerified,
 }
 
 impl StoppedProof {
@@ -169,13 +186,29 @@ impl StoppedProof {
         }
     }
 
+    /// Proof from a journal-recovery process scan. The caller
+    /// must have run the full proof sequence (record recovery
+    /// without the `NoRecord` shortcut, scan by executable with
+    /// termination by verified identity, and the bound-port
+    /// responder check for the absent case); this constructor
+    /// only mints, it does not re-check.
+    pub(crate) fn from_scan_verification(verification: ScanVerification) -> Self {
+        match verification {
+            ScanVerification::Terminated | ScanVerification::AbsentNoResponder => Self {
+                kind: StoppedProofKind::ScanVerified,
+            },
+        }
+    }
+
     /// Proof from a startup recovery outcome, if it cleared with
     /// ownership resolved.
     ///
     /// Every clear kind proves no recorded server holds the
     /// database except `UnverifiableNoResponder`: identity
     /// inspection failed there, and a hung orphan answers no ping
-    /// either, so that clear can never become a proof.
+    /// either, so that clear can never become a proof. Callers
+    /// that need the stricter journal rule (where even
+    /// `NoRecord` never proves) check the clear kind first.
     pub fn from_recovery_outcome(outcome: &RecoveryOutcome) -> Option<Self> {
         match outcome.clear_kind() {
             Some(crate::managed_server::RecoveryClearKind::UnverifiableNoResponder) | None => {
@@ -600,6 +633,20 @@ async fn read_manifest(backup_dir: &Path) -> Result<PairedBackupManifest, Backup
         });
     }
     serde_json::from_str(&text).map_err(corrupt)
+}
+
+/// Read one backup's manifest without verifying artifact hashes:
+/// the drift pre-checks that must run before anything stops.
+pub(crate) async fn read_paired_manifest(
+    backup_dir: &Path,
+) -> Result<PairedBackupManifest, BackupError> {
+    read_manifest(backup_dir).await
+}
+
+/// The directory holding one paired backup id under a backups
+/// directory, whether or not it exists.
+pub(crate) fn paired_backup_dir(backups_dir: &Path, backup_id: &str) -> PathBuf {
+    paired_dir(backups_dir).join(backup_id)
 }
 
 /// List paired backups under a backups directory, newest first.

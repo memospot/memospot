@@ -51,6 +51,27 @@ impl Default for RemoteServer {
 }
 
 #[derive(TS, Debug, PartialEq, Clone, Deserialize, Serialize)]
+pub struct ServerUpdater {
+    /// Selected Memos server release source as an `owner/repo` slug.
+    /// `None` or blank selects the default `memospot/memos-builds`
+    /// preset; the two presets are the well-known slugs themselves.
+    pub source: Option<String>,
+    /// Per-source glob overrides, keyed by the same `owner/repo`
+    /// slug. Only sources whose glob the user edited carry an entry;
+    /// a missing source means auto mode.
+    #[serde(default)]
+    pub globs: HashMap<String, String>,
+}
+impl Default for ServerUpdater {
+    fn default() -> Self {
+        Self {
+            source: None,
+            globs: HashMap::new(),
+        }
+    }
+}
+
+#[derive(TS, Debug, PartialEq, Clone, Deserialize, Serialize)]
 pub struct EnvironmentVariables {
     pub enabled: Option<bool>,
     pub vars: Option<HashMap<String, String>>,
@@ -138,6 +159,9 @@ pub struct Memospot {
     pub log: Log,
     /// Remote server settings.
     pub remote: RemoteServer,
+    /// Built-in Memos server updater preferences.
+    #[serde(default)]
+    pub server_updater: ServerUpdater,
     /// Updater settings.
     pub updater: Updater,
     /// Window settings.

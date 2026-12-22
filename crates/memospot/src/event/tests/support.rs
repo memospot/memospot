@@ -81,6 +81,10 @@ impl EventEffects for RecordingEffects {
         self.record("open_settings".to_string());
     }
 
+    fn open_server_updater(&self) {
+        self.record("open_server_updater".to_string());
+    }
+
     fn open_main_clone(&self, title: String) {
         self.record(format!("open_clone:{title}"));
     }

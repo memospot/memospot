@@ -164,7 +164,7 @@ impl<E: PathEnv> UserPaths<E> {
 
 /// Whether `path` is a regular file with executable permission bits on
 /// platforms that expose them.
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };

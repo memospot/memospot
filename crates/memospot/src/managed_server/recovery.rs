@@ -78,9 +78,8 @@ pub enum RecoveryOutcome {
 impl RecoveryOutcome {
     /// The clear kind when recovery cleared startup, else `None`.
     ///
-    /// Consumed by the paired-backup stopped proof; allowed dead
-    /// until Step 2's restore path calls it in production.
-    #[allow(dead_code)]
+    /// Consumed by the paired-backup stopped proof and the
+    /// journal proof sequence in production.
     pub fn clear_kind(&self) -> Option<RecoveryClearKind> {
         match self {
             Self::Clear(kind) => Some(*kind),

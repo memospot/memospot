@@ -81,6 +81,7 @@ fn menu_app_actions_perform_their_function() {
     // THEN its observable effect runs exactly once.
     let cases = [
         (MainMenu::AppSettings, "open_settings"),
+        (MainMenu::AppServerUpdater, "open_server_updater"),
         (MainMenu::AppQuit, "exit:0"),
         (MainMenu::AppUpdate, "check_updates"),
         (MainMenu::ViewNewWindow, "open_clone:Memospot"),
@@ -94,6 +95,25 @@ fn menu_app_actions_perform_their_function() {
 
         assert_eq!(effects.journal(), vec![expected.to_string()]);
     }
+}
+
+#[test]
+fn updater_menu_action_opens_without_a_main_window() {
+    // GIVEN no main window (e.g. only the settings window is
+    // focused under the macOS app menu)
+    let dir = TempDir::new().expect("tempdir");
+    let state = event_state(&dir);
+    let effects = RecordingEffects {
+        has_main_window: false,
+        ..Default::default()
+    };
+
+    // WHEN the updater entry is chosen THEN it opens anyway,
+    // unlike actions that bail without a main window
+    dispatch_menu(&state, &effects, MainMenu::AppServerUpdater, "1.0.5")
+        .expect("updater action should succeed without a main window");
+    assert_eq!(effects.journal(), vec!["open_server_updater".to_string()]);
+    assert!(dispatch_menu(&state, &effects, MainMenu::AppSettings, "1.0.5").is_err());
 }
 
 #[test]

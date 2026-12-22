@@ -6,7 +6,7 @@
 //! persist, rebind wholesale, start, and await readiness — with a
 //! rollback funnel that restores the old snapshot on any failure
 //! after the stop. Serialized by the single-flight operation lock
-//! in `AppState` (the Step 2 updater session claims the same lock)
+//! in `AppState` (the server-updater session claims the same lock)
 //! and refused while a journal recovery-required block is active.
 
 use crate::managed_server::StopOutcome;
@@ -86,7 +86,7 @@ fn failure(
 /// clone of the configuration's Memos settings. The port stays the
 /// configured one here; callers set the probed port before the
 /// post-probe resolution, matching `resolve_runtime`'s contract.
-fn effective_snapshot(config: &Config, is_debug: bool) -> Config {
+pub(crate) fn effective_snapshot(config: &Config, is_debug: bool) -> Config {
     #[cfg(any(debug_assertions, test))]
     let mut snapshot = config.clone();
     #[cfg(not(any(debug_assertions, test)))]
@@ -100,7 +100,7 @@ fn effective_snapshot(config: &Config, is_debug: bool) -> Config {
     snapshot
 }
 
-fn target_not_managed_error(target: &ServerTarget) -> String {
+pub(crate) fn target_not_managed_error(target: &ServerTarget) -> String {
     match target {
         ServerTarget::InvalidBinary { path } => {
             format!("Memos binary path is not usable: {path}")
@@ -116,7 +116,7 @@ fn target_not_managed_error(target: &ServerTarget) -> String {
     }
 }
 
-fn stop_refusal_error(outcome: &StopOutcome) -> String {
+pub(crate) fn stop_refusal_error(outcome: &StopOutcome) -> String {
     match outcome {
         StopOutcome::SurvivorPossible => {
             "the previous Memos server is still running and could not be stopped".to_string()
@@ -533,11 +533,19 @@ async fn rollback<R: tauri::Runtime>(
 /// the port changed. No window changes route; the settings window
 /// is not a main-route window and is left alone. Best-effort per
 /// window: the server itself is already running the new snapshot.
-async fn reconcile_windows<R: tauri::Runtime>(
+pub(crate) async fn reconcile_windows<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     runtime: &RuntimeContext,
 ) {
     use tauri::Manager;
+    // During shutdown the operation completes under the lock but
+    // windows are going away; do not dispatch UI effects then.
+    if app
+        .try_state::<AppState>()
+        .is_some_and(|state| state.is_shutting_down())
+    {
+        return;
+    }
     let Some(new_url) = runtime
         .active_server
         .target
@@ -547,6 +555,15 @@ async fn reconcile_windows<R: tauri::Runtime>(
         return;
     };
     for (label, window) in app.webview_windows() {
+        // Re-checked per window: `window.url()` is a blocking
+        // main-thread round-trip, so a shutdown landing between
+        // windows must stop dispatch before the next getter.
+        if app
+            .try_state::<AppState>()
+            .is_some_and(|state| state.is_shutting_down())
+        {
+            return;
+        }
         let Ok(current_url) = window.url() else {
             continue;
         };
@@ -637,7 +654,7 @@ pub(crate) enum Reconnect {
 }
 
 pub(crate) fn reconnect_decision(label: &str, current_url: &Url, new_url: &Url) -> Reconnect {
-    if label == Window::Settings.as_str() {
+    if label == Window::Settings.as_str() || label == Window::ServerUpdater.as_str() {
         return Reconnect::Skip;
     }
     if current_url.path() == Route::Loader.text() || current_url.origin() == new_url.origin() {

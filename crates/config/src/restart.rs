@@ -1,11 +1,12 @@
+use crate::memospot::ServerUpdater;
 use crate::{Config, Memos};
 
 /// Restart impact of configuration edits.
 ///
-/// Only theme, animation, and locale changes apply live. Every other
-/// difference requires restarting Memospot, so unknown future fields
-/// fail closed toward restart: blank them above only if they genuinely
-/// take effect without one.
+/// Only theme, animation, locale, and server-updater preference
+/// changes apply live. Every other difference requires restarting
+/// Memospot, so unknown future fields fail closed toward restart:
+/// blank them above only if they genuinely take effect without one.
 impl Config {
     /// Whether a save must hot-restart the managed Memos server.
     ///
@@ -55,6 +56,9 @@ impl Config {
             config.memospot.window.theme = None;
             config.memospot.window.reduce_animation = None;
             config.memospot.window.locale = None;
+            // Server-updater preferences apply live on the updater
+            // screen and never restart Memospot or the server.
+            config.memospot.server_updater = ServerUpdater::default();
         }
         before != after
     }
