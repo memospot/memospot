@@ -4,7 +4,9 @@ use crate::readiness::ReadyError;
 use crate::server_updater::github::AssetInfo;
 use crate::server_updater::journal::JournalRead;
 use crate::server_updater::journal::read_journal;
-use crate::server_updater::release::{DEFAULT_PRESET, parse_source};
+use crate::server_updater::release::{
+    DEFAULT_PRESET, candidate_patterns, host_platform_arch, parse_source,
+};
 use crate::server_updater::session::OperationPhase;
 use crate::server_updater::test_support::{
     FakeBudgetedReady, FakeGitHub, checksum_text, db_path_of, fixed_probe, linux_release,
@@ -14,8 +16,21 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 const NEW_BINARY: &[u8] = b"new memos binary";
-const ASSET_NAME: &str = "memos-26.12.0-linux-x86_64.tar.gz";
 const TAG: &str = "26.12.0";
+
+/// Host asset for the fixture release: the base (last) preset
+/// candidate pattern for this host, instantiated with the tag.
+/// The install re-resolves assets against host candidate
+/// patterns, so a fixed Linux asset name fails on Windows/macOS.
+fn host_asset_name() -> String {
+    let (platform, arch) = host_platform_arch().expect("supported test host");
+    let source = parse_source(DEFAULT_PRESET).expect("preset");
+    let pattern = candidate_patterns(&source, platform, arch)
+        .into_iter()
+        .last()
+        .expect("candidate pattern");
+    pattern.replacen('*', TAG, 1)
+}
 
 struct Fixture {
     state: AppState,
@@ -24,6 +39,7 @@ struct Fixture {
     ready: Arc<FakeBudgetedReady>,
     probe: Arc<dyn Fn(u16) -> Option<u16> + Send + Sync>,
     app: tauri::App<tauri::test::MockRuntime>,
+    asset_name: String,
 }
 
 async fn fixture(
@@ -41,6 +57,16 @@ async fn fixture(
     std::fs::create_dir_all(data_dir.join("dist")).expect("dist dir");
     std::fs::write(data_dir.join("dist").join("index.html"), b"old-ui").expect("dist fixture");
 
+    // Seed the override tier the way a previous install would.
+    // Commit-leg resolutions must find a binary without relying
+    // on a bundled sidecar existing on this machine (clean CI
+    // checkouts have none, and find_memos then fails outright).
+    let paths = updater_paths(&data_dir);
+    std::fs::create_dir_all(&paths.active_dir).expect("active dir");
+    std::fs::write(&paths.active_binary, b"fake").expect("override binary");
+    make_executable(&paths.active_binary);
+
+    let asset_name = host_asset_name();
     let zip = zip_bytes(
         dir,
         &[("memos", NEW_BINARY), ("dist/index.html", b"new-ui")],
@@ -48,10 +74,10 @@ async fn fixture(
     .await
     .expect("zip fixture");
 
-    let mut release = linux_release(TAG, ASSET_NAME, zip.len() as u64);
+    let mut release = linux_release(TAG, &asset_name, zip.len() as u64);
     let mut github = FakeGitHub::new(release.clone(), zip.clone());
     if with_checksum {
-        let expected = checksum_text(&dir.path().join("fixture.zip"), ASSET_NAME).await;
+        let expected = checksum_text(&dir.path().join("fixture.zip"), &asset_name).await;
         let checksum_name = format!("memos-{TAG}_SHA256SUMS.txt");
         release.assets.push(AssetInfo {
             name: checksum_name,
@@ -71,6 +97,7 @@ async fn fixture(
         ready: Arc::new(FakeBudgetedReady::new(ready_results)),
         probe: Arc::new(fixed_probe(5230)),
         app,
+        asset_name,
     }
 }
 
@@ -124,7 +151,7 @@ async fn install_swaps_binary_and_clears_journal_on_healthy_gate() {
             path: "stale".to_string(),
             error: "stale failure".to_string(),
         });
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
     assert_eq!(fx.state.server_status.spawn_failure(), None);
 
     // AND the override binary/dist are the new ones, the journal
@@ -177,7 +204,7 @@ async fn failed_health_gate_rolls_back_to_the_paired_backup() {
     let db_path = db_path_of(&fx.state);
 
     // WHEN the install runs THEN the funnel restores the pair
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
 
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::RolledBack);
@@ -210,7 +237,7 @@ async fn cancel_during_download_leaves_the_old_server_untouched() {
     let bound_before = fx.state.runtime_snapshot();
 
     // WHEN the install runs THEN it ends cancelled pre-commit
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
 
     assert_eq!(fx.session().phase, OperationPhase::Cancelled);
     assert_eq!(fx.state.runtime_snapshot(), bound_before);
@@ -225,11 +252,11 @@ async fn checksum_mismatch_aborts_before_any_stop() {
     let dir = TempDir::new().expect("tempdir");
     let fx = fixture(&dir, vec![], true).await;
     let mut fx = fx;
-    fx.github.checksum_bytes = format!("{}  {ASSET_NAME}\n", "0".repeat(64)).into_bytes();
+    fx.github.checksum_bytes = format!("{}  {}\n", "0".repeat(64), fx.asset_name).into_bytes();
 
     // WHEN the install runs THEN it fails at the gate with the
     // server untouched (no stop, spawn, or termination recorded)
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
 
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::Failed);
@@ -257,7 +284,7 @@ async fn missing_checksum_pauses_for_confirmation_then_proceeds() {
 
     // WHEN the install runs THEN it proceeds past the pause
     // (bounded: a missed confirmation fails loudly, never hangs)
-    tokio::time::timeout(std::time::Duration::from_secs(30), fx.run(ASSET_NAME))
+    tokio::time::timeout(std::time::Duration::from_secs(30), fx.run(&fx.asset_name))
         .await
         .expect("install should finish once confirmed");
 
@@ -301,7 +328,7 @@ async fn remote_config_saved_mid_download_blocks_before_any_stop() {
 
     // WHEN the install runs THEN the saved remote config blocks
     // it before anything stops or spawns
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
 
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::Failed);
@@ -329,7 +356,7 @@ async fn install_refuses_when_saved_config_resolves_to_a_different_database() {
 
     // WHEN the install runs THEN the pre-stop gate refuses:
     // nothing stops, no backup is taken, and no journal binds
-    fx.run(ASSET_NAME).await;
+    fx.run(&fx.asset_name).await;
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::Failed);
     let error = session.error.clone().expect("error");
