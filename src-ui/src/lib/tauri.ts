@@ -7,6 +7,8 @@
 import { isTauri, invoke as TauriInvoke } from "@tauri-apps/api/core";
 import { open as TauriOpen } from "@tauri-apps/plugin-shell";
 import type { Operation } from "fast-json-patch";
+import type { BackupEntry } from "./types/gen/BackupEntry";
+import type { BackupManagerState } from "./types/gen/BackupManagerState";
 import type { Config } from "./types/gen/Config";
 import type { ConfigUpdateResult } from "./types/gen/ConfigUpdateResult";
 import type { ReleaseListPage } from "./types/gen/ReleaseListPage";
@@ -245,4 +247,42 @@ export async function setServerUpdaterGlob(
         source: source,
         glob: glob
     })) as ServerUpdaterPreferences;
+}
+
+/**
+ * Backup-manager commands. Only the backup-manager window may
+ * call the manager operations; `openBackupManager` is limited
+ * to the settings and server-updater windows. The backend
+ * rejects every other window label.
+ */
+export async function openBackupManager(): Promise<void> {
+    await invoke("open_backup_manager");
+}
+
+export async function getBackupManagerState(): Promise<BackupManagerState> {
+    return (await invoke("get_backup_manager_state")) as BackupManagerState;
+}
+
+export async function listBackups(): Promise<BackupEntry[]> {
+    return (await invoke("list_backups")) as BackupEntry[];
+}
+
+export async function verifyBackup(backupId: string): Promise<void> {
+    await invoke("verify_backup", { backupId: backupId });
+}
+
+export async function createBackup(): Promise<void> {
+    await invoke("create_backup");
+}
+
+export async function restoreBackup(backupId: string): Promise<void> {
+    await invoke("restore_backup", { backupId: backupId });
+}
+
+export async function deleteBackup(backupId: string): Promise<void> {
+    await invoke("delete_backup", { backupId: backupId });
+}
+
+export async function cancelBackupOperation(): Promise<void> {
+    await invoke("cancel_backup_operation");
 }

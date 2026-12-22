@@ -96,11 +96,16 @@ fn linux_file_drop_forwards_before_label_classification() {
 }
 
 #[test]
-fn only_the_server_updater_window_hides_on_close() {
+fn only_the_server_updater_and_backup_manager_windows_hide_on_close() {
     // GIVEN every window label WHEN the close policy is asked
-    // THEN only the updater window hides instead of closing
+    // THEN only the updater and backup-manager windows hide
+    // instead of closing
     assert_eq!(
         window_close_action(Window::ServerUpdater.as_str()),
+        WindowCloseAction::Hide
+    );
+    assert_eq!(
+        window_close_action(Window::BackupManager.as_str()),
         WindowCloseAction::Hide
     );
     for label in [

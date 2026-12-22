@@ -144,5 +144,35 @@ pub async fn checkpoint_verified(db_file: &Path) -> Result<(), anyhow::Error> {
     })
 }
 
+/// Run SQLite `integrity_check` against a database file (with
+/// any `-wal` sibling present, so WAL frames are included in
+/// the checked state). Success requires exactly the `ok` row;
+/// any reported problem, a missing row, or a connection failure
+/// is an error naming the findings. The caller owns the file:
+/// opening it read-write may checkpoint its WAL on close.
+pub async fn integrity_check(db_file: &Path) -> Result<(), anyhow::Error> {
+    let connection = get_database_connection(db_file).await?;
+    let stmt = sea_orm::Statement::from_string(
+        sea_orm::DbBackend::Sqlite,
+        "PRAGMA integrity_check".to_string(),
+    );
+    let rows = connection.query_all_raw(stmt).await?;
+    let mut messages: Vec<String> = Vec::new();
+    for row in &rows {
+        messages.push(
+            row.try_get::<String>("", "integrity_check")
+                .unwrap_or_else(|_| "<unreadable integrity_check row>".to_string()),
+        );
+    }
+    connection.close().await?;
+    if messages.len() == 1 && messages[0] == "ok" {
+        Ok(())
+    } else if messages.is_empty() {
+        Err(anyhow!("integrity_check reported no result"))
+    } else {
+        Err(anyhow!("integrity_check failed: {}", messages.join("; ")))
+    }
+}
+
 #[cfg(test)]
 mod tests;

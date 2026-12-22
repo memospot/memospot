@@ -11,17 +11,12 @@
 #[cfg(test)]
 mod tests;
 
-mod proof;
+pub(crate) use crate::whole_server::stop::journal_stopped_proof;
 
-pub(crate) use proof::journal_stopped_proof;
-
-use super::commit::{
-    OperationPorts, RollbackContext, backups_dir_for, check_blockers, persist_probed_port,
-    resolve_bound_runtime, rewrite_active_from_manifest, rollback_to_pair, start_and_gate,
-};
+use super::commit::{OperationPorts, check_blockers};
 use super::journal::{
-    ActiveOrigin, Journal, JournalPhase, JournalRead, delete_journal, read_journal,
-    updater_paths, write_journal,
+    Journal, JournalRead, delete_journal, read_journal, rolling_back_journal, updater_paths,
+    write_journal,
 };
 use super::session::{OperationKind, OperationPhase, ServerUpdaterSession};
 use crate::paired_backup::{
@@ -30,6 +25,10 @@ use crate::paired_backup::{
 };
 use crate::runtime_config::AppState;
 use crate::startup::same_path;
+use crate::whole_server::{
+    RollbackContext, absorb_probed_baseline, backups_dir_for, persist_probed_port,
+    resolve_bound_runtime, rewrite_active_from_manifest, rollback_to_pair, start_and_gate,
+};
 use config::Config;
 use std::path::{Path, PathBuf};
 
@@ -59,7 +58,7 @@ fn check_drift(
     paths: &super::journal::UpdaterPaths,
     recorded_db: &Path,
 ) -> Result<(), String> {
-    let (resolved_db, resolved_bin, _) = super::commit::resolve_config_paths(
+    let (resolved_db, resolved_bin, _) = crate::whole_server::resolve_config_paths(
         state,
         config_snapshot,
         ports_is_debug,
@@ -134,7 +133,7 @@ async fn finish_restore_start_inner<R: tauri::Runtime>(
     config_snapshot: &Config,
     expected_tag: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let runtime = resolve_bound_runtime(app, state, ports, config_snapshot).await?;
+    let runtime = resolve_bound_runtime(app, state, &ports.whole, config_snapshot).await?;
     if !runtime.active_server.target.is_managed() {
         session.log(
             "a remote Memos server is configured; restored files left in place, \
@@ -151,7 +150,7 @@ async fn finish_restore_start_inner<R: tauri::Runtime>(
         return Ok(expected_tag.map(str::to_string));
     }
     if let Some(probed_port) = runtime.memos.port {
-        persist_probed_port(state, ports.is_debug, config_snapshot, probed_port).await;
+        persist_probed_port(state, ports.whole.is_debug, config_snapshot, probed_port).await;
     }
     state.rebind_runtime(runtime.clone());
     let baseline = (*state.config.restart_baseline_snapshot()).clone();
@@ -159,12 +158,15 @@ async fn finish_restore_start_inner<R: tauri::Runtime>(
         app,
         state,
         session,
-        ports,
+        &ports.whole,
         &runtime,
         &baseline,
         expected_tag,
         false,
-        (OperationPhase::Starting, OperationPhase::HealthChecking),
+        (
+            crate::whole_server::LegPhase::Starting,
+            crate::whole_server::LegPhase::HealthChecking,
+        ),
     )
     .await
     {
@@ -176,13 +178,7 @@ async fn finish_restore_start_inner<R: tauri::Runtime>(
             return Err(detail);
         }
     };
-    if !ports.is_debug {
-        let mut applied = config_snapshot.clone();
-        if let Some(port) = runtime.memos.port {
-            applied.memos.port = Some(port);
-        }
-        state.config.absorb_hot_restart_baseline(&applied).await;
-    }
+    absorb_probed_baseline(state, ports.whole.is_debug, config_snapshot, &runtime).await;
     crate::server_restart::reconcile_windows(app, &state.runtime_snapshot()).await;
     Ok(Some(reported))
 }
@@ -256,33 +252,72 @@ async fn recover_present_journal<R: tauri::Runtime>(
         Ok(proof) => proof,
         Err(detail) => return fail(session, detail),
     };
+    // Select the pair to restore before binding anything: the
+    // journal's target, or — when the target is missing,
+    // corrupt, or fails hash verification — the safety backup
+    // the journal names. Verification runs before the journal
+    // rewrite below, mirroring the latest-backup retry: binding
+    // a journal to an unverifiable pair would wedge every retry
+    // on the same broken artifacts.
+    let backup_dir = paired_backup_dir(&journal.backups_dir, &journal.backup_id);
+    let (manifest, backup_id, backup_dir) = match verify_paired_backup(&backup_dir).await {
+        Ok(manifest) => (manifest, journal.backup_id.clone(), backup_dir),
+        Err(target_error) => match &journal.safety_backup_id {
+            None => {
+                return fail(
+                    session,
+                    format!(
+                        "referenced backup {} is unavailable: {target_error}",
+                        journal.backup_id
+                    ),
+                );
+            }
+            Some(safety_id) => {
+                let safety_dir = paired_backup_dir(&journal.backups_dir, safety_id);
+                match verify_paired_backup(&safety_dir).await {
+                    Ok(manifest) => (manifest, safety_id.clone(), safety_dir),
+                    Err(safety_error) => {
+                        return fail(
+                            session,
+                            format!(
+                                "backup {} is unavailable: {target_error}; \
+                                 safety backup {safety_id} is also unavailable: {safety_error}",
+                                journal.backup_id
+                            ),
+                        );
+                    }
+                }
+            }
+        },
+    };
+
     if let Err(detail) = check_drift(
         state,
-        ports.is_debug,
+        ports.whole.is_debug,
         &app.package_info().version.to_string(),
         retry_config,
         paths,
-        &journal.database_file,
+        &manifest.source_db_path,
     ) {
         return fail(session, detail);
     }
-    let backup_dir = paired_backup_dir(&journal.backups_dir, &journal.backup_id);
-    let manifest = match read_paired_manifest(&backup_dir).await {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return fail(
-                session,
-                format!(
-                    "referenced backup {} is unavailable: {error}",
-                    journal.backup_id
-                ),
-            );
-        }
-    };
 
-    // Durable `rolling_back` marker before the restore mutation.
-    let mut rolling = journal.clone();
-    rolling.phase = JournalPhase::RollingBack;
+    // Durable `rolling_back` marker naming the selected pair
+    // before the restore mutation. When the safety pair was
+    // selected the journal stops naming a fallback for itself.
+    let mut rolling = rolling_back_journal(
+        &manifest,
+        &journal.backups_dir,
+        paths,
+        journal.port,
+        journal.from_version.clone(),
+    );
+    rolling.backup_id = backup_id.clone();
+    rolling.safety_backup_id = if backup_id == journal.backup_id {
+        journal.safety_backup_id.clone()
+    } else {
+        None
+    };
     if let Err(error) = write_journal(paths, &rolling).await {
         return critical_recovery(
             state,
@@ -294,7 +329,7 @@ async fn recover_present_journal<R: tauri::Runtime>(
     if let Err(error) = restore_paired_backup(
         &backup_dir,
         &RestoreDestination {
-            database_path: journal.database_file.clone(),
+            database_path: manifest.source_db_path.clone(),
             override_binary_path: paths.active_binary.clone(),
             override_dist_path: paths.active_dist.clone(),
         },
@@ -312,7 +347,7 @@ async fn recover_present_journal<R: tauri::Runtime>(
         paths,
         retry_config,
         &manifest,
-        journal.backup_id.clone(),
+        backup_id,
     )
     .await;
 }
@@ -364,36 +399,6 @@ async fn complete_restore<R: tauri::Runtime>(
             session,
             format!("the backup was restored but the server did not start: {detail}"),
         ),
-    }
-}
-
-/// The `rolling_back` journal binding one paired backup for a
-/// restore: shared by the latest-backup retry and manual
-/// rollback so both record the identical durable marker.
-fn rolling_back_journal(
-    manifest: &crate::paired_backup::PairedBackupManifest,
-    backups_dir: &Path,
-    paths: &super::journal::UpdaterPaths,
-    port: u16,
-    from_version: Option<String>,
-) -> Journal {
-    Journal {
-        schema_version: super::journal::JOURNAL_SCHEMA_VERSION,
-        phase: JournalPhase::RollingBack,
-        backup_id: manifest.backup_id.clone(),
-        backups_dir: backups_dir.to_path_buf(),
-        database_file: manifest.source_db_path.clone(),
-        override_binary: paths.active_binary.clone(),
-        override_dist: paths.active_dist.clone(),
-        target_tag: manifest.from_version.clone().unwrap_or_default(),
-        target_binary_sha256: manifest.binary.sha256.clone(),
-        backup_binary_sha256: manifest.binary.sha256.clone(),
-        port,
-        source_repo: manifest.binary_source.repo.clone().unwrap_or_default(),
-        asset_name: manifest.binary_source.asset.clone().unwrap_or_default(),
-        binary_source: manifest.binary_source.clone(),
-        origin: ActiveOrigin::PairedRollback,
-        from_version,
     }
 }
 
@@ -470,7 +475,7 @@ async fn recover_latest_backup<R: tauri::Runtime>(
     };
     if let Err(detail) = check_drift(
         state,
-        ports.is_debug,
+        ports.whole.is_debug,
         &app.package_info().version.to_string(),
         retry_config,
         paths,
@@ -484,14 +489,19 @@ async fn recover_latest_backup<R: tauri::Runtime>(
     // next startup (never spawn a torn pair), and the journal
     // binds this retry to the exact pair being restored. The
     // atomic write also supersedes any corrupt journal bytes.
-    let (current_version, _) = super::commit::current_version(state, paths).await;
-    let journal = rolling_back_journal(
+    let (current_version, _) = crate::whole_server::current_version(state, paths).await;
+    let mut journal = rolling_back_journal(
         &manifest,
         &backups_dir,
         paths,
         fallback_port.unwrap_or_default(),
         current_version,
     );
+    journal.backup_id = latest
+        .dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| latest.backup_id.clone());
     if let Err(error) = write_journal(paths, &journal).await {
         return critical_recovery(
             state,
@@ -576,7 +586,7 @@ pub(crate) async fn run_manual_rollback<R: tauri::Runtime>(
     };
     if let Err(detail) = check_drift(
         state,
-        ports.is_debug,
+        ports.whole.is_debug,
         &app.package_info().version.to_string(),
         &op_config,
         &paths,
@@ -595,14 +605,18 @@ pub(crate) async fn run_manual_rollback<R: tauri::Runtime>(
         );
     }
 
-    let (current_version, _) = super::commit::current_version(state, &paths).await;
-    let journal = rolling_back_journal(
+    let (current_version, _) = crate::whole_server::current_version(state, &paths).await;
+    let mut journal = rolling_back_journal(
         &manifest,
         &backups_dir,
         &paths,
         bound.memos.port.unwrap_or_default(),
         current_version,
     );
+    journal.backup_id = backup_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| manifest.backup_id.clone());
     // Required durable marker before the first mutation (the
     // stop inside the funnel is not a pair mutation, and a
     // failed write leaves the running server untouched).
@@ -618,7 +632,15 @@ pub(crate) async fn run_manual_rollback<R: tauri::Runtime>(
         journal,
         install_start_config: op_config,
     };
-    match Box::pin(rollback_to_pair(app, state, session, ports, &context)).await {
+    match Box::pin(rollback_to_pair(
+        app,
+        state,
+        session,
+        &ports.whole,
+        &context,
+    ))
+    .await
+    {
         Ok(restored) => {
             session.rolled_back(
                 "rolled back to the pre-update backup; data written after that \

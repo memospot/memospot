@@ -84,7 +84,10 @@ pub async fn verify_paired_backup(
 /// The check is platform-aware: a backslash is an ordinary
 /// filename character on Unix and a separator on Windows, and
 /// `components()` on the host platform decides either way.
-fn artifact_path(backup_dir: &Path, file_name: &str) -> Result<PathBuf, BackupError> {
+pub(super) fn artifact_path(
+    backup_dir: &Path,
+    file_name: &str,
+) -> Result<PathBuf, BackupError> {
     let candidate = Path::new(file_name);
     let mut components = candidate.components();
     let is_single_normal =
@@ -119,7 +122,10 @@ async fn verify_file(
 /// Copy a file to its staged sibling temp path in the destination
 /// directory, returning the temp path. The destination itself is
 /// untouched until the commit rename.
-async fn stage_copy(source: &Path, destination: &Path) -> Result<PathBuf, BackupError> {
+pub(super) async fn stage_copy(
+    source: &Path,
+    destination: &Path,
+) -> Result<PathBuf, BackupError> {
     if let Some(parent) = destination.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -137,7 +143,7 @@ async fn stage_copy(source: &Path, destination: &Path) -> Result<PathBuf, Backup
 
 /// Copy a current destination aside so a failed commit can put it
 /// back. Any previous aside is replaced first.
-async fn copy_aside(source: &Path, aside: &Path) -> Result<(), BackupError> {
+pub(super) async fn copy_aside(source: &Path, aside: &Path) -> Result<(), BackupError> {
     if aside.exists() {
         if aside.is_dir() {
             tokio::fs::remove_dir_all(aside)
@@ -162,7 +168,7 @@ async fn copy_aside(source: &Path, aside: &Path) -> Result<(), BackupError> {
     }
 }
 
-async fn remove_path_best_effort(path: &Path) {
+pub(super) async fn remove_path_best_effort(path: &Path) {
     if path.is_dir() {
         let _ = tokio::fs::remove_dir_all(path).await;
     } else {
@@ -175,7 +181,7 @@ async fn remove_path_best_effort(path: &Path) {
 /// Called on every abort path after staging began, so a failed
 /// restore leaves no hidden copies of the previous
 /// binary/database/dist behind.
-async fn remove_asides(paths: &[PathBuf]) {
+pub(super) async fn remove_asides(paths: &[PathBuf]) {
     for path in paths {
         remove_path_best_effort(path).await;
     }
@@ -246,7 +252,7 @@ async fn rollback_commit(
 
 /// Replace one file destination from a backup copy via a temp
 /// sibling rename in the destination directory.
-async fn replace_file(source: &Path, destination: &Path) -> Result<(), BackupError> {
+pub(super) async fn replace_file(source: &Path, destination: &Path) -> Result<(), BackupError> {
     if let Some(parent) = destination.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -268,9 +274,9 @@ async fn replace_file(source: &Path, destination: &Path) -> Result<(), BackupErr
 
 /// One sidecar moved aside for the restore commit, with both
 /// paths so an uncommitted restore can roll it back.
-struct StagedSidecar {
-    original: PathBuf,
-    staged: PathBuf,
+pub(super) struct StagedSidecar {
+    pub(super) original: PathBuf,
+    pub(super) staged: PathBuf,
 }
 
 /// Move one sidecar aside to its staged sibling path, if present.
@@ -281,7 +287,7 @@ struct StagedSidecar {
 /// (`-wal.restore-old`) are never replayed by SQLite — unlike a
 /// stale `-wal` left in place, which would replay over the
 /// restored database on next open.
-async fn stage_sidecar(path: &Path) -> Result<Option<StagedSidecar>, BackupError> {
+pub(super) async fn stage_sidecar(path: &Path) -> Result<Option<StagedSidecar>, BackupError> {
     let file_name = file_name_of(path)?;
     let staged = path.with_file_name(format!("{file_name}.restore-old"));
     // A stale staged copy from an earlier committed failure is
@@ -312,7 +318,9 @@ async fn stage_sidecar(path: &Path) -> Result<Option<StagedSidecar>, BackupError
 /// what returns, and the quarantined copy is preserved either
 /// way; only the commit-error path surfaces it (combined with
 /// the commit error, asides preserved).
-async fn restore_staged_sidecars(staged: &[StagedSidecar]) -> Result<(), BackupError> {
+pub(super) async fn restore_staged_sidecars(
+    staged: &[StagedSidecar],
+) -> Result<(), BackupError> {
     let mut failure: Option<BackupError> = None;
     for sidecar in staged {
         if let Err(error) = tokio::fs::rename(&sidecar.staged, &sidecar.original).await
@@ -332,7 +340,7 @@ async fn restore_staged_sidecars(staged: &[StagedSidecar]) -> Result<(), BackupE
 /// staging error. A sidecar that cannot move back stays
 /// quarantined under its `.restore-old` name (preserved, never
 /// replayed) instead of being silently dropped.
-async fn abort_restore(
+pub(super) async fn abort_restore(
     primary: BackupError,
     staged: &[StagedSidecar],
     backup_dir: &Path,
@@ -356,7 +364,7 @@ async fn abort_restore(
 /// next open, and a failed absent-database deletion would
 /// resurrect the stale database. Restore is idempotent, so the
 /// caller may retry.
-async fn remove_file_required(path: &Path) -> Result<(), BackupError> {
+pub(super) async fn remove_file_required(path: &Path) -> Result<(), BackupError> {
     match tokio::fs::remove_file(path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -389,7 +397,7 @@ pub async fn restore_paired_backup(
         StoppedProofKind::CleanStopVerifiedCheckpoint
         | StoppedProofKind::VerifiedNotRunning
         | StoppedProofKind::RecoveryClear(_)
-        | StoppedProofKind::ScanVerified => {}
+        | StoppedProofKind::ScanVerified(_) => {}
     }
 
     let manifest = verify_paired_backup(backup_dir).await?;

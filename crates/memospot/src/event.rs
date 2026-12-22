@@ -343,15 +343,17 @@ pub(crate) fn dispatch_menu_event(
 pub(crate) enum WindowCloseAction {
     /// Close normally (destroy the window).
     Normal,
-    /// Prevent the close and hide instead: the updater window's
+    /// Prevent the close and hide instead: the window's
     /// backend operation outlives the window, and reopening
     /// reattaches to its live state.
     Hide,
 }
 
-/// Pure close policy: only the server-updater window hides.
+/// Pure close policy: only the server-updater and
+/// backup-manager windows hide (their backend operations
+/// outlive the window).
 pub(crate) fn window_close_action(label: &str) -> WindowCloseAction {
-    if label == Window::ServerUpdater.as_str() {
+    if label == Window::ServerUpdater.as_str() || label == Window::BackupManager.as_str() {
         WindowCloseAction::Hide
     } else {
         WindowCloseAction::Normal
@@ -526,11 +528,14 @@ impl<R: Runtime> EventEffects for TauriEventEffects<R> {
             .into_iter()
             .filter(|(label, _)| label != Window::Main.as_str())
             .for_each(|(label, window)| {
-                if label == Window::ServerUpdater.as_str() {
+                if label == Window::ServerUpdater.as_str()
+                    || label == Window::BackupManager.as_str()
+                {
                     // Destroy bypasses the hide-on-close intercept:
-                    // keeping the hidden updater window alive here
-                    // would stop the last-window-closed exit on
-                    // Windows/Linux, stranding a windowless process.
+                    // keeping a hidden updater/backup-manager
+                    // window alive here would stop the
+                    // last-window-closed exit on Windows/Linux,
+                    // stranding a windowless process.
                     window.destroy().ok();
                 } else {
                     window.close().ok();
@@ -563,14 +568,15 @@ pub fn handle_run_events<R: Runtime>(app: &AppHandle<R>, run_event: RunEvent) {
             .unwrap_or_else(|e| error!("failed to handle menu event: {e}"));
         }
         RunEvent::WindowEvent { label, event, .. } => {
-            // Hide-on-close for the updater window lives here,
-            // where the close-request api is still available;
-            // the decision itself is the pure window_close_action.
+            // Hide-on-close for the updater and backup-manager
+            // windows lives here, where the close-request api
+            // is still available; the decision itself is the
+            // pure window_close_action.
             if let WindowEvent::CloseRequested { api, .. } = &event
                 && window_close_action(&label) == WindowCloseAction::Hide
             {
                 api.prevent_close();
-                if let Some(window) = app.get_webview_window(Window::ServerUpdater.into()) {
+                if let Some(window) = app.get_webview_window(label.as_str()) {
                     window.hide().ok();
                 }
                 return;

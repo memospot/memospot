@@ -7,6 +7,7 @@ fn sample_journal() -> Journal {
         schema_version: JOURNAL_SCHEMA_VERSION,
         phase: JournalPhase::BackedUp,
         backup_id: "paired-20261221000000-26.11.3-26.12.0-abcdef".to_string(),
+        safety_backup_id: None,
         backups_dir: PathBuf::from("/data/backups"),
         database_file: PathBuf::from("/data/memos_prod.db"),
         override_binary: PathBuf::from("/data/server-updater/active/memos"),
@@ -23,6 +24,26 @@ fn sample_journal() -> Journal {
         },
         origin: ActiveOrigin::Install,
         from_version: Some("26.11.3".to_string()),
+    }
+}
+
+#[test]
+fn journal_without_safety_backup_id_still_parses() {
+    // GIVEN a journal written before manager restores existed
+    // (no safety_backup_id field on disk)
+    let mut value = serde_json::to_value(sample_journal()).expect("serialize sample");
+    value
+        .as_object_mut()
+        .expect("object")
+        .remove("safety_backup_id");
+    let text = serde_json::to_string(&value).expect("text");
+
+    // WHEN it is parsed THEN it reads with no safety backup
+    match parse_journal(&text, Path::new("journal.json")) {
+        JournalRead::Present(journal) => {
+            assert_eq!(journal.safety_backup_id, None);
+        }
+        other => panic!("expected present journal, got {other:?}"),
     }
 }
 

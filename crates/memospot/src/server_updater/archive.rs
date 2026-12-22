@@ -12,8 +12,9 @@
 mod tests;
 
 use super::journal::is_binary_candidate_name;
+use crate::zip::{extraction_cap, is_safe_entry_path};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Extracted install staged under one staging directory.
@@ -70,28 +71,6 @@ fn io_error(path: &Path, error: &std::io::Error) -> ArchiveError {
         path: path.to_path_buf(),
         error: error.to_string(),
     }
-}
-
-/// Extracted-size cap relative to the compressed asset: generous
-/// for binary+dist archives (~4x observed), hard-bounded.
-pub(crate) fn extraction_cap(asset_size: u64) -> u64 {
-    asset_size
-        .saturating_mul(4)
-        .saturating_add(64 * 1024 * 1024)
-}
-
-/// Whether an archive entry path is safe to write under a root:
-/// relative, no traversal, no drive or root prefix.
-fn is_safe_entry_path(path: &Path) -> bool {
-    if path.is_absolute() {
-        return false;
-    }
-    let text = path.as_os_str().to_string_lossy();
-    let drive_relative = text.len() >= 2 && text.as_bytes()[1] == b':';
-    !drive_relative
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
 /// Extract `archive_path` (zip, tar.gz, or raw binary) into

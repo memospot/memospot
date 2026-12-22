@@ -51,6 +51,17 @@ impl FakeState {
         self.journal.lock().expect("journal lock").clone()
     }
 
+    /// Script the outcome the next fake termination returns.
+    /// Crate-visible so operation tests outside the harness
+    /// module can switch the outcome mid-operation (e.g. from
+    /// a readiness-gate callback) through a cloned state Arc.
+    pub(crate) fn script_termination_outcome(&self, outcome: TerminationOutcome) {
+        *self
+            .termination_outcome
+            .lock()
+            .expect("termination outcome lock") = outcome;
+    }
+
     fn record(&self, entry: String) {
         self.journal.lock().expect("journal lock").push(entry);
     }

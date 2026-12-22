@@ -7,9 +7,8 @@
 mod tests;
 
 use super::commit::{
-    OperationPorts, StopLegError, backups_dir_for, cancel_requested, check_blockers,
-    create_backup, critical_session, current_version, fail_session, probe_and_rebind,
-    restart_old_snapshot, rollback_funnel, start_and_gate, stop_with_proof, swap_staged,
+    OperationPorts, check_blockers, critical_session, fail_session, rollback_funnel,
+    swap_staged,
 };
 use super::download::{PrepareError, prepare_staged};
 use super::journal::{
@@ -19,6 +18,11 @@ use super::journal::{
 use super::release::{ReleaseSource, find_checksum_asset, resolve_assets};
 use super::session::{OperationKind, ServerUpdaterSession};
 use crate::runtime_config::AppState;
+use crate::whole_server::{
+    LegPhase, StopLegError, absorb_probed_baseline, backups_dir_for, cancel_requested,
+    create_backup, current_version, probe_and_rebind, restart_old_snapshot, start_and_gate,
+    stop_with_proof,
+};
 use config::Config;
 
 /// One install request from the updater screen. The asset name
@@ -175,10 +179,10 @@ async fn commit_install<R: tauri::Runtime>(
     // save landing during staging is invisible here and to the
     // legs alike; check_blockers re-reads the live config only
     // for its binary-path/remote/recovery gates.
-    match super::commit::resolve_config_paths(
+    match crate::whole_server::resolve_config_paths(
         state,
         install_start_config,
-        ports.is_debug,
+        ports.whole.is_debug,
         &app.package_info().version.to_string(),
     ) {
         Ok((resolved_db, _, is_managed)) if is_managed => {
@@ -224,53 +228,60 @@ async fn commit_install<R: tauri::Runtime>(
 
     // Stop with proof. A still-unverifiable checkpoint aborts
     // pre-backup and restarts the old snapshot.
-    if let Err(error) = stop_with_proof(
+    let was_running = match stop_with_proof(
         state,
         session,
         &install_start_runtime.paths.memos_db_file,
-        super::session::OperationPhase::Stopping,
+        LegPhase::Stopping,
     )
     .await
     {
-        match error {
-            StopLegError::CheckpointFailed(detail) => {
-                match restart_old_snapshot(
-                    app,
-                    state,
-                    session,
-                    ports,
-                    baseline_config,
-                    from_version.as_deref(),
-                )
-                .await
-                {
-                    Ok(_) => fail_session(
-                        session,
-                        format!("{detail}; the previous server state was restored"),
-                    ),
-                    Err(restart_error) => critical_session(
+        Ok((_, was_running)) => was_running,
+        Err(error) => {
+            match error {
+                StopLegError::CheckpointFailed(detail) => {
+                    match restart_old_snapshot(
+                        app,
                         state,
                         session,
-                        format!(
-                            "{detail}; restarting the previous server failed: {restart_error}"
+                        &ports.whole,
+                        baseline_config,
+                        from_version.as_deref(),
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(_) => fail_session(
+                            session,
+                            format!("{detail}; the previous server state was restored"),
                         ),
-                        false,
-                    ),
+                        Err(restart_error) => critical_session(
+                            state,
+                            session,
+                            format!(
+                                "{detail}; restarting the previous server failed: {restart_error}"
+                            ),
+                            false,
+                        ),
+                    }
+                }
+                StopLegError::Critical(detail) => {
+                    critical_session(state, session, detail, false)
                 }
             }
-            StopLegError::Critical(detail) => critical_session(state, session, detail, false),
+            return Err(());
         }
-        return Err(());
-    }
+    };
 
     if cancel_requested(state, session) {
         match restart_old_snapshot(
             app,
             state,
             session,
-            ports,
+            &ports.whole,
             baseline_config,
             from_version.as_deref(),
+            was_running,
         )
         .await
         {
@@ -287,7 +298,7 @@ async fn commit_install<R: tauri::Runtime>(
         install_start_runtime,
         &backups_dir,
         from_version.clone(),
-        &request.tag,
+        Some(request.tag.clone()),
     )
     .await
     {
@@ -297,9 +308,10 @@ async fn commit_install<R: tauri::Runtime>(
                 app,
                 state,
                 session,
-                ports,
+                &ports.whole,
                 baseline_config,
                 from_version.as_deref(),
+                was_running,
             )
             .await
             {
@@ -327,6 +339,7 @@ async fn commit_install<R: tauri::Runtime>(
         schema_version: super::journal::JOURNAL_SCHEMA_VERSION,
         phase: JournalPhase::BackedUp,
         backup_id: manifest.backup_id.clone(),
+        safety_backup_id: None,
         backups_dir: backups_dir.clone(),
         database_file: install_start_runtime.paths.memos_db_file.clone(),
         override_binary: paths.active_binary.clone(),
@@ -346,9 +359,10 @@ async fn commit_install<R: tauri::Runtime>(
             app,
             state,
             session,
-            ports,
+            &ports.whole,
             baseline_config,
             from_version.as_deref(),
+            was_running,
         )
         .await
         {
@@ -378,9 +392,10 @@ async fn commit_install<R: tauri::Runtime>(
             app,
             state,
             session,
-            ports,
+            &ports.whole,
             baseline_config,
             from_version.as_deref(),
+            was_running,
         )
         .await
         {
@@ -408,9 +423,10 @@ async fn commit_install<R: tauri::Runtime>(
             app,
             state,
             session,
-            ports,
+            &ports.whole,
             baseline_config,
             from_version.as_deref(),
+            was_running,
         )
         .await
         {
@@ -492,7 +508,7 @@ async fn commit_install<R: tauri::Runtime>(
         return Err(());
     }
 
-    let runtime = match probe_and_rebind(app, state, ports, install_start_config).await {
+    let runtime = match probe_and_rebind(app, state, &ports.whole, install_start_config).await {
         Ok(runtime) => runtime,
         Err(error) => {
             rollback_funnel(
@@ -535,15 +551,12 @@ async fn commit_install<R: tauri::Runtime>(
         app,
         state,
         session,
-        ports,
+        &ports.whole,
         &runtime,
         baseline_config,
         Some(&request.tag),
         true,
-        (
-            super::session::OperationPhase::Starting,
-            super::session::OperationPhase::HealthChecking,
-        ),
+        (LegPhase::Starting, LegPhase::HealthChecking),
     )
     .await
     {
@@ -595,13 +608,7 @@ async fn commit_install<R: tauri::Runtime>(
         return Err(());
     }
 
-    if !ports.is_debug {
-        let mut applied = install_start_config.clone();
-        if let Some(port) = runtime.memos.port {
-            applied.memos.port = Some(port);
-        }
-        state.config.absorb_hot_restart_baseline(&applied).await;
-    }
+    absorb_probed_baseline(state, ports.whole.is_debug, install_start_config, &runtime).await;
     crate::server_restart::reconcile_windows(app, &state.runtime_snapshot()).await;
     session.log(format!(
         "Memos server updated to {reported} (backup {})",

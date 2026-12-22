@@ -92,6 +92,12 @@ pub(crate) struct Journal {
     pub schema_version: u32,
     pub phase: JournalPhase,
     pub backup_id: String,
+    /// The safety paired backup taken before a manager restore
+    /// committed to `backup_id`: crash recovery falls back to
+    /// it when the target pair is unusable. Absent in journals
+    /// written before manager restores existed.
+    #[serde(default)]
+    pub safety_backup_id: Option<String>,
     pub backups_dir: PathBuf,
     pub database_file: PathBuf,
     pub override_binary: PathBuf,
@@ -347,4 +353,37 @@ pub(crate) async fn sweep_staging(paths: &UpdaterPaths) -> usize {
         }
     }
     removed
+}
+
+/// The `rolling_back` journal binding one paired backup for a
+/// restore: shared by the latest-backup retry, manual rollback,
+/// and manager restores so every caller records the identical
+/// durable marker. `safety_backup_id` stays `None` here;
+/// manager restores set it on the returned journal.
+pub(crate) fn rolling_back_journal(
+    manifest: &crate::paired_backup::PairedBackupManifest,
+    backups_dir: &Path,
+    paths: &UpdaterPaths,
+    port: u16,
+    from_version: Option<String>,
+) -> Journal {
+    Journal {
+        schema_version: JOURNAL_SCHEMA_VERSION,
+        phase: JournalPhase::RollingBack,
+        backup_id: manifest.backup_id.clone(),
+        safety_backup_id: None,
+        backups_dir: backups_dir.to_path_buf(),
+        database_file: manifest.source_db_path.clone(),
+        override_binary: paths.active_binary.clone(),
+        override_dist: paths.active_dist.clone(),
+        target_tag: manifest.from_version.clone().unwrap_or_default(),
+        target_binary_sha256: manifest.binary.sha256.clone(),
+        backup_binary_sha256: manifest.binary.sha256.clone(),
+        port,
+        source_repo: manifest.binary_source.repo.clone().unwrap_or_default(),
+        asset_name: manifest.binary_source.asset.clone().unwrap_or_default(),
+        binary_source: manifest.binary_source.clone(),
+        origin: ActiveOrigin::PairedRollback,
+        from_version,
+    }
 }

@@ -2,11 +2,12 @@
 //! shared by command results and the state snapshot event.
 
 use crate::paired_backup::BinaryOrigin;
-use crate::server_updater::commit::{Blocker, VersionSource};
+use crate::server_updater::commit::Blocker;
 use crate::server_updater::github::AssetInfo;
 use crate::server_updater::journal::JournalPhase;
 use crate::server_updater::release::VersionRelation;
 use crate::server_updater::session::SessionState;
+use crate::whole_server::VersionSource;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

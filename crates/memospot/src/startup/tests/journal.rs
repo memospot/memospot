@@ -42,6 +42,7 @@ fn sample_journal(
         schema_version: crate::server_updater::journal::JOURNAL_SCHEMA_VERSION,
         phase,
         backup_id: "paired-test".to_string(),
+        safety_backup_id: None,
         backups_dir: fixture.memospot_data.join("backups"),
         database_file: resolved_db_path(fixture),
         override_binary: paths.active_binary.clone(),

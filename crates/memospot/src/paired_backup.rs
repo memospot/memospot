@@ -16,8 +16,23 @@ use crate::sqlite;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod listing;
+mod pre_migration;
 mod restore;
 mod tree;
+
+pub(crate) use listing::{PairedEntryStatus, list_all_paired_entries};
+
+#[cfg(test)]
+pub(crate) use listing::PairedEntry;
+
+pub(crate) use pre_migration::{
+    check_database_integrity, database_archive_set, extract_database_backup,
+    restore_database_backup, verify_database_backup,
+};
+
+#[cfg(test)]
+pub(crate) use pre_migration::DatabaseArchiveSet;
 
 // Re-exported at the module seam for the updater's paired
 // operations.
@@ -164,8 +179,10 @@ enum StoppedProofKind {
     RecoveryClear(crate::managed_server::RecoveryClearKind),
     /// A journal-recovery process scan verified no server runs
     /// the override binary (terminated by verified identity, or
-    /// absent with no responder on the bound port).
-    ScanVerified,
+    /// absent with no responder on the bound port). The variant
+    /// is carried because it decides whether a server was
+    /// running before the stop.
+    ScanVerified(ScanVerification),
 }
 
 impl StoppedProof {
@@ -193,10 +210,26 @@ impl StoppedProof {
     /// responder check for the absent case); this constructor
     /// only mints, it does not re-check.
     pub(crate) fn from_scan_verification(verification: ScanVerification) -> Self {
-        match verification {
-            ScanVerification::Terminated | ScanVerification::AbsentNoResponder => Self {
-                kind: StoppedProofKind::ScanVerified,
-            },
+        Self {
+            kind: StoppedProofKind::ScanVerified(verification),
+        }
+    }
+
+    /// Whether a server was running before the stop that minted
+    /// this proof. The whole-server stop leg returns its own
+    /// first-outcome capture alongside the proof (its checkpoint
+    /// retry mints the proof from a later stop); this mapping is
+    /// authoritative for proofs minted outside that leg.
+    pub fn was_running(&self) -> bool {
+        match self.kind {
+            StoppedProofKind::CleanStopVerifiedCheckpoint => true,
+            StoppedProofKind::VerifiedNotRunning => false,
+            StoppedProofKind::RecoveryClear(
+                crate::managed_server::RecoveryClearKind::TerminatedVerified,
+            ) => true,
+            StoppedProofKind::RecoveryClear(_) => false,
+            StoppedProofKind::ScanVerified(ScanVerification::Terminated) => true,
+            StoppedProofKind::ScanVerified(ScanVerification::AbsentNoResponder) => false,
         }
     }
 
@@ -587,8 +620,11 @@ pub async fn create_paired_backup(
 
 /// Create a database-only backup in the existing pre-migration zip
 /// format: the database plus any `-wal`/`-shm` siblings, streamed
-/// into one archive under the backups directory. The directory is
-/// ensured with typed errors; naming stays the caller's.
+/// into one archive under the backups directory via a sibling
+/// temporary renamed into place only when complete, so an
+/// interrupted creation never appears under its final name. The
+/// directory is ensured with typed errors; naming stays the
+/// caller's.
 pub async fn create_database_backup(
     backups_dir: &Path,
     database_path: &Path,
@@ -596,13 +632,63 @@ pub async fn create_database_backup(
 ) -> Result<PathBuf, BackupError> {
     ensure_directory(backups_dir)?;
     let target = backups_dir.join(backup_name);
-    crate::zip::related_files(database_path, &["db-wal", "db-shm"], &target)
+    let temporary = backups_dir.join(format!(".tmp-{backup_name}"));
+    let _ = tokio::fs::remove_file(&temporary).await;
+    let written = crate::zip::related_files(database_path, &["db-wal", "db-shm"], &temporary)
         .await
         .map_err(|error| BackupError::Io {
             path: target.clone(),
             error: error.to_string(),
-        })?;
-    Ok(target)
+        });
+    if let Err(error) = written {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error);
+    }
+    match tokio::fs::rename(&temporary, &target).await {
+        Ok(()) => Ok(target),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            Err(io_error(&target, &error))
+        }
+    }
+}
+
+/// Remove incomplete temporaries left by interrupted backup
+/// creation, matched to this app's own shapes only (the backups
+/// directory is user-configurable and may be shared):
+/// `.tmp-db-*-pre-migration.zst.zip` files in the root and
+/// `.tmp-paired-*` directories under `paired/`. Best-effort per
+/// entry; returns the removed count.
+pub(crate) async fn sweep_backup_temporaries(backups_dir: &Path) -> usize {
+    async fn sweep_dir(dir: &Path, is_own_temp: fn(&str) -> bool) -> usize {
+        let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+            return 0;
+        };
+        let mut removed = 0;
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if !is_own_temp(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            let result = if path.is_dir() {
+                tokio::fs::remove_dir_all(&path).await
+            } else {
+                tokio::fs::remove_file(&path).await
+            };
+            if result.is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+    sweep_dir(backups_dir, |name| {
+        name.starts_with(".tmp-db-") && name.ends_with("-pre-migration.zst.zip")
+    })
+    .await
+        + sweep_dir(&paired_dir(backups_dir), |name| {
+            name.starts_with(".tmp-paired-")
+        })
+        .await
 }
 
 /// Minimal manifest probe: the schema version is read before the
@@ -655,70 +741,29 @@ pub(crate) fn paired_backup_dir(backups_dir: &Path, backup_id: &str) -> PathBuf 
 /// manifest are invisible. Newer-schema backups list with
 /// `restorable: false`. A missing `paired/` directory lists empty.
 pub fn list_paired_backups(backups_dir: &Path) -> Result<Vec<BackupListing>, BackupError> {
-    let paired = paired_dir(backups_dir);
-    if !paired.is_dir() {
-        return Ok(Vec::new());
-    }
     let mut listings = Vec::new();
-    let entries = std::fs::read_dir(&paired).map_err(|error| io_error(&paired, &error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| io_error(&paired, &error))?;
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let backup_id = entry.file_name().to_string_lossy().into_owned();
-        if backup_id.starts_with('.') {
-            continue;
-        }
-        let manifest_path = dir.join(MANIFEST_FILE_NAME);
-        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        // Probe the schema first, leniently: a newer-schema
-        // manifest whose shape changed (fields renamed, removed,
-        // or retyped) still lists as unrestorable, degrading any
-        // unavailable metadata to the directory name / empty.
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let Some(schema_version) = value
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|version| u32::try_from(version).ok())
-        else {
-            continue;
-        };
-        if schema_version != PAIRED_BACKUP_SCHEMA_VERSION {
-            let probe_str = |key: &str| {
-                value
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            };
-            listings.push(BackupListing {
+    for entry in list_all_paired_entries(backups_dir)? {
+        match entry.status {
+            PairedEntryStatus::Corrupt { .. } => {}
+            PairedEntryStatus::Restorable(manifest) => listings.push(BackupListing {
+                restorable: true,
+                backup_id: manifest.backup_id,
+                dir: entry.dir,
+                created_at: manifest.created_at,
+                from_version: manifest.from_version,
+                to_version: manifest.to_version,
+                schema_version: manifest.schema_version,
+            }),
+            PairedEntryStatus::UnsupportedSchema { found } => listings.push(BackupListing {
                 restorable: false,
-                backup_id: probe_str("backup_id").unwrap_or(backup_id),
-                dir,
-                created_at: probe_str("created_at").unwrap_or_default(),
-                from_version: probe_str("from_version"),
-                to_version: probe_str("to_version"),
-                schema_version,
-            });
-            continue;
+                backup_id: entry.listing_backup_id,
+                dir: entry.dir,
+                created_at: entry.created_at.unwrap_or_default(),
+                from_version: entry.from_version,
+                to_version: entry.to_version,
+                schema_version: found,
+            }),
         }
-        let Ok(manifest) = serde_json::from_str::<PairedBackupManifest>(&text) else {
-            continue;
-        };
-        listings.push(BackupListing {
-            restorable: true,
-            backup_id: manifest.backup_id,
-            dir,
-            created_at: manifest.created_at,
-            from_version: manifest.from_version,
-            to_version: manifest.to_version,
-            schema_version: manifest.schema_version,
-        });
     }
     listings.sort_by(|left, right| right.backup_id.cmp(&left.backup_id));
     Ok(listings)
