@@ -98,12 +98,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Fehler beim Schreiben der Protokollkonfigurationsdatei:
     { $file }
-panic-orphaned-server-unterminable = Ein Memos-Server aus einem vorherigen Start läuft noch und konnte nicht beendet werden!
+panic-orphaned-server-unterminable =
+    Ein Memos-Server aus einem vorherigen Start läuft noch und konnte nicht beendet werden!
     Port: { $port }
     PID: { $pid }
     Ausführbare Datei: { $executable }
     Konfiguration: { $config }
-
+    
     Beenden Sie diesen Prozess manuell und starten Sie Memospot neu.
     Der Start eines zweiten Servers mit derselben Datenbank wurde verhindert.
 panic-portpicker-error = Konnte keinen freien Port für Memos finden!
@@ -144,10 +145,11 @@ warn-failed-to-backup-database =
     Sicherung der Datenbank fehlgeschlagen:
     
     { $error }
-warn-unmanaged-memos-responder = Auf dem vorherigen Port läuft bereits ein Memos-Server!
+warn-unmanaged-memos-responder =
+    Auf dem vorherigen Port läuft bereits ein Memos-Server!
     Vorheriger Port: { $prev_port }
     Neuer Port: { $new_port }
-
+    
     Memospot wird den neuen Port verwenden.
     Wenn der andere Server dieselbe Datenbank nutzt, beenden Sie ihn; aktualisieren Sie andernfalls alle Clients, die an den alten Port gebunden sind.
 windowmenu = &Fenster
