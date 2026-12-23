@@ -98,12 +98,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     写入日志配置文件失败：
     { $file }
-panic-orphaned-server-unterminable = 上一次运行的 Memos 服务器仍在运行且无法停止！
+panic-orphaned-server-unterminable =
+    上一次运行的 Memos 服务器仍在运行且无法停止！
     端口：{ $port }
     PID：{ $pid }
     可执行文件：{ $executable }
     配置：{ $config }
-
+    
     请手动停止该进程，然后重新启动 Memospot。
     已阻止在同一数据库上启动第二个服务器。
 panic-portpicker-error = 找不到可绑定Memos的自由端口！
@@ -144,10 +145,11 @@ warn-failed-to-backup-database =
     备份数据库失败：
     
     { $error }
-warn-unmanaged-memos-responder = 上一个端口上已有一个 Memos 服务器在运行！
+warn-unmanaged-memos-responder =
+    上一个端口上已有一个 Memos 服务器在运行！
     上一个端口：{ $prev_port }
     新端口：{ $new_port }
-
+    
     Memospot 将使用新端口。
     如果另一个服务器共享此数据库，请将其停止；否则请更新固定到旧端口的客户端。
 windowmenu = 窗口
