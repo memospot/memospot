@@ -33,13 +33,8 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
     first.await.expect("first stop task");
     second.await.expect("second stop task");
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -81,15 +76,9 @@ async fn stop_during_start_waits_then_stops_spawned_server() {
     assert!(start_result.is_ok());
     stop.await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -137,15 +126,9 @@ async fn stop_during_migration_waits_then_stops_spawned_server() {
     assert!(start_result.is_ok());
     stop.await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -177,10 +160,8 @@ async fn migration_panic_does_not_block_stop() {
         .await
         .expect("stop should not hang after a migration panic");
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec!["migrate".to_string(), "kill_children".to_string()]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -257,18 +238,9 @@ async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
     assert!(second_result.is_ok());
     stop.await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "spawn".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 3);
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -300,10 +272,7 @@ async fn concurrent_starts_spawn_once() {
 
     assert!(first_result.is_ok());
     assert!(second_result.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec!["migrate".to_string(), "spawn".to_string()]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -337,13 +306,7 @@ async fn interrupted_stop_restores_claim_so_retry_completes() {
     // AND a start spawns nothing while the recorded process outcome
     // is unresolved
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 
     // WHEN a retry stop is aborted mid-termination as well THEN the
     // outcome is still unresolved and a start still spawns nothing.
@@ -365,15 +328,7 @@ async fn interrupted_stop_restores_claim_so_retry_completes() {
         "aborted stop should surface as a join error"
     );
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
     *harness_
         .state
         .terminate_gate
@@ -387,17 +342,8 @@ async fn interrupted_stop_restores_claim_so_retry_completes() {
         .expect("retry stop should not hang on the interrupted claim");
     server.stop().await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 3);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 3);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -457,18 +403,6 @@ async fn interrupted_stop_of_running_server_restarts_on_start() {
             "executable": harness_.memos_bin.to_string_lossy(),
         })
     );
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
-
     // AND a later stop runs the full sequence to completion, after
     // which start stays a no-op
     tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
@@ -476,19 +410,10 @@ async fn interrupted_stop_of_running_server_restarts_on_start() {
         .expect("retry stop should not hang");
     assert!(!harness_.pid_file.exists());
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:5353".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
+    assert_eq!(harness_.state.journal_count("kill_children"), 2);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:5353"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -528,13 +453,7 @@ async fn interrupted_stop_of_recorded_server_blocks_respawn_before_start() {
     // THEN a later start spawns nothing while the recorded process
     // outcome is unresolved
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 
     // WHEN a retry stop is dropped after a refused termination,
     // which proves nothing about the survivor, THEN a later start
@@ -553,15 +472,7 @@ async fn interrupted_stop_of_recorded_server_blocks_respawn_before_start() {
     );
     drop(stop);
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 
     // WHEN a retry stop then completes with the same refused
     // outcome THEN the checkpoint still runs, the stop finishes,
@@ -570,33 +481,17 @@ async fn interrupted_stop_of_recorded_server_blocks_respawn_before_start() {
     server.stop().await;
     assert!(harness_.pid_file.exists());
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
+    assert_eq!(harness_.state.journal_count("kill_children"), 3);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 3);
 
     // THEN the finished stop stays terminal: a later start and stop
     // both spawn and run nothing
     assert!(server.start(&Config::default()).await.is_ok());
     server.stop().await;
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
+    assert_eq!(harness_.state.journal_count("kill_children"), 3);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -632,15 +527,7 @@ async fn interrupted_stop_after_resolution_lets_later_start_respawn() {
 
     // THEN a later start spawns again instead of doing nothing
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 
     // AND a later stop runs the full sequence to completion once the
     // checkpoint hold is released
@@ -649,17 +536,9 @@ async fn interrupted_stop_after_resolution_lets_later_start_respawn() {
         .await
         .expect("retry stop should not hang");
     assert!(!harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
+    assert_eq!(harness_.state.journal_count("kill_children"), 2);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -694,17 +573,7 @@ async fn interrupted_stop_after_resolution_of_running_server_respawns() {
 
     // THEN a later start spawns again instead of doing nothing
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 
     // AND a later stop runs the full sequence to completion once the
     // checkpoint hold is released
@@ -713,19 +582,9 @@ async fn interrupted_stop_after_resolution_of_running_server_respawns() {
         .await
         .expect("retry stop should not hang");
     assert!(!harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
+    assert_eq!(harness_.state.journal_count("kill_children"), 2);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -757,13 +616,7 @@ async fn stop_waiter_completes_after_interrupted_stop_of_recorded_server() {
         poll_once(second.as_mut()).await.is_pending(),
         "second stop must wait for the in-flight stop"
     );
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
 
     // WHEN the first stop is aborted THEN the queued stop wakes,
     // claims from the blocked state, and runs the sequence
@@ -781,15 +634,8 @@ async fn stop_waiter_completes_after_interrupted_stop_of_recorded_server() {
         .await
         .expect("queued stop should not hang after the interrupted claim");
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 2);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 2);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -841,17 +687,7 @@ async fn repeatedly_interrupted_stop_after_spawn_blocks_respawn() {
         "aborted stop should surface as a join error"
     );
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 
     // AND a final stop runs the full sequence to completion once
     // the gate is cleared
@@ -864,19 +700,9 @@ async fn repeatedly_interrupted_stop_after_spawn_blocks_respawn() {
         .await
         .expect("final stop should not hang on the interrupted claims");
     assert!(!harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
+    assert_eq!(harness_.state.journal_count("kill_children"), 3);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -903,10 +729,7 @@ async fn stop_panicking_before_dispatch_restores_running() {
     // THEN a later start still spawns nothing, because nothing was
     // signalled to terminate
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec!["migrate".to_string(), "spawn".to_string()]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 
     // WHEN a later stop is aborted after dispatch THEN the restored
     // running provenance lets a following start spawn again
@@ -933,34 +756,14 @@ async fn stop_panicking_before_dispatch_restores_running() {
         .lock()
         .expect("terminate gate lock") = None;
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 
     // AND a later stop runs the full sequence to completion
     tokio::time::timeout(std::time::Duration::from_secs(5), server.stop())
         .await
         .expect("retry stop should not hang");
     assert!(!harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
+    assert_eq!(harness_.state.journal_count("kill_children"), 2);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 2);
 }

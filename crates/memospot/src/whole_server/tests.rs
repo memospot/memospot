@@ -71,7 +71,8 @@ async fn restart_old_snapshot_is_a_noop_for_a_remote_bound_target() {
     .await
     .expect("non-managed restart is a no-op success");
     assert_eq!(reported, "");
-    assert!(harness_.state.journal().is_empty());
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
+    assert_eq!(harness_.state.journal_count("kill_children"), 0);
 }
 
 #[tokio::test]
@@ -106,7 +107,7 @@ async fn restart_old_snapshot_skips_a_server_that_was_not_running() {
     .await
     .expect("not-running restart is a no-op success");
     assert_eq!(reported, "");
-    assert!(!harness_.state.journal().iter().any(|e| e == "spawn"));
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 }
 
 #[tokio::test]

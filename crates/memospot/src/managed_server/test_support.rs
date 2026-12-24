@@ -51,6 +51,15 @@ impl FakeState {
         self.journal.lock().expect("journal lock").clone()
     }
 
+    pub(crate) fn journal_count(&self, entry: &str) -> usize {
+        self.journal
+            .lock()
+            .expect("journal lock")
+            .iter()
+            .filter(|recorded| recorded.as_str() == entry)
+            .count()
+    }
+
     /// Script the outcome the next fake termination returns.
     /// Crate-visible so operation tests outside the harness
     /// module can switch the outcome mid-operation (e.g. from

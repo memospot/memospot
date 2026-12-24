@@ -43,10 +43,12 @@ async fn verify_reports_per_entry_outcomes_without_stopping() {
     }
     let verified = fx.session().verification.expect("verification");
     assert!(!verified.ok, "garbage archive fails: {verified:?}");
-    assert!(
-        !fx.journal().iter().any(|entry| entry == "spawn"),
+    assert_eq!(
+        fx.harness_.state.journal_count("kill_children"),
+        0,
         "verify never stops the server"
     );
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]

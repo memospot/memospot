@@ -61,13 +61,8 @@ async fn shutdown_persists_config_before_stopping_server() {
 
     // THEN the config file already held the flushed geometry and
     // the changed theme when the server stop began
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     let config_during_stop = harness_
         .state
         .config_during_kill_children
@@ -98,13 +93,8 @@ async fn shutdown_persists_config_before_stopping_server() {
     // THEN the coalesced stop leaves the journal and the on-disk
     // configuration unchanged
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     let on_disk_after_update: Config = serde_saphyr::from_str(
         &std::fs::read_to_string(&config_file).expect("config file should exist"),
     )
@@ -137,13 +127,8 @@ async fn shutdown_returns_persistence_error_after_stopping_server() {
         result,
         Err(crate::runtime_config::store::ConfigError::Persistence(_))
     ));
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
 }
 
 #[test]

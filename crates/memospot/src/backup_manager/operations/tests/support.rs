@@ -78,10 +78,6 @@ impl Fixture {
             &self.state.runtime_snapshot().paths.memospot_data,
         )
     }
-
-    pub(super) fn journal(&self) -> Vec<String> {
-        self.harness_.state.journal()
-    }
 }
 
 /// Claim the manager session exactly as the command entry

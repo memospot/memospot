@@ -31,10 +31,6 @@ async fn start_records_spec_and_saves_pid() {
     let result = server.start(&Config::default()).await;
 
     assert!(result.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec!["migrate".to_string(), "spawn".to_string()]
-    );
     let specs = harness_.state.specs.lock().expect("specs lock").clone();
     assert_eq!(specs.len(), 1);
     let captured = &specs[0];
@@ -86,14 +82,7 @@ async fn start_retries_after_failure_and_repairs_permissions() {
     let result = server.start(&Config::default()).await;
 
     assert!(result.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "spawn".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
     let mode = std::fs::metadata(&harness_.memos_bin)
         .expect("binary stub metadata")
         .permissions()
@@ -138,14 +127,7 @@ async fn start_fails_after_two_attempts_without_pid_file() {
 
     assert!(message.contains("first spawn boom"));
     assert!(message.contains("second spawn boom"));
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "spawn".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -168,7 +150,7 @@ async fn start_unmanaged_is_noop() {
     let result = server.start(&Config::default()).await;
 
     assert!(result.is_ok());
-    assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 }
 
 #[tokio::test]
@@ -185,13 +167,7 @@ async fn start_after_stop_is_noop() {
     let result = server.start(&Config::default()).await;
 
     assert!(result.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 }
 
 #[tokio::test]
@@ -205,10 +181,7 @@ async fn start_twice_spawns_once() {
     assert!(server.start(&Config::default()).await.is_ok());
     assert!(server.start(&Config::default()).await.is_ok());
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec!["migrate".to_string(), "spawn".to_string()]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]

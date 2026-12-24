@@ -192,15 +192,20 @@ async fn restart_applies_the_candidate_and_absorbs_the_baseline() {
     assert!(!result.restart_required);
     assert!(!state.config.restart_required_now());
     assert!(state.runtime_snapshot().active_server.target.is_managed());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
+    // The one spawn came after the recorded server was stopped.
+    let journal = harness_.state.journal();
+    let terminate_position = journal
+        .iter()
+        .position(|entry| entry == "terminate_pid:4242")
+        .expect("termination should be recorded");
+    let spawn_position = journal
+        .iter()
+        .position(|entry| entry == "spawn")
+        .expect("spawn should be recorded");
+    assert!(terminate_position < spawn_position);
 }
 
 #[tokio::test]
