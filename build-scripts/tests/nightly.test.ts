@@ -53,11 +53,10 @@ describe("numeric versions", () => {
         expect(bumpPatchVersion("1.1.0-beta.1")).toBe("1.1.1");
     });
 
-    test("does not throw for values without a numeric core", () => {
-        // GIVEN a value that is not a version
-        // WHEN it is compared
-        // THEN comparison falls back instead of throwing
-        expect(() => compareVersions("not-a-version", "1.2.3")).not.toThrow();
+    test("throws when bumping a value without a full numeric core", () => {
+        // GIVEN a value that is not a full version
+        // WHEN the patch is bumped
+        // THEN it throws instead of fabricating a version
         expect(() => bumpPatchVersion("1.2")).toThrow();
     });
 });

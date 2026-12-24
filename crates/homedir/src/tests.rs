@@ -27,7 +27,6 @@ fn test_expand() {
     }
 
     assert_eq!(home_dir().as_deref(), Some(homepath));
-    assert_eq!(home_dir().as_deref(), Some(homepath));
 
     let subpath = Path::new(homepath).join(".vimrc");
 

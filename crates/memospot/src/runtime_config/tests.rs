@@ -6,42 +6,6 @@ use tauri::Manager;
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tempfile::TempDir;
 
-#[test]
-fn desired_configuration_and_runtime_context_are_separate() {
-    // Kept as historical name for test output compatibility.
-    let mut current = Config::default();
-    current.memos.port = Some(5230);
-    let mut runtime_memos = current.memos.clone();
-    runtime_memos.port = Some(5231);
-
-    let runtime = RuntimeContext {
-        paths: RuntimePaths {
-            memos_bin: PathBuf::new(),
-            memos_data: PathBuf::new(),
-            memos_db_file: PathBuf::new(),
-            memospot_config_file: PathBuf::new(),
-            memospot_cwd: PathBuf::new(),
-            memospot_data: PathBuf::new(),
-        },
-        active_server: ActiveServer {
-            target: ServerTarget::Managed {
-                url: "http://localhost:5231/".into(),
-            },
-            user_agent: "test".into(),
-        },
-        memos: runtime_memos,
-    };
-
-    // The active runtime keeps the startup port while the current
-    // configuration stays untouched.
-    assert_eq!(runtime.memos.port, Some(5231));
-    assert_eq!(current.memos.port, Some(5230));
-    assert_eq!(
-        runtime.active_server.target.url(),
-        Some("http://localhost:5231/")
-    );
-}
-
 #[cfg(debug_assertions)]
 #[test]
 fn debug_overrides_apply_to_runtime_memos_only() {

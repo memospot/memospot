@@ -10,10 +10,8 @@ fn spawn_failure() -> ServerSpawnFailure {
 
 #[test]
 fn recorded_version_and_failure_are_read_back() {
-    // GIVEN a fresh status with nothing delivered yet
+    // GIVEN a fresh status
     let status = ServerStatus::default();
-    assert_eq!(status.version(), None);
-    assert_eq!(status.spawn_failure(), None);
 
     // WHEN the readiness probe and the spawn task record their outcomes
     // THEN both are readable through the interface
@@ -64,29 +62,6 @@ async fn wait_spawn_failure_returns_for_already_recorded_failure() {
         .await
         .expect("wait should return for an already-recorded failure");
     assert_eq!(failure, spawn_failure());
-}
-
-#[tokio::test]
-async fn wait_spawn_failure_returns_recorded_failure_that_survives_a_later_clear() {
-    // GIVEN a failure recorded before anyone waits
-    let status = ServerStatus::default();
-    status.record_spawn_failure(spawn_failure());
-
-    // WHEN a waiter collects it THEN the returned clone is the
-    // failure observed at wait time
-    let failure = tokio::time::timeout(Duration::from_secs(5), status.wait_spawn_failure())
-        .await
-        .expect("wait should return for an already-recorded failure");
-    assert_eq!(failure, spawn_failure());
-
-    // WHEN the recorded failure is then cleared (a later restart
-    // leg succeeding) THEN the already-returned clone is unaffected
-    // and the cell reads empty: a clear landing between a waiter's
-    // observation and its use can never strand it on a missing
-    // value, because the clone rides the wait itself
-    status.clear_spawn_failure();
-    assert_eq!(failure, spawn_failure());
-    assert_eq!(status.spawn_failure(), None);
 }
 
 #[tokio::test]

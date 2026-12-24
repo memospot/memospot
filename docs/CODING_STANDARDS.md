@@ -52,13 +52,17 @@ Canonical coding standards for AI agents working on this codebase.
 
 - Prefer deep interface and integration coverage through public seams; keep unit tests only for pure domain logic that needs no I/O.
 - Add only high-value tests that prevent regressions or validate correctness. Cover success, failure, and practical (never theoretical) edge cases for new behavior.
+- Name the valued behavior each test protects, in the test name or its BDD `THEN`; do not add a test that cannot name one.
+- Reject paranoia tests: tests that only assert a non-event, absence, or excluded input (nothing ran, was sent, or was created; empty, `None`, or default input stays empty; input already excluded by type or parser). Delete them, or fold the case into the positive test for the same behavior. An absence earns its keep only when it protects a named behavior — no data loss or overwrite, no kill or spawn of the wrong process, no secret leak, no unintended side effect — and the `THEN` must say which protection it asserts; an empty recorder or journal alone names none.
+- Reject insanity tests: tests that assert every logger or metric line ran, or the exact sequence, count, or arguments of recorded or fake calls beyond the observable outcome. Assert the outcome at the public seam instead (state, persisted data, error, user-visible effect). Keep a count or ordering only when the count or ordering is itself the named contract (retry budget exhausted, spawn-once, recovery before probe), and say so in the `THEN`.
+- Temporary probe tests may confirm current behavior during investigation; remove them before delivery, and convert any valued finding into a named outcome test before keeping it.
 - Add no tests for statically defined values and no negative tests for removed logic.
 - Test public contracts and behavior only with deep equality over whole objects. Do not test private helpers directly and do not duplicate implementation logic in the test.
 - Never change tests to match a wrong implementation. Double-check implementation and expected behavior first and grill the user when expected behavior is unclear. Never weaken existing assertions unless expected behavior genuinely changed and the reason is clear.
 - Keep tests deterministic: no wall-clock, network, or environment coupling unless the behavior under test requires it, so they pass locally and on CI.
 - Inject environment-derived values as arguments. Do not mutate process environment in tests. Avoid mocks generally. Mock only at the system seam (subprocess, filesystem, network), never domain logic.
 - On deepening, replace tests instead of layering. Delete superseded shallow unit tests once deep interface coverage exists, without weakening observable-behavior coverage.
-- Use BDD comments (`// GIVEN` / `// WHEN` / `// THEN` in Rust/TS, with the language's comment marker elsewhere, plus `AND` as needed) with a high-signal description per test. Split each test into logical blocks when it improves readability without becoming redundant.
+- Use BDD comments (`// GIVEN` / `// WHEN` / `// THEN` in Rust/TS, with the language's comment marker elsewhere, plus `AND` as needed) with a high-signal description per test that names the valued behavior protected, not implementation steps or recorder calls. Split each test into logical blocks when it improves readability without becoming redundant.
 
 ## Rust
 

@@ -27,10 +27,6 @@ describe("envToKV function", () => {
             expect(result).toEqual(testCase.expected);
         });
     });
-
-    it("should handle empty input", () => {
-        expect(envToKV("")).toEqual({});
-    });
 });
 
 describe("envFromKV function", () => {

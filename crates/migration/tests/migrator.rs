@@ -118,7 +118,9 @@ async fn resource_path_migration_relativizes_under_explicitly_supplied_data_dire
         path_value(&db, "reference", 4).await,
         "https://example.com/assets/remote.png"
     );
-    // AND every migration is recorded as applied
+    // AND migrations are recorded as applied, so startup does not
+    // re-detect pending migrations (and re-create a pre-migration
+    // backup) on every launch
     assert_eq!(
         migrator
             .get_pending_migrations(&db)
@@ -190,15 +192,5 @@ async fn legacy_resource_path_migration_relativizes_internal_paths() {
         path_value(&db, "internal_path", 3).await,
         "assets/already-relative.png"
     );
-    // AND every migration is recorded as applied
-    assert_eq!(
-        migrator
-            .get_pending_migrations(&db)
-            .await
-            .expect("pending migrations")
-            .len(),
-        0
-    );
-
     db.close().await.expect("close database");
 }

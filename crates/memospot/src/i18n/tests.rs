@@ -41,12 +41,9 @@ fn resolve_supported_locale_falls_back_to_same_language_family() {
     let resolved = resolve_supported_locale("es-MX", &available);
 
     assert_eq!(resolved, Some(lang("es")));
-}
 
-#[test]
-fn resolve_supported_locale_returns_none_for_unavailable_language() {
-    let available = available_locales();
-    let resolved = resolve_supported_locale("it-IT", &available);
-
-    assert_eq!(resolved, None);
+    // AND a valid tag with no available match resolves to None, so
+    // locale selection falls back to the system locales instead of
+    // picking an arbitrary available language
+    assert_eq!(resolve_supported_locale("it-IT", &available), None);
 }

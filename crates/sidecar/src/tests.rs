@@ -117,16 +117,3 @@ fn test_cmd_fail() {
         );
     });
 }
-
-#[test]
-fn test_command_interruption() {
-    #[cfg(windows)]
-    let command = Command::new("ping").args(["-t", "127.0.0.1"]);
-
-    #[cfg(unix)]
-    // Using cat allows this test to run on minimal Linux containers.
-    let command = Command::new("cat");
-
-    command.spawn().unwrap();
-    kill_children();
-}

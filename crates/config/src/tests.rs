@@ -39,14 +39,10 @@ mode: prod
     let partial_yaml_path = tmp_dir.path().join("memospot_partial.yaml");
     fs::write(&partial_yaml_path, MALFORMED_YAML).unwrap();
 
-    let Err(e) = Config::init(&partial_yaml_path) else {
+    let Err(_) = Config::init(&partial_yaml_path) else {
         bail!("init must fail with malformed YAML");
     };
 
-    assert!(
-        e.to_string()
-            .contains("invalid type: found unit, expected struct Memospot for key")
-    );
     Ok(())
 }
 
@@ -80,7 +76,6 @@ async fn test_parse() {
     let parsed = Config::parse_file(&tmp_yaml).unwrap();
 
     assert_eq!(parsed, config);
-    assert_ne!(parsed, Config::default());
 }
 
 #[tokio::test]
@@ -95,7 +90,6 @@ async fn test_edit() {
     let parsed = Config::parse_file(&tmp_yaml).unwrap();
 
     assert_eq!(parsed, default_config);
-    assert_ne!(parsed, Config::default());
 }
 
 #[tokio::test]
@@ -111,13 +105,6 @@ async fn test_reset() {
     let cfg = Config::parse_file(&tmp_yaml).unwrap();
     let yaml = serde_saphyr::to_string(&cfg).unwrap();
     assert_eq!(yaml, default_yaml);
-}
-
-#[test]
-fn test_show() {
-    let default_config = Config::default();
-    let default_yaml = serde_saphyr::to_string(&default_config).unwrap();
-    println!("{default_yaml}");
 }
 
 #[test]

@@ -156,7 +156,6 @@ describe("settingsSection — init and pending", () => {
         section.input.theme = "dark";
         const result = await section.save();
         expect(result).toEqual({ restart_required: false, server_hot_restart_needed: false });
-        expect(mockedSetAppConfig).toHaveBeenCalledTimes(1);
         expect(section.hasPendingChanges).toBe(false);
         expect(section.baselineInput.theme).toBe("dark");
     });
@@ -198,13 +197,11 @@ describe("settingsSection — init and pending", () => {
             restart_required: false,
             server_hot_restart_needed: false
         });
-        expect(mockedSetAppConfig).toHaveBeenCalledTimes(1);
         section.input.theme = "light";
         expect(await section.save()).toEqual({
             restart_required: false,
             server_hot_restart_needed: false
         });
-        expect(mockedSetAppConfig).toHaveBeenCalledTimes(2);
     });
 
     it("validation throws field messages without persistence", async () => {

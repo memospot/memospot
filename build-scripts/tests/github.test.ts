@@ -14,14 +14,14 @@ describe("getDefaultGithubHeaders", () => {
     });
 
     test("omits Authorization header when GITHUB_TOKEN is not set", () => {
+        // GIVEN no GitHub token is configured
         delete process.env.GITHUB_TOKEN;
 
+        // WHEN default headers are built
         const headers = getDefaultGithubHeaders();
 
-        expect(headers).toMatchObject({
-            "User-Agent": "Bun",
-            "X-GitHub-Api-Version": "2022-11-28"
-        });
+        // THEN requests carry no Authorization header at all, rather
+        // than a bogus credential derived from a missing token
         expect(headers.Authorization).toBeUndefined();
     });
 
@@ -30,11 +30,7 @@ describe("getDefaultGithubHeaders", () => {
 
         const headers = getDefaultGithubHeaders();
 
-        expect(headers).toMatchObject({
-            "User-Agent": "Bun",
-            "X-GitHub-Api-Version": "2022-11-28",
-            Authorization: "Bearer ghp_test"
-        });
+        expect(headers.Authorization).toBe("Bearer ghp_test");
     });
 });
 

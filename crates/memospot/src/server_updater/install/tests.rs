@@ -12,7 +12,10 @@ use crate::server_updater::test_support::{
     FakeBudgetedReady, FakeGitHub, checksum_text, db_path_of, fixed_probe, linux_release,
     make_executable, mock_app, test_ports, updater_state, write_database, zip_bytes,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tempfile::TempDir;
 
 const NEW_BINARY: &[u8] = b"new memos binary";
@@ -272,12 +275,16 @@ async fn missing_checksum_pauses_for_confirmation_then_proceeds() {
     let dir = TempDir::new().expect("tempdir");
     let mut fx = fixture(&dir, vec![Ok(TAG.to_string())], false).await;
     let session = fx.state.server_updater.clone();
+    let paused_seen = Arc::new(AtomicBool::new(false));
+    let paused_seen_for_hook = paused_seen.clone();
     fx.github.on_download = Some(Arc::new(move || {
         let session = session.clone();
+        let paused_seen_ = paused_seen_for_hook.clone();
         tauri::async_runtime::spawn(async move {
             session
                 .wait_for_phase(OperationPhase::AwaitingConfirmation)
                 .await;
+            paused_seen_.store(true, Ordering::SeqCst);
             session.confirm();
         });
     }));
@@ -290,6 +297,23 @@ async fn missing_checksum_pauses_for_confirmation_then_proceeds() {
 
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::Succeeded);
+    // Spec: the install pauses with a warning and proceeds only
+    // after explicit confirmation. The confirmation hook observed
+    // the AwaitingConfirmation phase before confirming, and the
+    // session log shows both the pause warning and the proceeding
+    // line that is emitted only after that confirmation returns.
+    assert!(
+        paused_seen.load(Ordering::SeqCst),
+        "install never reached the AwaitingConfirmation pause"
+    );
+    assert!(
+        session
+            .log_lines
+            .iter()
+            .any(|line| line.contains("waiting for confirmation")),
+        "logs: {:?}",
+        session.log_lines
+    );
     assert!(
         session
             .log_lines

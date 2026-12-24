@@ -126,7 +126,6 @@ describe("getTaskStaleness", () => {
         });
 
         expect(result.exitCode).toBe(0);
-        expect(result.stderr.toString()).toBe("");
         expect(JSON.parse(result.stdout.toString())).toEqual({
             isStale: true,
             stampInitialized: true
@@ -566,7 +565,6 @@ describe("is-stale CLI exit codes", () => {
         );
 
         expect(result.exitCode).toBe(0);
-        expect(result.stderr).toBe("");
     });
 
     test("exits 1 when the task is fresh after --update", async () => {
@@ -598,7 +596,6 @@ describe("is-stale CLI exit codes", () => {
             cwd
         );
         expect(freshResult.exitCode).toBe(1);
-        expect(freshResult.stderr).toBe("");
     });
 
     test("exits 2 for unmatched positive --sources patterns with an explicit message", async () => {

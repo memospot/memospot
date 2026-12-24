@@ -16,10 +16,8 @@ async fn preferred_target_wins_and_empty_targets_fall_through() {
     );
 
     // WHEN the gated read runs THEN the PNG payload wins
-    let (result, calls) = run_gated(&backend, &state, &request_for(&webview_url)).await;
+    let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(Some(png_payload())));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.accesses(), vec!["image/png"]);
 
     // GIVEN an empty PNG target with JPEG bytes behind it
     let backend = FakeBackend::with(
@@ -33,7 +31,6 @@ async fn preferred_target_wins_and_empty_targets_fall_through() {
     // WHEN the gated read runs THEN the JPEG payload attaches
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(Some(jpeg_payload())));
-    assert_eq!(backend.accesses(), vec!["image/png", "image/jpeg"]);
 }
 
 #[tokio::test]
@@ -50,23 +47,24 @@ async fn sniffed_type_wins_and_failures_drop_the_read() {
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(Some(jpeg_payload())));
 
-    // GIVEN a target returning undetectable bytes
+    // GIVEN a target returning undetectable bytes, with a valid fallback behind it
     let backend = FakeBackend::with(
         &[("image/png", ContentsRead::Bytes(vec![1, 2, 3, 4]))],
-        FallbackRead::Missing,
+        FallbackRead::Bytes(png_bytes()),
     );
 
-    // WHEN the gated read runs THEN the image drops quietly
+    // WHEN the gated read runs THEN the image drops without consulting the fallback
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(None));
+    assert_eq!(backend.accesses(), vec!["image/png"]);
 
-    // GIVEN an oversize target
+    // GIVEN an oversize target, with a valid fallback behind it
     let backend = FakeBackend::with(
         &[("image/png", ContentsRead::Oversize)],
-        FallbackRead::Missing,
+        FallbackRead::Bytes(png_bytes()),
     );
 
-    // WHEN the gated read runs THEN the image drops without fallback
+    // WHEN the gated read runs THEN the image drops without consulting the fallback
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(None));
     assert_eq!(backend.accesses(), vec!["image/png"]);
@@ -171,30 +169,14 @@ async fn overlapping_request_is_rejected_before_any_backend_exists() {
 }
 
 #[tokio::test]
-async fn accepted_request_reads_and_encodes_through_the_gated_seam() {
-    // GIVEN a stored token and a PNG clipboard
-    let state = gated_state();
-    let webview_url = runtime_url();
-    let backend = FakeBackend::with(
-        &[("image/png", ContentsRead::Bytes(png_bytes()))],
-        FallbackRead::Missing,
-    );
-
-    // WHEN the gated read runs THEN exactly one backend reads exactly one target
-    let (result, calls) = run_gated(&backend, &state, &request_for(&webview_url)).await;
-    assert_eq!(result, Ok(Some(png_payload())));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.accesses(), vec!["image/png"]);
-}
-
-#[tokio::test]
 async fn failed_targets_reach_the_fallback() {
     // GIVEN a gated state with no MIME target yielding bytes but a valid fallback
     let state = gated_state();
     let webview_url = runtime_url();
     let backend = FakeBackend::with(&[], FallbackRead::Bytes(png_bytes()));
 
-    // WHEN the gated read runs THEN exactly one fallback PNG attaches
+    // WHEN the gated read runs THEN exactly one fallback PNG attaches,
+    // after every MIME target was tried in preference order
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(Some(png_payload())));
     assert_eq!(
@@ -211,10 +193,6 @@ async fn failed_targets_reach_the_fallback() {
     let backend = FakeBackend::with(&[], FallbackRead::Oversize);
     let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(None));
-    assert_eq!(
-        backend.accesses(),
-        vec!["image/png", "image/jpeg", "image/webp", "fallback"]
-    );
 }
 
 #[tokio::test]
@@ -249,8 +227,6 @@ async fn slow_read_times_out_as_quiet_no_op() {
     backend.hangs = true;
 
     // WHEN the gated read runs THEN the budget expires into a quiet no-op
-    let (result, calls) = run_gated(&backend, &state, &request_for(&webview_url)).await;
+    let (result, _) = run_gated(&backend, &state, &request_for(&webview_url)).await;
     assert_eq!(result, Ok(None));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.accesses(), vec!["image/png"]);
 }
