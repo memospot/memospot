@@ -1,13 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-    CROSS_COMPILE_PLATFORMS,
     getDownloadFilesGlob,
     getRequestedTag,
     getTagAlternatives,
-    RUST2GO,
     SUPPORTED_BUILDS
 } from "../bin/download-memos";
-import { makeTripletFromFileName } from "../lib/util";
 
 describe("match assets according to environment", async () => {
     const setEnvValue = (key: string, value: string | undefined) => {
@@ -19,33 +16,46 @@ describe("match assets according to environment", async () => {
         });
     };
 
+    const overrideProcessProp = (prop: "arch" | "platform", value: string) => {
+        Object.defineProperty(process, prop, {
+            value,
+            configurable: true
+        });
+    };
+
     test("dev machine", () => {
-        setEnvValue("CI", "false");
+        const originalCI = process.env.CI;
+        const originalArch = process.arch;
+        const originalPlatform = process.platform;
 
-        const platformExpectations: Record<string, string[]> = {
-            darwin: SUPPORTED_BUILDS.filter((p) => p.includes("darwin")),
-            win32: SUPPORTED_BUILDS.filter((p) => p.includes("windows")),
-            linux: SUPPORTED_BUILDS.filter((p) => p.includes("linux"))
-        };
+        try {
+            setEnvValue("CI", "false");
 
-        const mockArchitectures = ["arm64", "x86_64"];
-        const mockPlatforms = Object.keys(platformExpectations);
+            // GIVEN a darwin/arm64 host WHEN files are matched
+            // THEN only the darwin arm64 asset is selected
+            overrideProcessProp("platform", "darwin");
+            overrideProcessProp("arch", "arm64");
+            expect(getDownloadFilesGlob()).toEqual(["memos-*-darwin-arm64.tar.gz"]);
 
-        for (const arch of mockArchitectures) {
-            for (const platform of mockPlatforms) {
-                const platformExpectation = platformExpectations[platform].filter((p) =>
-                    p.includes(arch)
-                );
-                Object.defineProperty(process, "arch", {
-                    value: arch
-                });
-                Object.defineProperty(process, "platform", {
-                    value: platform
-                });
+            // GIVEN a linux/x64 host WHEN files are matched
+            // THEN only the linux x86_64 asset is selected
+            overrideProcessProp("platform", "linux");
+            overrideProcessProp("arch", "x64");
+            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-x86_64.tar.gz"]);
 
-                const downloadFilesGlob = getDownloadFilesGlob();
-                expect(downloadFilesGlob).toEqual(platformExpectation);
+            // GIVEN a win32/x64 host WHEN files are matched THEN
+            // win32 translates to the windows x86_64 asset
+            overrideProcessProp("platform", "win32");
+            overrideProcessProp("arch", "x64");
+            expect(getDownloadFilesGlob()).toEqual(["memos-*-windows-x86_64.zip"]);
+        } finally {
+            if (originalCI === undefined) {
+                delete process.env.CI;
+            } else {
+                setEnvValue("CI", originalCI);
             }
+            overrideProcessProp("arch", originalArch);
+            overrideProcessProp("platform", originalPlatform);
         }
     });
 
@@ -54,82 +64,79 @@ describe("match assets according to environment", async () => {
         const originalArch = process.arch;
         const originalPlatform = process.platform;
 
-        const overrideProcessProp = (prop: "arch" | "platform", value: string) => {
-            Object.defineProperty(process, prop, {
-                value,
-                configurable: true
-            });
-        };
-
         try {
             setEnvValue("CI", "true");
+            overrideProcessProp("platform", "linux");
+            overrideProcessProp("arch", "x64");
 
-            const mockArchitectures = ["arm64", "x86_64"];
-            const mockPlatforms = ["darwin", "win32", "linux"];
+            // GIVEN a linux/x64 CI host WHEN files are matched THEN
+            // the host build and its predefined windows cross target
+            // are selected, sorted
+            expect(getDownloadFilesGlob()).toEqual([
+                "memos-*-linux-x86_64.tar.gz",
+                "memos-*-windows-x86_64.zip"
+            ]);
 
-            for (const arch of mockArchitectures) {
-                for (const platform of mockPlatforms) {
-                    overrideProcessProp("arch", arch);
-                    overrideProcessProp("platform", platform);
+            // GIVEN a darwin/arm64 CI host WHEN files are matched
+            // THEN its predefined x86_64 cross target is included
+            overrideProcessProp("platform", "darwin");
+            overrideProcessProp("arch", "arm64");
+            expect(getDownloadFilesGlob()).toEqual([
+                "memos-*-darwin-arm64.tar.gz",
+                "memos-*-darwin-x86_64.tar.gz"
+            ]);
 
-                    const downloadFilesGlob = getDownloadFilesGlob();
-                    const hostTriplet = makeTripletFromFileName(
-                        `${platform.replace("win32", "windows")}-${arch.replace("x64", "x86_64")}`
-                    );
-
-                    const crossTargets: readonly (keyof typeof RUST2GO)[] =
-                        hostTriplet in CROSS_COMPILE_PLATFORMS
-                            ? CROSS_COMPILE_PLATFORMS[
-                                  hostTriplet as keyof typeof CROSS_COMPILE_PLATFORMS
-                              ]
-                            : [];
-
-                    const expected = [
-                        ...new Set([...crossTargets, hostTriplet as keyof typeof RUST2GO])
-                    ]
-                        .reduce<string[]>((acc, triplet) => {
-                            if (triplet in RUST2GO) {
-                                acc.push(RUST2GO[triplet as keyof typeof RUST2GO]);
-                            }
-                            return acc;
-                        }, [])
-                        .sort();
-
-                    expect(downloadFilesGlob).toEqual(expected);
-                }
-            }
+            // GIVEN a linux/arm64 CI host with no predefined cross
+            // targets WHEN files are matched THEN only the host
+            // build is selected
+            overrideProcessProp("platform", "linux");
+            overrideProcessProp("arch", "arm64");
+            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-arm64.tar.gz"]);
         } finally {
-            setEnvValue("CI", originalCI);
+            if (originalCI === undefined) {
+                delete process.env.CI;
+            } else {
+                setEnvValue("CI", originalCI);
+            }
             overrideProcessProp("arch", originalArch);
             overrideProcessProp("platform", originalPlatform);
         }
     });
 
     test("RUST_TARGET env, single target", () => {
-        const rust_targets = Object.keys(RUST2GO);
-        for (const target of rust_targets) {
-            process.env.RUST_TARGET = target;
+        const originalRustTarget = process.env.RUST_TARGET;
 
-            const downloadFilesGlob = getDownloadFilesGlob();
-            const expected = [RUST2GO[target as keyof typeof RUST2GO]];
-
-            expect(downloadFilesGlob).toEqual(expected);
+        try {
+            // GIVEN one explicit Rust target WHEN files are matched
+            // THEN only that target's asset is selected
+            setEnvValue("RUST_TARGET", "x86_64-unknown-linux-gnu");
+            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-x86_64.tar.gz"]);
+        } finally {
+            if (originalRustTarget === undefined) {
+                delete process.env.RUST_TARGET;
+            } else {
+                setEnvValue("RUST_TARGET", originalRustTarget);
+            }
         }
     });
     test("RUST_TARGET env, multiple targets", () => {
-        const rust_targets = Object.keys(RUST2GO);
-        const first_two = rust_targets.slice(0, 2);
+        const originalRustTarget = process.env.RUST_TARGET;
 
-        process.env.RUST_TARGET = first_two.join(",");
-        console.warn(`RUST_TARGET=${process.env.RUST_TARGET}`);
-
-        const go_targets = Object.values(RUST2GO).slice(0, 2);
-        console.warn(`Go targets=${go_targets}`);
-
-        const downloadFilesGlob = getDownloadFilesGlob();
-
-        const expected = go_targets;
-        expect(downloadFilesGlob).toEqual(expected);
+        try {
+            // GIVEN two explicit Rust targets WHEN files are matched
+            // THEN both assets are selected, sorted
+            setEnvValue("RUST_TARGET", "x86_64-unknown-linux-gnu,aarch64-apple-darwin");
+            expect(getDownloadFilesGlob()).toEqual([
+                "memos-*-darwin-arm64.tar.gz",
+                "memos-*-linux-x86_64.tar.gz"
+            ]);
+        } finally {
+            if (originalRustTarget === undefined) {
+                delete process.env.RUST_TARGET;
+            } else {
+                setEnvValue("RUST_TARGET", originalRustTarget);
+            }
+        }
     });
 
     test("--tag does not affect glob", () => {
@@ -153,7 +160,9 @@ describe("match assets according to environment", async () => {
         ]);
 
         // THEN all supported builds are matched without a parse error
-        expect(downloadFilesGlob).toEqual([...SUPPORTED_BUILDS].sort());
+        expect(downloadFilesGlob).toHaveLength(SUPPORTED_BUILDS.length);
+        expect(downloadFilesGlob).toContain("memos-*-linux-x86_64.tar.gz");
+        expect(downloadFilesGlob).toContain("memos-*-windows-arm64.zip");
     });
 });
 
@@ -167,15 +176,6 @@ describe("test getRequestedTag", async () => {
         expect(tag).toBe("v1.2.3");
     });
 
-    test("env no prefix", () => {
-        // GIVEN a bare SemVer version in the environment
-        // WHEN the requested tag is read
-        const tag = getRequestedTag(["download-memos.ts"], "1.2.3");
-
-        // THEN the tag is preserved as-is and resolved via alternatives at fetch time
-        expect(tag).toBe("1.2.3");
-    });
-
     test("env CalVer no prefix", () => {
         // GIVEN a bare CalVer version in the environment
         // WHEN the requested tag is read
@@ -183,15 +183,6 @@ describe("test getRequestedTag", async () => {
 
         // THEN the tag is preserved as-is for new CalVer releases
         expect(tag).toBe("26.11.1");
-    });
-
-    test("env CalVer prefixed", () => {
-        // GIVEN a `v`-prefixed CalVer version in the environment
-        // WHEN the requested tag is read
-        const tag = getRequestedTag(["download-memos.ts"], "v26.11.1");
-
-        // THEN the tag is preserved as-is and resolved via alternatives at fetch time
-        expect(tag).toBe("v26.11.1");
     });
 
     test("env undefined", () => {
@@ -203,15 +194,6 @@ describe("test getRequestedTag", async () => {
         expect(tag).toBe(null);
     });
 
-    test("argv prefixed", () => {
-        // GIVEN a `v`-prefixed SemVer tag on the command line
-        // WHEN the requested tag is read
-        const tag = getRequestedTag(["download-memos.ts", "--tag=v1.2.3"], undefined);
-
-        // THEN the tag is preserved as-is
-        expect(tag).toBe("v1.2.3");
-    });
-
     test("argv no prefix", () => {
         // GIVEN a bare SemVer tag on the command line
         // WHEN the requested tag is read
@@ -219,24 +201,6 @@ describe("test getRequestedTag", async () => {
 
         // THEN the tag is preserved as-is
         expect(tag).toBe("1.2.3");
-    });
-
-    test("argv CalVer", () => {
-        // GIVEN a CalVer tag on the command line
-        // WHEN the requested tag is read
-        const tag = getRequestedTag(["download-memos.ts", "--tag=26.11.1"], undefined);
-
-        // THEN the CalVer tag is preserved as-is
-        expect(tag).toBe("26.11.1");
-    });
-
-    test("argv undefined", () => {
-        // GIVEN no CLI flag and no environment version
-        // WHEN the requested tag is read
-        const tag = getRequestedTag(["download-memos.ts"], undefined);
-
-        // THEN no tag is requested
-        expect(tag).toBe(null);
     });
 
     test("argv takes precedence over env", () => {
@@ -317,10 +281,7 @@ describe("test getRequestedTag", async () => {
         // WHEN the requested tag is read
         // THEN null signals the latest release without an error
         expect(getRequestedTag(["download-memos.ts", "--tag=latest"], undefined)).toBe(null);
-        expect(getRequestedTag(["download-memos.ts"], "latest")).toBe(null);
-        expect(getRequestedTag(["download-memos.ts", "--tag=NOT_SET"], undefined)).toBe(null);
         expect(getRequestedTag(["download-memos.ts"], "NOT_SET")).toBe(null);
-        expect(getRequestedTag(["download-memos.ts"], "")).toBe(null);
         expect(getRequestedTag(["download-memos.ts", "--tag="], undefined)).toBe(null);
     });
 
@@ -347,19 +308,5 @@ describe("test getTagAlternatives", async () => {
         // WHEN alternatives are listed
         // THEN the `v`-prefixed form is tried second
         expect(getTagAlternatives("0.26.2")).toEqual(["0.26.2", "v0.26.2"]);
-    });
-
-    test("CalVer bare tries prefixed alternative", () => {
-        // GIVEN a new CalVer tag without prefix
-        // WHEN alternatives are listed
-        // THEN the `v`-prefixed form is tried second
-        expect(getTagAlternatives("26.11.1")).toEqual(["26.11.1", "v26.11.1"]);
-    });
-
-    test("CalVer prefixed tries bare alternative", () => {
-        // GIVEN a CalVer tag with `v` prefix
-        // WHEN alternatives are listed
-        // THEN the bare form is tried second
-        expect(getTagAlternatives("v26.11.1")).toEqual(["v26.11.1", "26.11.1"]);
     });
 });

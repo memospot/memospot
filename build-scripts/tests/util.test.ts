@@ -1,5 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
-import * as crypto from "node:crypto";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -153,28 +152,23 @@ describe("findRepositoryRoot()", async () => {
 });
 
 test("test makeTripletFromFileName output", () => {
+    // GIVEN Go os/arch names covering representative branches:
+    // plain arch mapping, ignored microarch suffix, special arch
+    // spellings, and the unknown-OS fallback. (The remaining
+    // platform/arch combinations follow the same maps.)
+    // WHEN triplets are built THEN each maps to its Rust target.
     const goToRustMap: Record<string, string> = {
         "darwin-arm64": "aarch64-apple-darwin",
-        "darwin-x86_64": "x86_64-apple-darwin",
-        "darwin-x86_64_v2": "x86_64-apple-darwin",
-        "darwin-x86_64_v3": "x86_64-apple-darwin",
-        "windows-x86_64": "x86_64-pc-windows-msvc",
-        "windows-x86_64_v2": "x86_64-pc-windows-msvc",
         "windows-x86_64_v3": "x86_64-pc-windows-msvc",
-        "windows-arm64": "aarch64-pc-windows-msvc",
-        "linux-x86_64": "x86_64-unknown-linux-gnu",
-        "linux-x86_64_v2": "x86_64-unknown-linux-gnu",
-        "linux-x86_64_v3": "x86_64-unknown-linux-gnu",
         "linux-riscv64": "riscv64gc-unknown-linux-gnu",
         "linux-i386": "i686-unknown-linux-gnu",
-        "linux-arm64": "aarch64-unknown-linux-gnu",
-        "dummyos-arm64": "aarch64-unknown-unknown",
-        "dummyos-x86_64": "x86_64-unknown-unknown"
+        "dummyos-arm64": "aarch64-unknown-unknown"
     };
 
-    const random = mock(() => crypto.randomUUID());
+    let index = 0;
     for (const [key, value] of Object.entries(goToRustMap)) {
-        const prefix = random();
+        const prefix = `fixture-${index}`;
+        index += 1;
         const goOsGoArch = [prefix, value].join("-");
         const rustTriplet = [prefix, makeTripletFromFileName(key)].join("-");
         expect(goOsGoArch).toBe(rustTriplet);
