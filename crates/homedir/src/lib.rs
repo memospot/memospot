@@ -74,38 +74,45 @@ pub trait HomeDirExt {
 
 impl HomeDirExt for Path {
     fn expand_home(&self) -> Result<PathBuf, Error> {
-        let mut path = PathBuf::new();
-        let mut comps = self.components();
-
-        match comps.next() {
-            Some(Component::Normal(os)) => {
-                if let Some(s) = os.to_str() {
-                    match s {
-                        "~" => {
-                            let p = getenv()
-                                .ok_or(Error::MissingEntry)
-                                .or_else(|_| getent_current())?;
-                            path.push(p);
-                        }
-                        s if s.starts_with('~') => {
-                            path.push(getent(&s[1..])?);
-                        }
-                        s => path.push(s),
-                    }
-                } else {
-                    path.push(os)
-                }
-            }
-            Some(comp) => path.push(comp),
-            None => return Ok(path),
-        };
-
-        for comp in comps {
-            path.push(comp);
-        }
-
-        Ok(path)
+        expand_tilde(self, getenv())
     }
+}
+
+/// Expand `~` using the supplied home directory, falling back to
+/// the current user-database entry when none is supplied. `~user`
+/// always resolves through the user database.
+pub(crate) fn expand_tilde(path: &Path, home: Option<PathBuf>) -> Result<PathBuf, Error> {
+    let mut expanded = PathBuf::new();
+    let mut comps = path.components();
+
+    match comps.next() {
+        Some(Component::Normal(os)) => {
+            if let Some(s) = os.to_str() {
+                match s {
+                    "~" => {
+                        let p = home
+                            .ok_or(Error::MissingEntry)
+                            .or_else(|_| getent_current())?;
+                        expanded.push(p);
+                    }
+                    s if s.starts_with('~') => {
+                        expanded.push(getent(&s[1..])?);
+                    }
+                    s => expanded.push(s),
+                }
+            } else {
+                expanded.push(os)
+            }
+        }
+        Some(comp) => expanded.push(comp),
+        None => return Ok(expanded),
+    };
+
+    for comp in comps {
+        expanded.push(comp);
+    }
+
+    Ok(expanded)
 }
 
 impl<T> HomeDirExt for T
