@@ -47,6 +47,10 @@ pub(crate) const READY_BUDGET: std::time::Duration = std::time::Duration::from_s
 /// this system seam (network) like `server_restart`'s
 /// `ReadyPort`.
 pub(crate) trait BudgetedReadyPort<R: tauri::Runtime>: Send + Sync {
+    // Why: every parameter is operation state the gate genuinely
+    // needs; bundling them into a struct would widen the seam
+    // without hiding complexity.
+    #[allow(clippy::too_many_arguments)]
     fn await_ready_budgeted<'a>(
         &'a self,
         app: &'a tauri::AppHandle<R>,

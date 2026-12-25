@@ -306,7 +306,7 @@ pub(crate) fn fixed_probe(port: u16) -> impl Fn(u16) -> Option<u16> + Send + Syn
 }
 
 pub(crate) fn db_path_of(state: &AppState) -> PathBuf {
-    state.runtime_snapshot().paths.memos_db_file.clone()
+    state.runtime_snapshot().paths.memos_db_file
 }
 
 /// Mark a fixture binary executable on Unix.

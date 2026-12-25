@@ -242,7 +242,7 @@ async fn stop_with_unterminable_server_skips_checkpoint_and_keeps_pid_file() {
     // WHEN stop runs THEN it finishes without entering the checkpoint
     // wait and leaves the PID file for the next launch to recover or
     // block on
-    let mut stop = Box::pin(server.stop());
+    let mut stop = std::pin::pin!(server.stop());
     assert!(
         matches!(
             poll_once(stop.as_mut()).await,

@@ -1,4 +1,3 @@
-use crate::runtime_config::store::is_local_intended;
 use crate::runtime_config::test_support::{default_store, patch};
 use config::Config;
 use json_patch::Patch;
@@ -8,6 +7,8 @@ use tempfile::TempDir;
 #[cfg(debug_assertions)]
 #[test]
 fn local_intended_uses_the_debug_effective_port() {
+    use crate::runtime_config::store::is_local_intended;
+
     // GIVEN saved configs whose remote URL pins localhost at the
     // saved port versus the debug-bumped effective port
     let mut at_saved = Config::default();
@@ -25,7 +26,7 @@ fn local_intended_uses_the_debug_effective_port() {
     assert!(!is_local_intended(&saved_bumped));
 
     // AND the maximum port saturates to itself instead of overflowing
-    let mut at_max = at_saved.clone();
+    let mut at_max = at_saved;
     at_max.memos.port = Some(65535);
     at_max.memospot.remote.url = Some("http://localhost:65535/".to_string());
     assert!(is_local_intended(&at_max));

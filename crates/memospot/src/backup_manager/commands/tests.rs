@@ -1,6 +1,5 @@
 //! Command label-gate coverage.
 
-use super::*;
 use crate::runtime_config::ConfigStore;
 use crate::runtime_config::test_support::app_state;
 use serde_json::json;

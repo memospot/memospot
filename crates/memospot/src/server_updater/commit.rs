@@ -141,7 +141,7 @@ pub(crate) async fn rollback_funnel<R: tauri::Runtime>(
                      were restored. Data written after the pre-update \
                      backup was taken has been lost."
                 ),
-                manifest.from_version.clone(),
+                manifest.from_version,
             );
         }
         Err(critical_detail) => critical_session(state, session, critical_detail, true),

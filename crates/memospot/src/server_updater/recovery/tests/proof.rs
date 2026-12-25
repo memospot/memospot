@@ -1,16 +1,5 @@
 use super::super::*;
-use crate::managed_server::{ProcessIdentity, TerminationOutcome};
-use crate::paired_backup::{
-    BinaryOrigin, BinarySource, CreatePairedBackup, hash_file, list_paired_backups,
-};
-use crate::server_updater::journal::{JournalPhase, JournalRead};
-use crate::server_updater::session::OperationPhase;
-use crate::server_updater::test_support::{
-    FakeBudgetedReady, FakeGitHub, db_path_of, fixed_probe, linux_release, make_executable,
-    mock_app, test_ports, updater_state, write_database,
-};
-use sea_orm::ConnectionTrait;
-use std::sync::Arc;
+use crate::managed_server::TerminationOutcome;
 use tempfile::TempDir;
 
 use super::support::{identity, proof_fixture};

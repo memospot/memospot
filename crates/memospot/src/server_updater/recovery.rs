@@ -646,7 +646,7 @@ pub(crate) async fn run_manual_rollback<R: tauri::Runtime>(
                 "rolled back to the pre-update backup; data written after that \
                  backup was taken has been lost"
                     .to_string(),
-                restored.from_version.clone(),
+                restored.from_version,
             );
         }
         Err(detail) => critical_recovery(state, session, detail),

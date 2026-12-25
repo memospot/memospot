@@ -162,8 +162,10 @@ async fn funnel_state(
         .apply_patch_and_persist(&patch("/memos/port", json!(5231)))
         .await
         .expect("port patch");
-    let mut old_memos = config::Memos::default();
-    old_memos.binary_path = Some(binary.to_string_lossy().into_owned());
+    let old_memos = config::Memos {
+        binary_path: Some(binary.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     let server = bound(dir, &harness_, managed_target(), old_memos, false);
     (AppState::new(server, store), harness_)
 }
@@ -314,8 +316,10 @@ async fn restart_rollback_flip_fails_critical_without_rebinding_remote() {
         .apply_patch_and_persist(&moving)
         .await
         .expect("move patch");
-    let mut old_memos = config::Memos::default();
-    old_memos.binary_path = Some(binary.to_string_lossy().into_owned());
+    let old_memos = config::Memos {
+        binary_path: Some(binary.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     let server = bound(&dir, &harness_, managed_target(), old_memos, false);
     let state = AppState::new(server, store);
     let app = mock_app(state.clone());
@@ -461,8 +465,10 @@ async fn restart_refuses_when_recorded_orphan_survives_under_nonmanaged_runtime(
     let mut current = initial.clone();
     current.memos.binary_path = Some(binary.to_string_lossy().into_owned());
     let store = store_with(&dir, current, initial);
-    let mut old_memos = config::Memos::default();
-    old_memos.binary_path = Some(missing.to_string_lossy().into_owned());
+    let old_memos = config::Memos {
+        binary_path: Some(missing.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
     let server = bound(
         &dir,
         &harness_,

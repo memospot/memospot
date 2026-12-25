@@ -373,7 +373,7 @@ async fn funnel_to_safety<R: tauri::Runtime>(
                  binary included. Data written after that backup was taken has been lost.",
                 safety.backup_id
             ),
-            manifest.from_version.clone(),
+            manifest.from_version,
             Some(safety.backup_id.clone()),
             Some(safety.backup_id.clone()),
         ),

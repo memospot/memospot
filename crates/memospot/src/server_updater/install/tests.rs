@@ -356,7 +356,7 @@ async fn remote_config_saved_mid_download_blocks_before_any_stop() {
 
     let session = fx.session();
     assert_eq!(session.phase, OperationPhase::Failed);
-    let error = session.error.clone().expect("error");
+    let error = session.error.expect("error");
     assert!(
         error.contains("remote Memos server is configured"),
         "error: {error}"

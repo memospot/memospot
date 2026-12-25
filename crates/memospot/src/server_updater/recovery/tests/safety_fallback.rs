@@ -1,9 +1,6 @@
 use super::super::*;
-use crate::managed_server::{ProcessIdentity, TerminationOutcome};
-use crate::paired_backup::{
-    BinaryOrigin, BinarySource, CreatePairedBackup, hash_file, list_paired_backups,
-};
-use crate::server_updater::journal::{JournalPhase, JournalRead};
+use crate::paired_backup::{BinaryOrigin, BinarySource};
+use crate::server_updater::journal::JournalRead;
 use crate::server_updater::session::OperationPhase;
 use crate::server_updater::test_support::{
     FakeBudgetedReady, FakeGitHub, db_path_of, fixed_probe, linux_release, make_executable,

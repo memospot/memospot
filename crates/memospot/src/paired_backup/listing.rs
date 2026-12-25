@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// with the reason it cannot be read.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PairedEntryStatus {
-    Restorable(PairedBackupManifest),
+    Restorable(Box<PairedBackupManifest>),
     UnsupportedSchema { found: u32 },
     Corrupt { reason: String },
 }
@@ -201,7 +201,7 @@ fn classify_paired_entry(dir_name: String, dir: PathBuf) -> PairedEntry {
         listing_backup_id: manifest.backup_id.clone(),
         dir_name,
         dir,
-        status: PairedEntryStatus::Restorable(manifest.clone()),
+        status: PairedEntryStatus::Restorable(Box::new(manifest.clone())),
         created_at: Some(manifest.created_at),
         from_version: manifest.from_version,
         to_version: manifest.to_version,
