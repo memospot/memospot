@@ -88,17 +88,21 @@ interface CliArgs {
     tag: string | undefined;
 }
 
-function parseCliArgs(argv: readonly string[], memosVersion?: string): CliArgs {
+function parseCliArgs(
+    argv: readonly string[],
+    memosVersion?: string,
+    env: Record<string, string | undefined> = import.meta.env
+): CliArgs {
     const { values } = parseArgs({
         args: [...argv],
         options: {
-            all: { type: "boolean", default: toBool(import.meta.env.DOWNLOAD_ALL) },
-            CI: { type: "boolean", default: toBool(import.meta.env.CI) },
+            all: { type: "boolean", default: toBool(env.DOWNLOAD_ALL) },
+            CI: { type: "boolean", default: toBool(env.CI) },
             "cross-compile": {
                 type: "boolean",
-                default: toBool(import.meta.env.CROSS_COMPILE)
+                default: toBool(env.CROSS_COMPILE)
             },
-            "rust-target": { type: "string", default: import.meta.env.RUST_TARGET },
+            "rust-target": { type: "string", default: env.RUST_TARGET },
             tag: { type: "string", default: memosVersion }
         },
         allowPositionals: true,
@@ -184,9 +188,9 @@ function getRustTargetAssets(targets: string): string[] {
 /**
  * Get the current platform triplet.
  */
-function getCurrentTriplet(): string {
-    const current_platform = process.platform.replace("win32", "windows");
-    const current_arch = process.arch.replaceAll("x64", "x86_64");
+function getCurrentTriplet(platform: string, arch: string): string {
+    const current_platform = platform.replace("win32", "windows");
+    const current_arch = arch.replaceAll("x64", "x86_64");
     return makeTripletFromFileName(`${current_platform}-${current_arch}`);
 }
 
@@ -230,9 +234,9 @@ function getCrossCompileAssets(currentTriplet: string): string[] | null {
 /**
  * Get assets matching the current platform.
  */
-function getPlatformAssets(currentTriplet: string): string[] {
-    const current_platform = process.platform.replace("win32", "windows");
-    const current_arch = process.arch.replaceAll("x64", "x86_64");
+function getPlatformAssets(currentTriplet: string, platform: string, arch: string): string[] {
+    const current_platform = platform.replace("win32", "windows");
+    const current_arch = arch.replaceAll("x64", "x86_64");
 
     const platformMatches = SUPPORTED_BUILDS.filter(
         (p) => p.includes(current_platform) && p.includes(current_arch)
@@ -248,14 +252,25 @@ function getPlatformAssets(currentTriplet: string): string[] {
     return uniqueSorted(SUPPORTED_BUILDS.slice());
 }
 
+export interface DownloadHost {
+    platform: string;
+    arch: string;
+}
+
 /**
  * Get the list of files to download based on command line arguments and environment variables.
  *
  * @param argv Command line arguments, defaults to the current process arguments.
+ * @param host Injected host platform/arch, defaults to the current process values.
+ * @param env Injected environment, defaults to the current process environment.
  * @returns An array of file globs to download.
  */
-export function getDownloadFilesGlob(argv: readonly string[] = Bun.argv): string[] {
-    const args = parseCliArgs(argv);
+export function getDownloadFilesGlob(
+    argv: readonly string[] = Bun.argv,
+    host: DownloadHost = { platform: process.platform, arch: process.arch },
+    env: Record<string, string | undefined> = import.meta.env
+): string[] {
+    const args = parseCliArgs(argv, undefined, env);
     console.log(`${MAGENTA}Matching assets…${RESET}`);
 
     if (args.getAll) {
@@ -266,7 +281,7 @@ export function getDownloadFilesGlob(argv: readonly string[] = Bun.argv): string
         return getRustTargetAssets(args.rustTarget);
     }
 
-    const currentTriplet = getCurrentTriplet();
+    const currentTriplet = getCurrentTriplet(host.platform, host.arch);
 
     if (args.crossCompile) {
         const crossAssets = getCrossCompileAssets(currentTriplet);
@@ -275,7 +290,7 @@ export function getDownloadFilesGlob(argv: readonly string[] = Bun.argv): string
         }
     }
 
-    return getPlatformAssets(currentTriplet);
+    return getPlatformAssets(currentTriplet, host.platform, host.arch);
 }
 
 /**

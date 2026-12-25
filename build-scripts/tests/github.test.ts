@@ -1,24 +1,12 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { RELEASE_REPOSITORY } from "../bin/download-memos";
 import { getDefaultGithubHeaders, getLatestReleaseTag } from "../lib/github";
 
 describe("getDefaultGithubHeaders", () => {
-    const originalToken = process.env.GITHUB_TOKEN;
-
-    afterEach(() => {
-        if (originalToken) {
-            process.env.GITHUB_TOKEN = originalToken;
-        } else {
-            delete process.env.GITHUB_TOKEN;
-        }
-    });
-
     test("omits Authorization header when GITHUB_TOKEN is not set", () => {
-        // GIVEN no GitHub token is configured
-        delete process.env.GITHUB_TOKEN;
-
+        // GIVEN an empty token, as when GITHUB_TOKEN is unset
         // WHEN default headers are built
-        const headers = getDefaultGithubHeaders();
+        const headers = getDefaultGithubHeaders("");
 
         // THEN requests carry no Authorization header at all, rather
         // than a bogus credential derived from a missing token
@@ -26,10 +14,11 @@ describe("getDefaultGithubHeaders", () => {
     });
 
     test("adds Authorization header when GITHUB_TOKEN is set", () => {
-        process.env.GITHUB_TOKEN = "ghp_test";
+        // GIVEN a GitHub token is supplied
+        // WHEN default headers are built
+        const headers = getDefaultGithubHeaders("ghp_test");
 
-        const headers = getDefaultGithubHeaders();
-
+        // THEN the Authorization header carries it as a bearer token
         expect(headers.Authorization).toBe("Bearer ghp_test");
     });
 });

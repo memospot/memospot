@@ -3,33 +3,16 @@ use crate::*;
 #[cfg(not(target_os = "windows"))]
 use {super::Error, super::getent, super::getent_current};
 
+#[cfg(not(target_os = "windows"))]
 #[test]
-fn test_expand() {
-    // GIVEN an injected home directory
-    #[cfg(target_os = "windows")]
-    static HOME: &str = r"C:\Users\foo tar baz";
-
-    #[cfg(not(target_os = "windows"))]
-    static HOME: &str = "/home/foo tar baz";
-
-    let homepath = Path::new(HOME);
-    let subpath = Path::new(homepath).join(".vimrc");
-
-    // WHEN `~` expands against the supplied home
-    // THEN it resolves to that directory and its children
-    assert_eq!(
-        expand_tilde(Path::new("~"), Some(homepath.to_path_buf())).unwrap(),
-        homepath
-    );
-    #[cfg(not(target_os = "windows"))]
-    assert_eq!(
-        expand_tilde(Path::new("~/.vimrc"), Some(homepath.to_path_buf())).unwrap(),
-        subpath
-    );
-
-    // AND with no supplied home, `~` falls back to the current
-    // user-database entry (or its error when the uid has no entry)
-    #[cfg(not(target_os = "windows"))]
+fn test_expand_none_fallback_uses_current_user_entry() {
+    // GIVEN no injected home directory
+    // WHEN `~` expands THEN it falls back to the current
+    // user-database entry (or its error when the uid has no entry).
+    // The supplied-home path is covered through the public trait
+    // by the child-process test below; this branch is not
+    // deterministically reachable that way because the home crate
+    // itself falls back to the passwd entry.
     match getent_current() {
         Ok(current_home) => {
             assert_eq!(expand_tilde(Path::new("~"), None).unwrap(), current_home)
@@ -39,12 +22,6 @@ fn test_expand() {
             Err(Error::CurrentUserDoesNotExist(_))
         )),
     }
-
-    #[cfg(target_os = "windows")]
-    assert_eq!(
-        expand_tilde(Path::new(r"~\.vimrc"), Some(homepath.to_path_buf())).unwrap(),
-        subpath
-    );
 }
 
 #[test]
@@ -115,6 +92,7 @@ fn expand_home_child_asserts_environment_home() {
     // WHEN the public trait expands `~` THEN it resolves against
     // the environment home the parent process supplied
     let home = std::env::var_os("HOME").expect("child HOME should be set");
+    assert_eq!(Path::new("~").expand_home().unwrap(), PathBuf::from(&home));
     let expected = PathBuf::from(&home).join(".vimrc");
     assert_eq!(Path::new("~/.vimrc").expand_home().unwrap(), expected);
 }

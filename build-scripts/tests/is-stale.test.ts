@@ -99,6 +99,9 @@ function runCli(args: string[], cwd: string, env?: Record<string, string | undef
 
 describe("getTaskStaleness", () => {
     test("ignores inherited git worktree env and resolves repository from cwd", async () => {
+        // GIVEN inherited GIT_DIR/GIT_WORK_TREE pointing at another repo
+        // WHEN staleness is computed in the fixture cwd THEN the
+        // fixture repository resolves and the task bootstraps stale
         const cwd = await makeFixture();
         const hostRepoRoot = path.resolve(import.meta.dir, "..", "..");
 
@@ -133,6 +136,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("returns stale and bootstraps task metadata when the stamp file is missing", async () => {
+        // GIVEN no stamp file yet WHEN staleness is computed THEN
+        // the task is stale and its metadata is initialized
         const cwd = await makeFixture();
 
         const result = await getTaskStaleness({
@@ -149,6 +154,9 @@ describe("getTaskStaleness", () => {
     });
 
     test("accepts a symlinked cwd when git reports the canonical repository path", async () => {
+        // GIVEN a symlinked cwd into the fixture repository
+        // WHEN staleness is computed through the link THEN it
+        // resolves to the canonical path and bootstraps stale
         const actualCwd = await makeFixture();
         const symlinkCwd = `${actualCwd}-link`;
         await fs.symlink(
@@ -171,6 +179,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("returns stale when sources change while generates still match the stored state", async () => {
+        // GIVEN a bootstrapped stamp WHEN a source changes but
+        // generated outputs still match THEN the task is stale
         const cwd = await makeFixture();
         await bootstrapTask({
             cwd,
@@ -194,6 +204,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("returns stale when source and generated digests drift until update is called", async () => {
+        // GIVEN a bootstrapped stamp WHEN both a source and a
+        // generated output change THEN the task is stale
         const cwd = await makeFixture();
         await bootstrapTask({
             cwd,
@@ -219,6 +231,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("updateTaskStamp syncs the stored digest using the persisted task definition", async () => {
+        // GIVEN drifted source and generated digests WHEN the
+        // stamp updates by stamp file alone THEN the task is fresh
         const cwd = await makeFixture();
         await bootstrapTask({
             cwd,
@@ -259,6 +273,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("supports negated source patterns", async () => {
+        // GIVEN a negated source pattern with no stamp yet
+        // WHEN staleness is computed THEN it bootstraps stale
         const cwd = await makeFixture();
 
         const result = await getTaskStaleness({
@@ -275,6 +291,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("automatically ignores the stamp file when it is nested under generated outputs", async () => {
+        // GIVEN a stamp file nested under the generated outputs
+        // WHEN staleness is computed THEN the task bootstraps stale
         const cwd = await makeFixture();
         const nestedStampPath = path.join(cwd, "src-ui/build/cache/nested.task");
 
@@ -294,6 +312,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("returns stale when generated outputs are missing", async () => {
+        // GIVEN a generated output deleted before any stamp
+        // WHEN staleness is computed THEN the task is stale
         const cwd = await makeFixture();
         await fs.rm(path.join(cwd, "src-ui/build/index.html"));
 
@@ -311,6 +331,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("detects source content changes even when mtime is unchanged", async () => {
+        // GIVEN equal source/generated mtimes at bootstrap WHEN
+        // source content changes at the same mtime THEN stale
         const cwd = await makeFixture();
         const sourcePath = path.join(cwd, "src-ui/src/app.html");
         const generatePath = path.join(cwd, "src-ui/build/index.html");
@@ -343,6 +365,9 @@ describe("getTaskStaleness", () => {
     });
 
     test("does not refresh the stamp file when source content changes with an older mtime", async () => {
+        // GIVEN a bootstrapped stamp WHEN source content changes
+        // with an older preserved mtime THEN it is stale and the
+        // stamp file content is unchanged
         const cwd = await makeFixture();
         const sourcePath = path.join(cwd, "src-ui/src/app.html");
         const generatePath = path.join(cwd, "src-ui/build/index.html");
@@ -380,6 +405,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("excludes gitignored files by default", async () => {
+        // GIVEN a gitignored source file at bootstrap WHEN only
+        // that file changes THEN the task stays fresh
         const cwd = await makeFixture();
         const stableTime = Date.now() - 30_000;
         const ignoredSourcePath = path.join(cwd, "src-ui/src/lib/ignore.generated.ts");
@@ -413,6 +440,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("excludes nested .gitignore matches by default", async () => {
+        // GIVEN a nested .gitignore matching a source file WHEN
+        // only that file changes THEN the task stays fresh
         const cwd = await makeFixture();
         const stableTime = Date.now() - 30_000;
         const ignoredSourcePath = path.join(cwd, "src-ui/src/lib/ignore.generated.ts");
@@ -447,6 +476,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("supports nested .gitignore negation rules", async () => {
+        // GIVEN a nested negation re-including keep.ts WHEN it
+        // changes THEN the task is stale
         const cwd = await makeFixture();
         const stableTime = Date.now() - 30_000;
         const keepSourcePath = path.join(cwd, "src-ui/src/lib/keep.ts");
@@ -481,6 +512,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("includes gitignored files with noGitignore flag", async () => {
+        // GIVEN noGitignore at bootstrap WHEN a gitignored source
+        // changes THEN the task is stale
         const cwd = await makeFixture();
         const stableTime = Date.now() - 30_000;
         const ignoredSourcePath = path.join(cwd, "src-ui/src/lib/ignore.generated.ts");
@@ -516,6 +549,8 @@ describe("getTaskStaleness", () => {
     });
 
     test("still tracks generated outputs even when they are gitignored", async () => {
+        // GIVEN gitignored generated outputs WHEN the stamp
+        // updates THEN the task reports fresh on recompute
         const cwd = await makeFixture();
 
         await Bun.write(path.join(cwd, ".gitignore"), "src-ui/build/\n");
@@ -551,6 +586,8 @@ describe("getTaskStaleness", () => {
 
 describe("is-stale CLI exit codes", () => {
     test("exits 0 when the task is stale", async () => {
+        // GIVEN a fixture with no stamp WHEN the CLI runs
+        // THEN it exits 0 for stale
         const cwd = await makeFixture();
 
         const result = runCli(
@@ -568,6 +605,8 @@ describe("is-stale CLI exit codes", () => {
     });
 
     test("exits 1 when the task is fresh after --update", async () => {
+        // GIVEN a stale task WHEN the CLI updates then re-checks
+        // THEN it exits 1 for fresh
         const cwd = await makeFixture();
 
         const staleResult = runCli(
@@ -599,6 +638,8 @@ describe("is-stale CLI exit codes", () => {
     });
 
     test("exits 2 for unmatched positive --sources patterns with an explicit message", async () => {
+        // GIVEN a --sources pattern matching nothing
+        // WHEN the CLI runs THEN it exits 2 naming the pattern
         const cwd = await makeFixture();
 
         const result = runCli(
@@ -618,6 +659,8 @@ describe("is-stale CLI exit codes", () => {
     });
 
     test("exits 2 and prints git failures explicitly", async () => {
+        // GIVEN no git executable on PATH WHEN the CLI runs
+        // THEN it exits 2 printing the git failure explicitly
         const cwd = await makeFixture();
 
         const result = runCli(

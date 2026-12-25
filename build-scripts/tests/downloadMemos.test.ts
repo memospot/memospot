@@ -7,143 +7,90 @@ import {
 } from "../bin/download-memos";
 
 describe("match assets according to environment", async () => {
-    const setEnvValue = (key: string, value: string | undefined) => {
-        Object.defineProperty(process.env, key, {
-            value,
-            configurable: true,
-            writable: true,
-            enumerable: true
-        });
-    };
-
-    const overrideProcessProp = (prop: "arch" | "platform", value: string) => {
-        Object.defineProperty(process, prop, {
-            value,
-            configurable: true
-        });
-    };
+    const argv = ["bun", "download-memos.ts"];
 
     test("dev machine", () => {
-        const originalCI = process.env.CI;
-        const originalArch = process.arch;
-        const originalPlatform = process.platform;
+        // GIVEN a darwin/arm64 host WHEN files are matched
+        // THEN only the darwin arm64 asset is selected
+        expect(getDownloadFilesGlob(argv, { platform: "darwin", arch: "arm64" }, {})).toEqual([
+            "memos-*-darwin-arm64.tar.gz"
+        ]);
 
-        try {
-            setEnvValue("CI", "false");
+        // GIVEN a linux/x64 host WHEN files are matched
+        // THEN only the linux x86_64 asset is selected
+        expect(getDownloadFilesGlob(argv, { platform: "linux", arch: "x64" }, {})).toEqual([
+            "memos-*-linux-x86_64.tar.gz"
+        ]);
 
-            // GIVEN a darwin/arm64 host WHEN files are matched
-            // THEN only the darwin arm64 asset is selected
-            overrideProcessProp("platform", "darwin");
-            overrideProcessProp("arch", "arm64");
-            expect(getDownloadFilesGlob()).toEqual(["memos-*-darwin-arm64.tar.gz"]);
-
-            // GIVEN a linux/x64 host WHEN files are matched
-            // THEN only the linux x86_64 asset is selected
-            overrideProcessProp("platform", "linux");
-            overrideProcessProp("arch", "x64");
-            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-x86_64.tar.gz"]);
-
-            // GIVEN a win32/x64 host WHEN files are matched THEN
-            // win32 translates to the windows x86_64 asset
-            overrideProcessProp("platform", "win32");
-            overrideProcessProp("arch", "x64");
-            expect(getDownloadFilesGlob()).toEqual(["memos-*-windows-x86_64.zip"]);
-        } finally {
-            if (originalCI === undefined) {
-                delete process.env.CI;
-            } else {
-                setEnvValue("CI", originalCI);
-            }
-            overrideProcessProp("arch", originalArch);
-            overrideProcessProp("platform", originalPlatform);
-        }
+        // GIVEN a win32/x64 host WHEN files are matched THEN
+        // win32 translates to the windows x86_64 asset
+        expect(getDownloadFilesGlob(argv, { platform: "win32", arch: "x64" }, {})).toEqual([
+            "memos-*-windows-x86_64.zip"
+        ]);
     });
 
     test("CI=true", () => {
-        const originalCI = process.env.CI;
-        const originalArch = process.arch;
-        const originalPlatform = process.platform;
+        const ciEnv = { CI: "true" };
 
-        try {
-            setEnvValue("CI", "true");
-            overrideProcessProp("platform", "linux");
-            overrideProcessProp("arch", "x64");
+        // GIVEN a linux/x64 CI host WHEN files are matched THEN
+        // the host build and its predefined windows cross target
+        // are selected, sorted
+        expect(getDownloadFilesGlob(argv, { platform: "linux", arch: "x64" }, ciEnv)).toEqual([
+            "memos-*-linux-x86_64.tar.gz",
+            "memos-*-windows-x86_64.zip"
+        ]);
 
-            // GIVEN a linux/x64 CI host WHEN files are matched THEN
-            // the host build and its predefined windows cross target
-            // are selected, sorted
-            expect(getDownloadFilesGlob()).toEqual([
-                "memos-*-linux-x86_64.tar.gz",
-                "memos-*-windows-x86_64.zip"
-            ]);
+        // GIVEN a darwin/arm64 CI host WHEN files are matched
+        // THEN its predefined x86_64 cross target is included
+        expect(
+            getDownloadFilesGlob(argv, { platform: "darwin", arch: "arm64" }, ciEnv)
+        ).toEqual(["memos-*-darwin-arm64.tar.gz", "memos-*-darwin-x86_64.tar.gz"]);
 
-            // GIVEN a darwin/arm64 CI host WHEN files are matched
-            // THEN its predefined x86_64 cross target is included
-            overrideProcessProp("platform", "darwin");
-            overrideProcessProp("arch", "arm64");
-            expect(getDownloadFilesGlob()).toEqual([
-                "memos-*-darwin-arm64.tar.gz",
-                "memos-*-darwin-x86_64.tar.gz"
-            ]);
-
-            // GIVEN a linux/arm64 CI host with no predefined cross
-            // targets WHEN files are matched THEN only the host
-            // build is selected
-            overrideProcessProp("platform", "linux");
-            overrideProcessProp("arch", "arm64");
-            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-arm64.tar.gz"]);
-        } finally {
-            if (originalCI === undefined) {
-                delete process.env.CI;
-            } else {
-                setEnvValue("CI", originalCI);
-            }
-            overrideProcessProp("arch", originalArch);
-            overrideProcessProp("platform", originalPlatform);
-        }
+        // GIVEN a linux/arm64 CI host with no predefined cross
+        // targets WHEN files are matched THEN only the host
+        // build is selected
+        expect(getDownloadFilesGlob(argv, { platform: "linux", arch: "arm64" }, ciEnv)).toEqual(
+            ["memos-*-linux-arm64.tar.gz"]
+        );
     });
 
     test("RUST_TARGET env, single target", () => {
-        const originalRustTarget = process.env.RUST_TARGET;
-
-        try {
-            // GIVEN one explicit Rust target WHEN files are matched
-            // THEN only that target's asset is selected
-            setEnvValue("RUST_TARGET", "x86_64-unknown-linux-gnu");
-            expect(getDownloadFilesGlob()).toEqual(["memos-*-linux-x86_64.tar.gz"]);
-        } finally {
-            if (originalRustTarget === undefined) {
-                delete process.env.RUST_TARGET;
-            } else {
-                setEnvValue("RUST_TARGET", originalRustTarget);
-            }
-        }
+        // GIVEN one explicit Rust target WHEN files are matched
+        // THEN only that target's asset is selected
+        expect(
+            getDownloadFilesGlob(
+                argv,
+                { platform: "linux", arch: "x64" },
+                {
+                    RUST_TARGET: "x86_64-unknown-linux-gnu"
+                }
+            )
+        ).toEqual(["memos-*-linux-x86_64.tar.gz"]);
     });
     test("RUST_TARGET env, multiple targets", () => {
-        const originalRustTarget = process.env.RUST_TARGET;
-
-        try {
-            // GIVEN two explicit Rust targets WHEN files are matched
-            // THEN both assets are selected, sorted
-            setEnvValue("RUST_TARGET", "x86_64-unknown-linux-gnu,aarch64-apple-darwin");
-            expect(getDownloadFilesGlob()).toEqual([
-                "memos-*-darwin-arm64.tar.gz",
-                "memos-*-linux-x86_64.tar.gz"
-            ]);
-        } finally {
-            if (originalRustTarget === undefined) {
-                delete process.env.RUST_TARGET;
-            } else {
-                setEnvValue("RUST_TARGET", originalRustTarget);
-            }
-        }
+        // GIVEN two explicit Rust targets WHEN files are matched
+        // THEN both assets are selected, sorted
+        expect(
+            getDownloadFilesGlob(
+                argv,
+                { platform: "linux", arch: "x64" },
+                {
+                    RUST_TARGET: "x86_64-unknown-linux-gnu,aarch64-apple-darwin"
+                }
+            )
+        ).toEqual(["memos-*-darwin-arm64.tar.gz", "memos-*-linux-x86_64.tar.gz"]);
     });
 
     test("--tag does not affect glob", () => {
-        // GIVEN any ambient environment shared by both calls
+        // GIVEN the same injected host and environment for both calls
         // WHEN the file glob is read with and without `--tag`
-        const base = getDownloadFilesGlob(["bun", "download-memos.ts"]);
-        const withTag = getDownloadFilesGlob(["bun", "download-memos.ts", "--tag=26.11.1"]);
+        const host = { platform: "linux", arch: "x64" };
+        const base = getDownloadFilesGlob(["bun", "download-memos.ts"], host, {});
+        const withTag = getDownloadFilesGlob(
+            ["bun", "download-memos.ts", "--tag=26.11.1"],
+            host,
+            {}
+        );
 
         // THEN the tag is tolerated and ignored for asset matching
         expect(withTag).toEqual(base);
@@ -152,12 +99,11 @@ describe("match assets according to environment", async () => {
     test("--all with --tag returns all builds", () => {
         // GIVEN `--all` combined with `--tag`
         // WHEN the file glob is read
-        const downloadFilesGlob = getDownloadFilesGlob([
-            "bun",
-            "download-memos.ts",
-            "--all",
-            "--tag=26.11.1"
-        ]);
+        const downloadFilesGlob = getDownloadFilesGlob(
+            ["bun", "download-memos.ts", "--all", "--tag=26.11.1"],
+            { platform: "linux", arch: "x64" },
+            {}
+        );
 
         // THEN all supported builds are matched without a parse error
         expect(downloadFilesGlob).toHaveLength(SUPPORTED_BUILDS.length);
