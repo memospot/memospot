@@ -41,6 +41,8 @@ node_modules
 ### Rust ###
 **/target/**
 *.pdb
+mutants.out/
+mutants.out.old/
 
 # OS-generated files #
 .DS_Store

@@ -9,7 +9,7 @@
 //!
 //! Example:
 //!
-//! ```
+//! ```no_run
 //! use homedir::HomeDirExt;
 //!
 //! let public_html = "~/public_html".expand_home().unwrap();
@@ -45,28 +45,35 @@ pub trait HomeDirExt {
     ///
     /// Examples:
     /// ```
-    /// # use homedir::HomeDirExt;
-    /// # use std::env::var;
+    /// # use homedir::{Error, HomeDirExt};
     /// # use std::path::PathBuf;
-    /// let mut path = PathBuf::from(var("HOME").unwrap());
-    /// path.push(".vimrc");
     ///
-    /// assert_eq!("~/.vimrc".expand_home().unwrap(), path);
+    /// // A path without a leading tilde is returned unchanged.
+    /// assert_eq!(
+    ///     "foo/bar".expand_home().unwrap(),
+    ///     PathBuf::from("foo/bar")
+    /// );
     ///
-    /// # #[cfg(target_os = "macos")]
-    /// # const ROOT_VIMRC: &'static str = "/var/root/.vimrc";
-    /// # #[cfg(target_os = "linux")]
-    /// # const ROOT_VIMRC: &'static str = "/root/.vimrc";
-    /// # #[cfg(not(target_os = "windows"))]
-    /// assert_eq!("~root/.vimrc".expand_home().unwrap(), PathBuf::from(ROOT_VIMRC));
+    /// // A `~user` prefix whose user is not in the user database is an error.
+    /// assert!(matches!(
+    ///     "~_foobar_/public_html".expand_home(),
+    ///     Err(Error::MissingEntry(_))
+    /// ));
+    /// ```
+    ///
+    /// The `~` and `~user` forms depend on the `HOME` environment variable
+    /// and the user database, so they are only compiled, not run, here:
+    ///
+    /// ```no_run
+    /// # use homedir::HomeDirExt;
     ///
     /// let public_html = "~/public_html".expand_home().unwrap();
     ///
-    /// // Resolves to `/home/john_doe/public_html`,
-    /// // if john_doe exists as a user
+    /// // Resolves to `/home/john_doe/public_html` on a system where a
+    /// // `john_doe` user exists.
     /// let john_doe_html = "~john_doe/public_html".expand_home().unwrap();
     ///
-    /// // Resolves to /root
+    /// // Resolves to `/root` on Linux (non-Windows only).
     /// let root_home = "~root".expand_home().unwrap();
     /// ```
     fn expand_home(&self) -> Result<PathBuf, Error>;
