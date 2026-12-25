@@ -11,11 +11,16 @@ fn recover_without_pid_file_never_probes() {
     let harness_ = harness(&dir);
     let server = unbound(&harness_, true);
 
-    // WHEN recovery runs THEN nothing is terminated or probed
+    // WHEN recovery runs THEN nothing is probed
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::Clear(RecoveryClearKind::NoRecord));
-    assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    assert_eq!(
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        0
+    );
 }
 
 #[test]
@@ -36,8 +41,10 @@ fn recover_terminates_recorded_identity_without_ping_response() {
         RecoveryOutcome::Clear(RecoveryClearKind::TerminatedVerified)
     );
     assert_eq!(
-        harness_.state.journal(),
-        vec!["terminate_pid:4242".to_string()]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        0
     );
     assert_eq!(
         *harness_
@@ -73,12 +80,12 @@ fn recover_not_running_with_responder_reports_unmanaged() {
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5230 });
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "terminate_pid:4242".to_string(),
-            "ping:http://localhost:5230/:2000".to_string(),
-        ]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        1
     );
 }
 
@@ -103,12 +110,12 @@ fn recover_not_running_without_responder_clears() {
         outcome,
         RecoveryOutcome::Clear(RecoveryClearKind::RecordGoneNoResponder)
     );
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "terminate_pid:4242".to_string(),
-            "ping:http://localhost:5230/:2000".to_string(),
-        ]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        1
     );
 }
 
@@ -132,13 +139,17 @@ fn recover_refused_with_responder_reports_unmanaged() {
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5230 });
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "terminate_pid:4242".to_string(),
-            "ping:http://localhost:5230/:2000".to_string(),
-        ]
-    );
+    // Termination is dispatched before the probe arbitrates.
+    let journal = harness_.state.journal();
+    let terminate_position = journal
+        .iter()
+        .position(|entry| entry == "terminate_pid:4242")
+        .expect("termination should be recorded");
+    let ping_position = journal
+        .iter()
+        .position(|entry| entry == "ping:http://localhost:5230/:2000")
+        .expect("probe should be recorded");
+    assert!(terminate_position < ping_position);
 }
 
 #[test]
@@ -187,12 +198,12 @@ fn recover_refused_without_responder_clears() {
         outcome,
         RecoveryOutcome::Clear(RecoveryClearKind::VerifiedOtherNoResponder)
     );
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "terminate_pid:4242".to_string(),
-            "ping:http://localhost:5230/:2000".to_string(),
-        ]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        1
     );
 }
 
@@ -225,8 +236,10 @@ fn recover_unterminable_verified_orphan_blocks_and_preserves_pid_file() {
         }
     );
     assert_eq!(
-        harness_.state.journal(),
-        vec!["terminate_pid:4242".to_string()]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        0
     );
     // AND the PID file is untouched for the next attempt
     assert_eq!(
@@ -306,12 +319,18 @@ fn recover_uses_recorded_port_for_probe() {
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::UnmanagedResponder { port: 5240 });
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "terminate_pid:4242".to_string(),
-            "ping:http://localhost:5240/:2000".to_string(),
-        ]
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5240/:2000"),
+        1
+    );
+    assert_eq!(
+        harness_
+            .state
+            .journal_count("ping:http://localhost:5230/:2000"),
+        0
     );
 }
 

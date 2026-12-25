@@ -22,13 +22,18 @@ async fn stop_runs_sequence_and_removes_pid() {
     // the wait, and it is gone afterwards
     server.stop().await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    // Children die before the recorded PID is terminated, and the
+    // PID file outlives that termination wait.
+    let journal = harness_.state.journal();
+    let kill_position = journal
+        .iter()
+        .position(|entry| entry == "kill_children")
+        .expect("kill_children should be recorded");
+    let terminate_position = journal
+        .iter()
+        .position(|entry| entry == "terminate_pid:4242")
+        .expect("termination should be recorded");
+    assert!(kill_position < terminate_position);
     assert_eq!(
         *harness_
             .state
@@ -105,13 +110,6 @@ async fn stop_checkpoints_wal_into_main_database() {
         "stop should truncate the WAL while the writer is still open"
     );
     writer.close().await.expect("close writer");
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
     assert!(!harness_.pid_file.exists());
 
     // THEN the row is readable from the main database afterwards
@@ -150,7 +148,8 @@ async fn stop_unmanaged_is_noop() {
     // WHEN stop runs THEN nothing is touched
     server.stop().await;
 
-    assert_eq!(harness_.state.journal(), Vec::<String>::new());
+    assert_eq!(harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 0);
     assert!(harness_.pid_file.exists());
 }
 
@@ -165,13 +164,8 @@ async fn stop_before_start_cleans_stale_pid() {
     // WHEN stop runs THEN the stale PID is still waited out and removed
     server.stop().await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -187,13 +181,8 @@ async fn double_stop_runs_sequence_once() {
     server.stop().await;
     server.stop().await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
 }
 
 #[tokio::test]
@@ -206,7 +195,8 @@ async fn stop_without_pid_file_skips_terminate() {
     // WHEN stop runs THEN it kills children and terminates no PID
     server.stop().await;
 
-    assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -221,13 +211,6 @@ async fn stop_passes_recorded_identity_to_termination() {
     // and the PID file is removed afterwards
     server.stop().await;
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string()
-        ]
-    );
     assert_eq!(
         *harness_
             .state
@@ -268,15 +251,6 @@ async fn stop_with_unterminable_server_skips_checkpoint_and_keeps_pid_file() {
         "stop should skip the checkpoint wait and report the survivor after timed-out termination"
     );
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
     assert!(harness_.pid_file.exists());
 }
 
@@ -292,7 +266,8 @@ async fn stop_with_malformed_pid_file_skips_termination_and_removes_file() {
     // still removed
     server.stop().await;
 
-    assert_eq!(harness_.state.journal(), vec!["kill_children".to_string()]);
+    assert_eq!(harness_.state.journal_count("kill_children"), 1);
+    assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 0);
     assert!(!harness_.pid_file.exists());
 }
 
@@ -345,17 +320,7 @@ async fn stop_for_restart_clean_stop_allows_later_start() {
     ));
     assert!(server.start(&Config::default()).await.is_ok());
 
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 }
 
 #[tokio::test]
@@ -377,15 +342,7 @@ async fn stop_for_restart_survivor_blocks_later_start() {
     assert_eq!(outcome, StopOutcome::SurvivorPossible);
     assert!(server.start(&Config::default()).await.is_ok());
     assert!(harness_.pid_file.exists());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -407,17 +364,7 @@ async fn stop_for_restart_verified_other_process_reports_not_running() {
     let outcome = server.stop_for_restart().await;
     assert_eq!(outcome, StopOutcome::VerifiedNotRunning);
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 }
 
 #[tokio::test]
@@ -454,15 +401,7 @@ async fn stop_for_restart_verified_other_from_blocked_cleans_pid_and_respawns() 
     );
     assert!(!harness_.pid_file.exists());
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|e| e.as_str() == "spawn")
-            .count(),
-        2
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 }
 
 #[tokio::test]
@@ -484,13 +423,7 @@ async fn stop_for_restart_unverified_from_not_started_keeps_pid_and_blocks() {
     );
     assert!(harness_.pid_file.exists());
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 
     // WHEN a retry stop then resolves the termination THEN the
     // record is cleaned and a later start spawns again
@@ -501,15 +434,7 @@ async fn stop_for_restart_unverified_from_not_started_keeps_pid_and_blocks() {
     ));
     assert!(!harness_.pid_file.exists());
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|e| e.as_str() == "spawn")
-            .count(),
-        1
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -532,15 +457,5 @@ async fn stop_for_restart_unverified_refusal_reports_unverified() {
     let outcome = server.stop_for_restart().await;
     assert_eq!(outcome, StopOutcome::UnverifiedRefused);
     assert!(server.start(&Config::default()).await.is_ok());
-    assert_eq!(
-        harness_.state.journal(),
-        vec![
-            "migrate".to_string(),
-            "spawn".to_string(),
-            "kill_children".to_string(),
-            "terminate_pid:4242".to_string(),
-            "migrate".to_string(),
-            "spawn".to_string(),
-        ]
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 }

@@ -100,15 +100,7 @@ async fn journal_proof_terminates_scan_hits_by_verified_identity() {
         .await
         .is_ok()
     );
-    assert!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "terminate_pid:777"),
-        "journal: {:?}",
-        harness_.state.journal()
-    );
+    assert_eq!(harness_.state.journal_count("terminate_pid:777"), 1);
 }
 
 #[tokio::test]

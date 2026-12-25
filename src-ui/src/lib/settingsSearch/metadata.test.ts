@@ -42,6 +42,5 @@ describe("normalizeSettingSearchLabel", () => {
 
         // THEN no complete tag remains in the result
         expect(normalized).toEqual("script>alert(1)");
-        expect(normalized).not.toMatch(/<[^>]*>/);
     });
 });

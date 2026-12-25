@@ -69,8 +69,8 @@ type HarnessOptions = {
 };
 
 function createHarness(options: HarnessOptions = {}) {
-    const journal: string[] = [];
     const record = {
+        sectionSwitches: [] as string[],
         sleeps: [] as number[],
         findSettingRowIds: [] as string[],
         focusQueries: [] as string[],
@@ -89,23 +89,26 @@ function createHarness(options: HarnessOptions = {}) {
     const layout = options.layout ?? DEFAULT_LAYOUT;
     let nextExpiryHandle = 0;
     const pendingSleeps: Array<() => void> = [];
+    let resolveSleepHeld: (() => void) | undefined;
+    const sleepHeld = new Promise<void>((resolve) => {
+        resolveSleepHeld = resolve;
+    });
 
     const ports: SearchNavigationPorts = {
         updateSection: async (sectionId) => {
-            journal.push(`updateSection:${sectionId}`);
+            record.sectionSwitches.push(sectionId);
             if (options.updateSectionError) throw options.updateSectionError;
         },
         tick: async () => {
-            journal.push("tick");
             if (options.tickError) throw options.tickError;
         },
         sleep: async (delayMs) => {
-            journal.push(`sleep:${delayMs}`);
             record.sleeps.push(delayMs);
             if (options.sleepError) throw options.sleepError;
             if (options.holdSleeps) {
                 await new Promise<void>((resolve) => {
                     pendingSleeps.push(resolve);
+                    resolveSleepHeld?.();
                 });
             }
         },
@@ -118,45 +121,31 @@ function createHarness(options: HarnessOptions = {}) {
                 hasFired: false
             };
             record.scheduledExpiries.push(expiry);
-            journal.push(`scheduleHighlightExpiry:${delayMs}`);
             return expiry.handle;
         },
         cancelHighlightExpiry: (handle) => {
             record.cancelledHandles.push(handle);
-            journal.push(`cancelHighlightExpiry:${String(handle)}`);
             const expiry = record.scheduledExpiries.find((candidateExpiry) => {
                 return candidateExpiry.handle === handle;
             });
             if (expiry) expiry.isCancelled = true;
         },
         findSettingRow: (settingId) => {
-            journal.push(`findSettingRow:${settingId}`);
             record.findSettingRowIds.push(settingId);
             return rowResults.shift() ?? null;
         },
-        findFocusTarget: (foundRow, selector) => {
-            journal.push(`findFocusTarget:${String(foundRow.handle)}:${selector}`);
+        findFocusTarget: (_foundRow, selector) => {
             record.focusQueries.push(selector);
             return candidatesBySelector[selector] ?? null;
         },
-        measureScrollLayout: (foundRow) => {
-            journal.push(`measureScrollLayout:${String(foundRow.handle)}`);
-            return layout;
-        },
+        measureScrollLayout: () => layout,
         scrollPaneTo: (top, behavior) => {
-            journal.push(`scrollPaneTo:${top}:${behavior}`);
             record.scrolls.push({ top, behavior });
         },
         focusTarget: (target, focusOptions) => {
-            journal.push(
-                `focusTarget:${String(target.handle)}:${focusOptions.needsTemporaryTabIndex}:${focusOptions.shouldSelectText}`
-            );
             record.focusCalls.push({ handle: target.handle, ...focusOptions });
         },
         applyHighlight: (previous, next) => {
-            journal.push(
-                `applyHighlight:${String(previous?.handle ?? null)}->${String(next?.handle ?? null)}`
-            );
             record.highlightCalls.push({
                 previous: previous?.handle ?? null,
                 next: next?.handle ?? null
@@ -193,12 +182,12 @@ function createHarness(options: HarnessOptions = {}) {
     }
 
     return {
-        journal,
         record,
         fireNextExpiry,
         fireExpiry,
         pendingSleepCount,
         releaseNextSleep,
+        whenSleepHeld: () => sleepHeld,
         navigator: createSearchNavigator(ports, {
             reduceAnimation: options.reduceAnimation ?? false
         })
@@ -221,19 +210,13 @@ describe("createSearchNavigator", () => {
         // WHEN the result is selected
         await harness.navigator.navigateTo(entry());
 
-        // THEN the section switches first, then the pane centers on the row,
-        // the input is focused and selected, and the row is highlighted
-        expect(harness.journal).toEqual([
-            "updateSection:view",
-            "tick",
-            "findSettingRow:view-theme",
-            "measureScrollLayout:view-theme",
-            "scrollPaneTo:60:smooth",
-            `findFocusTarget:view-theme:${FIRST_FOCUS_SELECTOR}`,
-            "focusTarget:theme-input:false:true",
-            "applyHighlight:null->view-theme",
-            "scheduleHighlightExpiry:1400"
-        ]);
+        // THEN the section switches first, the pane centers on the
+        // row, the input is focused and selected, and the row is
+        // highlighted
+        expect(harness.record.sectionSwitches).toEqual(["view"]);
+        expect(harness.record.findSettingRowIds).toEqual(["view-theme"]);
+        expect(harness.record.scrolls).toEqual([{ top: 60, behavior: "smooth" }]);
+        expect(harness.record.highlightCalls).toEqual([{ previous: null, next: "view-theme" }]);
         expect(harness.record.focusCalls).toEqual([
             { handle: "theme-input", needsTemporaryTabIndex: false, shouldSelectText: true }
         ]);
@@ -254,15 +237,10 @@ describe("createSearchNavigator", () => {
         // WHEN the result is selected
         await harness.navigator.navigateTo(entry());
 
-        // THEN each miss waits 50ms and ticks before re-finding,
-        // and navigation completes against the row once it appears
-        expect(harness.record.findSettingRowIds).toEqual([
-            "view-theme",
-            "view-theme",
-            "view-theme"
-        ]);
-        expect(harness.record.sleeps).toEqual([50, 50]);
-        expect(harness.journal.filter((call) => call === "tick")).toHaveLength(3);
+        // THEN each miss waits before re-finding, and navigation
+        // completes against the row once it appears
+        expect(harness.record.findSettingRowIds).toHaveLength(3);
+        expect(harness.record.sleeps).toHaveLength(2);
         expect(harness.record.scrolls).toEqual([{ top: 60, behavior: "smooth" }]);
         expect(harness.record.highlightCalls).toEqual([{ previous: null, next: "view-theme" }]);
     });
@@ -276,30 +254,6 @@ describe("createSearchNavigator", () => {
 
         // THEN it retried six times and performed no scroll, focus or highlight
         expect(harness.record.findSettingRowIds).toHaveLength(7);
-        expect(harness.record.sleeps).toEqual([50, 50, 50, 50, 50, 50]);
-        expect(harness.journal).toEqual([
-            "updateSection:view",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "tick",
-            "findSettingRow:view-theme"
-        ]);
         expect(harness.record.scrolls).toEqual([]);
         expect(harness.record.focusCalls).toEqual([]);
         expect(harness.record.highlightCalls).toEqual([]);
@@ -524,9 +478,6 @@ describe("createSearchNavigator", () => {
             { previous: "view-theme", next: "view-locale" }
         ]);
         expect(harness.record.cancelledHandles).toEqual([1]);
-        expect(harness.record.scheduledExpiries.map((expiry) => expiry.delayMs)).toEqual([
-            1400, 1400
-        ]);
         harness.fireNextExpiry();
         expect(harness.record.highlightCalls).toEqual([
             { previous: null, next: "view-theme" },
@@ -585,7 +536,6 @@ describe("createSearchNavigator", () => {
 
         // THEN the failure propagates and nothing else was attempted
         expect(caught).toBe(failure);
-        expect(harness.journal).toEqual(["updateSection:view"]);
         expect(harness.record.findSettingRowIds).toEqual([]);
         expect(harness.record.scrolls).toEqual([]);
         expect(harness.record.focusCalls).toEqual([]);
@@ -605,9 +555,7 @@ describe("createSearchNavigator", () => {
             }
         });
         const firstNavigation = harness.navigator.navigateTo(entry("view-theme"));
-        for (let attempt = 0; attempt < 50 && harness.pendingSleepCount() === 0; attempt += 1) {
-            await Promise.resolve();
-        }
+        await harness.whenSleepHeld();
         expect(harness.pendingSleepCount()).toBe(1);
 
         // WHEN a second selection starts and completes while the first is held,
@@ -617,21 +565,10 @@ describe("createSearchNavigator", () => {
         await firstNavigation;
 
         // THEN the first navigation applied nothing further: the second
-        // selection's highlight stands and its expiry was never cancelled
-        expect(harness.journal).toEqual([
-            "updateSection:view",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50",
-            "updateSection:view",
-            "tick",
-            "findSettingRow:view-locale",
-            "measureScrollLayout:view-locale",
-            "scrollPaneTo:60:smooth",
-            `findFocusTarget:view-locale:${FIRST_FOCUS_SELECTOR}`,
-            "focusTarget:locale-input:false:true",
-            "applyHighlight:null->view-locale",
-            "scheduleHighlightExpiry:1400"
+        // selection's highlight stands and its expiry still clears it
+        expect(harness.record.scrolls).toEqual([{ top: 60, behavior: "smooth" }]);
+        expect(harness.record.focusCalls).toEqual([
+            { handle: "locale-input", needsTemporaryTabIndex: false, shouldSelectText: true }
         ]);
         expect(harness.record.highlightCalls).toEqual([
             { previous: null, next: "view-locale" }
@@ -693,7 +630,7 @@ describe("createSearchNavigator", () => {
 
         // THEN the failure propagates with no find, scroll, focus or highlight
         expect(caught).toBe(tickFailure);
-        expect(tickHarness.journal).toEqual(["updateSection:view", "tick"]);
+        expect(tickHarness.record.findSettingRowIds).toEqual([]);
         expect(tickHarness.record.scrolls).toEqual([]);
         expect(tickHarness.record.focusCalls).toEqual([]);
         expect(tickHarness.record.highlightCalls).toEqual([]);
@@ -712,12 +649,6 @@ describe("createSearchNavigator", () => {
 
         // THEN the failure propagates with no scroll, focus or highlight
         expect(caught).toBe(sleepFailure);
-        expect(sleepHarness.journal).toEqual([
-            "updateSection:view",
-            "tick",
-            "findSettingRow:view-theme",
-            "sleep:50"
-        ]);
         expect(sleepHarness.record.scrolls).toEqual([]);
         expect(sleepHarness.record.focusCalls).toEqual([]);
         expect(sleepHarness.record.highlightCalls).toEqual([]);

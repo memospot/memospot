@@ -4,18 +4,23 @@ import { CYAN, RESET, YELLOW } from "./terminal";
 /**
  * Get the default headers for GitHub API requests.
  *
- * Will include Authorization header if GITHUB_TOKEN is set in environment variables.
+ * @param token Token to send as a bearer Authorization header. When
+ * omitted, it falls back to the GITHUB_TOKEN environment variable;
+ * pass an empty string to send no Authorization header even when
+ * the environment variable is set.
  * @returns
  */
-export function getDefaultGithubHeaders(): Record<string, string> {
+export function getDefaultGithubHeaders(
+    token: string | undefined = process.env.GITHUB_TOKEN
+): Record<string, string> {
     const defaultHeaders: Record<string, string> = {
         "User-Agent": "Bun",
         "X-GitHub-Api-Version": "2022-11-28"
     };
-    if (process.env.GITHUB_TOKEN) {
+    if (token) {
         return {
             ...defaultHeaders,
-            Authorization: `Bearer ${process.env.GITHUB_TOKEN}`
+            Authorization: `Bearer ${token}`
         };
     }
     return defaultHeaders;

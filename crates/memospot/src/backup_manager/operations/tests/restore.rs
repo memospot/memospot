@@ -198,10 +198,10 @@ async fn restore_cancel_during_safety_capture_leaves_a_stopped_server_stopped() 
     );
     let paths = updater_paths(&fx.state.runtime_snapshot().paths.memospot_data);
     assert!(!paths.journal_file.exists(), "journal deleted on cancel");
-    assert!(
-        !fx.journal().iter().any(|entry| entry == "spawn"),
-        "stopped server stays stopped, journal: {:?}",
-        fx.journal()
+    assert_eq!(
+        fx.harness_.state.journal_count("spawn"),
+        0,
+        "stopped server stays stopped"
     );
 }
 
@@ -354,11 +354,8 @@ async fn restore_paired_refuses_drift_before_stopping() {
     assert_eq!(snapshot.phase, ManagerOperationPhase::Failed);
     let error = snapshot.error.expect("error");
     assert!(error.contains("/elsewhere/memos_prod.db"), "error: {error}");
-    assert!(
-        !fx.journal().iter().any(|entry| entry == "spawn"),
-        "server untouched, journal: {:?}",
-        fx.journal()
-    );
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -390,7 +387,8 @@ async fn restore_refuses_a_configured_binary_path_before_stopping() {
     assert_eq!(snapshot.phase, ManagerOperationPhase::Failed);
     let error = snapshot.error.expect("error");
     assert!(error.contains("custom Memos binary path"), "error: {error}");
-    assert!(!fx.journal().iter().any(|entry| entry == "spawn"));
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -500,7 +498,8 @@ async fn restore_database_refuses_a_bound_binary_the_saved_config_does_not_resol
     let error = snapshot.error.expect("error");
     assert!(error.contains("different Memos binary"), "error: {error}");
     assert_eq!(std::fs::read(db_path_of(&fx.state)).expect("db"), db_before);
-    assert!(!fx.journal().iter().any(|entry| entry == "spawn"));
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -543,7 +542,8 @@ async fn restore_database_refused_in_demo_mode() {
     assert_eq!(snapshot.phase, ManagerOperationPhase::Failed);
     let error = snapshot.error.expect("error");
     assert!(error.contains("demo"), "error: {error}");
-    assert!(!fx.journal().iter().any(|entry| entry == "spawn"));
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -570,5 +570,6 @@ async fn restore_database_integrity_failure_aborts_untouched() {
         std::fs::read(db_path_of(&fx.state)).expect("db after"),
         db_before
     );
-    assert!(!fx.journal().iter().any(|entry| entry == "spawn"));
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }

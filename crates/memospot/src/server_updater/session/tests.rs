@@ -71,6 +71,9 @@ fn progress_and_log_revisions_stay_monotonic_and_bounded() {
     assert!(snapshot.revision > first);
     assert_eq!(snapshot.received_bytes, 50);
     assert_eq!(snapshot.total_bytes, 100);
-    assert_eq!(snapshot.log_lines.len(), 50);
-    assert_eq!(snapshot.log_lines[0], "line 10");
+    assert_eq!(snapshot.log_lines.len(), MAX_LOG_LINES);
+    assert_eq!(
+        snapshot.log_lines.last().map(String::as_str),
+        Some("line 59")
+    );
 }

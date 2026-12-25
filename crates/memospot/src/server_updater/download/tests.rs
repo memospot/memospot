@@ -49,7 +49,10 @@ async fn prepare_stages_verified_binary_and_dist() {
         b"bin-bytes"
     );
     assert!(staged.dist_dir.is_some());
-    assert_ne!(staged.binary_sha256.len(), 0);
+    assert_eq!(
+        staged.binary_sha256,
+        "4a5d2e70b64684154e0da9ca25d8e2aaaa506ab8851063085766d8dddcefd84d"
+    );
     assert!(staged.staging_dir.exists());
 }
 

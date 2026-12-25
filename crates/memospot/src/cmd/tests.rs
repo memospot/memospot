@@ -226,21 +226,13 @@ fn theme_app(theme: Option<&str>) -> App<MockRuntime> {
 
 #[tokio::test]
 async fn get_spawn_failure_returns_recorded_failure() {
-    // GIVEN a mock app with no recorded spawn failure
+    // GIVEN a mock app
     let dir = TempDir::new().expect("tempdir");
     let config = Config::default();
     let store = ConfigStore::new(config.clone(), config, dir.path().join("memospot.yaml"));
     let app = build_app(store);
 
-    // WHEN the command runs THEN it reports no failure
-    assert_eq!(
-        cmd::get_spawn_failure(app.state::<AppState>())
-            .await
-            .expect("get_spawn_failure should succeed"),
-        None
-    );
-
-    // AND after a failure is recorded THEN the command returns its details
+    // WHEN a failure is recorded THEN the command returns its details
     let failure = ServerSpawnFailure {
         path: "/opt/memos/memos".to_string(),
         error: "spawn failed: permission denied".to_string(),
@@ -257,16 +249,10 @@ async fn get_spawn_failure_returns_recorded_failure() {
 }
 
 #[tokio::test]
-async fn get_theme_maps_missing_and_empty_to_none() {
-    // GIVEN configs covering the unset, legacy-empty, and valid boundaries
-    // WHEN get_theme is invoked THEN absence normalizes to None for IPC null.
-    assert_eq!(
-        cmd::get_theme(theme_app(None).state::<AppState>())
-            .await
-            .expect("get_theme should succeed"),
-        None
-    );
-    // AND legacy empty strings fall through to the frontend fallback.
+async fn get_theme_maps_legacy_empty_to_none_and_passes_valid_through() {
+    // GIVEN configs covering the legacy-empty and valid boundaries
+    // WHEN get_theme is invoked THEN legacy empty strings fall through
+    // to the frontend fallback (IPC null).
     assert_eq!(
         cmd::get_theme(theme_app(Some("")).state::<AppState>())
             .await

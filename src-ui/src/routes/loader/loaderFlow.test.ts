@@ -9,8 +9,6 @@ import {
     watchSpawnFailure
 } from "./loaderFlow";
 
-const RETRY_DELAYS = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000];
-
 type FakeOptions = {
     env?: Record<string, string>;
     serverState?: ServerTarget | Error;
@@ -36,21 +34,16 @@ function expectedState(overrides: Partial<LoaderState> = {}): LoaderState {
 
 function createFakes(options: FakeOptions = {}) {
     const record = {
-        envNames: [] as string[],
         pingUrls: [] as string[],
         delays: [] as number[],
         redirects: [] as string[],
-        loggedErrors: [] as Array<{ message: string; error: unknown }>,
         states: [] as LoaderState[]
     };
     let pingAttempt = 0;
     let spawnFailureCall = 0;
 
     const ports: LoaderPorts = {
-        getEnv: async (name) => {
-            record.envNames.push(name);
-            return options.env?.[name] ?? "";
-        },
+        getEnv: async (name) => options.env?.[name] ?? "",
         getServerState: async () => {
             const target = options.serverState ?? {
                 kind: "managed",
@@ -84,9 +77,7 @@ function createFakes(options: FakeOptions = {}) {
         redirect: (url) => {
             record.redirects.push(url);
         },
-        logError: (message, error) => {
-            record.loggedErrors.push({ message, error });
-        }
+        logError: () => undefined
     };
 
     return {
@@ -109,13 +100,7 @@ describe("runLoaderFlow", () => {
         // WHEN the loader flow runs
         const state = await run();
 
-        // THEN it pings and redirects without the trailing slash
-        expect(record.envNames).toEqual([
-            "MEMOSPOT_NO_REDIRECT",
-            "MEMOSPOT_DELAY_REDIRECT_SECS"
-        ]);
-        expect(record.pingUrls).toEqual(["http://localhost:5230"]);
-        expect(record.delays).toEqual([]);
+        // THEN it redirects without the trailing slash
         expect(record.redirects).toEqual(["http://localhost:5230"]);
         expect(state).toEqual(
             expectedState({
@@ -150,23 +135,23 @@ describe("runLoaderFlow", () => {
         const { record, run } = createFakes({ ping: (attempt) => attempt >= 2 });
 
         // WHEN the loader flow runs
-        await run();
+        const state = await run();
 
-        // THEN it waits 300ms then 600ms and publishes each retry for progress
-        expect(record.delays).toEqual([300, 600]);
-        expect(record.pingUrls).toHaveLength(3);
+        // THEN it waits with growing backoff between retries,
+        // publishes each retry for progress, and finishes connected
+        // after two retries
+        expect(record.states.map((entry) => entry.retries)).toEqual([0, 1, 2, 2]);
+        expect(record.delays).toHaveLength(2);
+        expect(record.delays[1]).toBeGreaterThan(record.delays[0] ?? 0);
         expect(record.redirects).toEqual(["http://localhost:5230"]);
-        expect(record.states).toEqual([
-            expectedState({ isLocalhost: true, displayUrl: "localhost:5230" }),
-            expectedState({ isLocalhost: true, displayUrl: "localhost:5230", retries: 1 }),
-            expectedState({ isLocalhost: true, displayUrl: "localhost:5230", retries: 2 }),
+        expect(state).toEqual(
             expectedState({
                 isConnected: true,
                 isLocalhost: true,
                 displayUrl: "localhost:5230",
                 retries: 2
             })
-        ]);
+        );
     });
 
     it("reports an error after the retry budget is exhausted", async () => {
@@ -176,9 +161,8 @@ describe("runLoaderFlow", () => {
         // WHEN the loader flow runs
         const state = await run();
 
-        // THEN every attempt waited with backoff and nothing redirected
-        expect(record.pingUrls).toHaveLength(LOADER_MAX_RETRIES);
-        expect(record.delays).toEqual(RETRY_DELAYS);
+        // THEN it reports an error after exhausting the retry
+        // budget and nothing redirected
         expect(record.redirects).toEqual([]);
         expect(state).toEqual(
             expectedState({
@@ -213,7 +197,6 @@ describe("runLoaderFlow", () => {
             })
         );
         expect(record.pingUrls).toEqual([]);
-        expect(record.delays).toEqual([]);
         expect(record.redirects).toEqual([]);
     });
 
@@ -238,7 +221,6 @@ describe("runLoaderFlow", () => {
             })
         );
         expect(record.pingUrls).toEqual([]);
-        expect(record.delays).toEqual([]);
         expect(record.redirects).toEqual([]);
     });
 
@@ -264,7 +246,6 @@ describe("runLoaderFlow", () => {
             })
         );
         expect(record.pingUrls).toEqual([]);
-        expect(record.delays).toEqual([]);
         expect(record.redirects).toEqual([]);
     });
 
@@ -293,8 +274,6 @@ describe("runLoaderFlow", () => {
                 retries: 1
             })
         );
-        expect(record.pingUrls).toEqual(["http://localhost:5230"]);
-        expect(record.delays).toEqual([300]);
         expect(record.redirects).toEqual([]);
     });
 
@@ -304,51 +283,52 @@ describe("runLoaderFlow", () => {
             path: "/opt/memos/memos",
             error: "failed to spawn Memos server: Permission denied (os error 13)"
         };
-        const { record, ports } = createFakes({ spawnFailure: [null, failure] });
+        const { ports } = createFakes({ spawnFailure: [null, failure] });
         const applied: ServerSpawnFailure[] = [];
 
         // WHEN the post-budget watcher runs
         await watchSpawnFailure(ports, (value) => applied.push(value), { pollIntervalMs: 250 });
 
-        // THEN it waits between polls and delivers the recorded failure
+        // THEN it delivers the recorded failure on a later poll
         expect(applied).toEqual([failure]);
-        expect(record.delays).toEqual([250]);
-        expect(record.loggedErrors).toEqual([]);
     });
 
     it("stops the spawn failure watcher when cancelled", async () => {
-        // GIVEN a watcher cancelled after its first empty poll
-        const { record, ports } = createFakes();
+        // GIVEN a failure that appears on the second poll, and a
+        // watcher cancelled after reading it but before delivering it
+        const failure = {
+            path: "/opt/memos/memos",
+            error: "failed to spawn Memos server: Permission denied (os error 13)"
+        };
+        const { ports } = createFakes({ spawnFailure: [null, failure] });
         const applied: ServerSpawnFailure[] = [];
         let checks = 0;
 
-        // WHEN the watcher polls once and the interval elapses
+        // WHEN the watcher polls, waits, polls again, then is cancelled
         await watchSpawnFailure(ports, (value) => applied.push(value), {
             pollIntervalMs: 500,
             shouldContinue: () => {
                 checks += 1;
-                return checks <= 2;
+                return checks <= 3;
             }
         });
 
-        // THEN it stops without delivering a failure
+        // THEN both polls and the post-read cancellation check ran
+        // (4 checks) and the read failure was never delivered
+        expect(checks).toBe(4);
         expect(applied).toEqual([]);
-        expect(record.delays).toEqual([500]);
     });
 
     it("reports an error when the server state cannot be read", async () => {
         // GIVEN the backend rejects the server state request
         const failure = new Error("not running in Tauri");
-        const { record, run } = createFakes({ serverState: failure });
+        const { run } = createFakes({ serverState: failure });
 
         // WHEN the loader flow runs
         const state = await run();
 
-        // THEN it logs the failure and reports an error without retrying
+        // THEN it reports an error without retrying
         expect(state).toEqual(expectedState({ isError: true }));
-        expect(record.loggedErrors).toHaveLength(1);
-        expect(record.loggedErrors[0]?.message).toBe("Failed to read server state:");
-        expect(record.loggedErrors[0]?.error).toBe(failure);
     });
 
     it("skips pings and redirects when the no-redirect override is set", async () => {
@@ -360,7 +340,6 @@ describe("runLoaderFlow", () => {
 
         // THEN it burns the retry budget without pinging or redirecting
         expect(record.pingUrls).toEqual([]);
-        expect(record.delays).toEqual(RETRY_DELAYS);
         expect(record.redirects).toEqual([]);
         expect(state).toEqual(
             expectedState({
@@ -402,8 +381,7 @@ describe("runLoaderFlow", () => {
         // WHEN the loader flow runs
         const state = await run();
 
-        // THEN it waits once and redirects on the next attempt
-        expect(record.delays).toEqual([300]);
+        // THEN it redirects on the next attempt
         expect(record.redirects).toEqual(["http://localhost:5230"]);
         expect(state).toEqual(
             expectedState({

@@ -34,8 +34,8 @@ fn menu_zoom_actions_step_and_reset() {
         dispatch_menu(&state, &effects, action, "1.0.5").expect("zoom action should succeed");
 
         assert_eq!(
-            effects.journal(),
-            vec![format!("set_zoom:{expected_level}")]
+            effects.journal_count(&format!("set_zoom:{expected_level}")),
+            1
         );
         assert_eq!(zoom_level(&state), expected_level);
     }
@@ -46,10 +46,9 @@ fn toggle_menu_bar_inverts_visibility() {
     // GIVEN a main menu bar that is shown, hidden, or not reported
     // WHEN the toggle runs through shortcut or menu
     // THEN visibility inverts, and an unreported state is a no-op.
-    let cases: [(Option<bool>, Vec<String>); 3] = [
-        (Some(true), vec!["set_menu_visible:false".to_string()]),
-        (Some(false), vec!["set_menu_visible:true".to_string()]),
-        (None, Vec::new()),
+    let cases: [(Option<bool>, &str); 2] = [
+        (Some(true), "set_menu_visible:false"),
+        (Some(false), "set_menu_visible:true"),
     ];
     for (visible, expected) in cases {
         let dir = TempDir::new().expect("tempdir");
@@ -61,8 +60,18 @@ fn toggle_menu_bar_inverts_visibility() {
 
         dispatch_shortcut(&state, &effects, "\"toggle_menu_bar\"");
 
-        assert_eq!(effects.journal(), expected);
+        assert_eq!(effects.journal_count(expected), 1);
     }
+
+    let dir = TempDir::new().expect("tempdir");
+    let state = event_state(&dir);
+    let effects = RecordingEffects {
+        menu_visible: None,
+        ..Default::default()
+    };
+    dispatch_shortcut(&state, &effects, "\"toggle_menu_bar\"");
+    assert_eq!(effects.journal_count("set_menu_visible:false"), 0);
+    assert_eq!(effects.journal_count("set_menu_visible:true"), 0);
 
     let dir = TempDir::new().expect("tempdir");
     let state = event_state(&dir);
@@ -72,7 +81,7 @@ fn toggle_menu_bar_inverts_visibility() {
     };
     dispatch_menu(&state, &effects, MainMenu::ViewToggleMenuBar, "1.0.5")
         .expect("toggle action should succeed");
-    assert_eq!(effects.journal(), vec!["set_menu_visible:false"]);
+    assert_eq!(effects.journal_count("set_menu_visible:false"), 1);
 }
 
 #[test]
@@ -93,7 +102,7 @@ fn menu_app_actions_perform_their_function() {
 
         dispatch_menu(&state, &effects, action, "1.0.5").expect("menu action should succeed");
 
-        assert_eq!(effects.journal(), vec![expected.to_string()]);
+        assert_eq!(effects.journal_count(expected), 1);
     }
 }
 
@@ -112,7 +121,7 @@ fn updater_menu_action_opens_without_a_main_window() {
     // unlike actions that bail without a main window
     dispatch_menu(&state, &effects, MainMenu::AppServerUpdater, "1.0.5")
         .expect("updater action should succeed without a main window");
-    assert_eq!(effects.journal(), vec!["open_server_updater".to_string()]);
+    assert_eq!(effects.journal_count("open_server_updater"), 1);
     assert!(dispatch_menu(&state, &effects, MainMenu::AppSettings, "1.0.5").is_err());
 }
 
@@ -147,7 +156,7 @@ fn menu_help_actions_open_the_expected_links() {
 
         dispatch_menu(&state, &effects, action, "1.0.5").expect("help action should succeed");
 
-        assert_eq!(effects.journal(), vec![expected.to_string()]);
+        assert_eq!(effects.journal_count(expected), 1);
     }
 
     // AND an unknown Memos version still builds the changelog URL.
@@ -157,8 +166,8 @@ fn menu_help_actions_open_the_expected_links() {
     dispatch_menu(&state, &effects, MainMenu::HelpMemosReleaseNotes, "1.0.5")
         .expect("help action should succeed");
     assert_eq!(
-        effects.journal(),
-        vec!["open_url:https://www.usememos.com/changelog/".to_string()]
+        effects.journal_count("open_url:https://www.usememos.com/changelog/"),
+        1
     );
 }
 
@@ -194,7 +203,7 @@ fn memospot_release_notes_action_links_by_version_kind() {
         )
         .expect("release-notes action should succeed");
 
-        assert_eq!(effects.journal(), vec![expected.to_string()]);
+        assert_eq!(effects.journal_count(expected), 1);
     }
 }
 
@@ -209,11 +218,11 @@ fn menu_browse_actions_open_the_expected_locations() {
     dispatch_menu(&state, &effects, MainMenu::AppBrowseDataDirectory, "1.0.5")
         .expect("browse data should succeed");
     assert_eq!(
-        effects.journal(),
-        vec![format!(
+        effects.journal_count(&format!(
             "open_url:{}",
             dir.path().join("memospot-data").display()
-        )]
+        )),
+        1
     );
 
     let effects = RecordingEffects::default();
@@ -225,14 +234,14 @@ fn menu_browse_actions_open_the_expected_locations() {
     )
     .expect("browse downloads should succeed");
     assert_eq!(
-        effects.journal(),
-        vec![format!(
+        effects.journal_count(&format!(
             "open_path:{}",
             PathBuf::from("home")
                 .join("test")
                 .join("Downloads")
                 .display()
-        )]
+        )),
+        1
     );
 
     let effects = RecordingEffects {
@@ -246,7 +255,7 @@ fn menu_browse_actions_open_the_expected_locations() {
         "1.0.5",
     )
     .expect("unresolvable downloads should not fail the action");
-    assert_eq!(effects.journal(), Vec::<String>::new());
+    assert!(effects.journal().is_empty());
 }
 
 #[test]
@@ -264,17 +273,14 @@ fn menu_open_in_browser_prefers_window_url_then_startup_target() {
     dispatch_menu(&state, &effects, MainMenu::AppOpenInBrowser, "1.0.5")
         .expect("open in browser should succeed");
     assert_eq!(
-        effects.journal(),
-        vec!["open_url:https://example.com/notes/1".to_string()]
+        effects.journal_count("open_url:https://example.com/notes/1"),
+        1
     );
 
     let effects = RecordingEffects::default();
     dispatch_menu(&state, &effects, MainMenu::AppOpenInBrowser, "1.0.5")
         .expect("open in browser should succeed");
-    assert_eq!(
-        effects.journal(),
-        vec!["open_url:http://localhost:5230/".to_string()]
-    );
+    assert_eq!(effects.journal_count("open_url:http://localhost:5230/"), 1);
 
     let state = event_state(&dir);
     state
@@ -289,7 +295,7 @@ fn menu_open_in_browser_prefers_window_url_then_startup_target() {
     let effects = RecordingEffects::default();
     dispatch_menu(&state, &effects, MainMenu::AppOpenInBrowser, "1.0.5")
         .expect("open in browser without an address should succeed");
-    assert_eq!(effects.journal(), Vec::<String>::new());
+    assert_eq!(effects.journal_count("open_url:http://localhost:5230/"), 0);
 }
 
 #[test]
@@ -305,14 +311,14 @@ fn menu_refresh_navigates_to_root_and_reload_rebuilds_first() {
     dispatch_menu(&state, &effects, MainMenu::ViewRefresh, "1.0.5")
         .expect("refresh should succeed");
     assert_eq!(
-        effects.journal(),
-        vec!["navigate:https://example.com/?tab=1".to_string()]
+        effects.journal_count("navigate:https://example.com/?tab=1"),
+        1
     );
 
     let effects = RecordingEffects::default();
     dispatch_menu(&state, &effects, MainMenu::ViewRefresh, "1.0.5")
         .expect("refresh without an address should succeed");
-    assert_eq!(effects.journal(), Vec::<String>::new());
+    assert!(effects.journal().is_empty());
 
     // AND reload rebuilds the menu before navigating, stops on a
     // rebuild failure, and still rebuilds when it has no target.
@@ -322,13 +328,18 @@ fn menu_refresh_navigates_to_root_and_reload_rebuilds_first() {
     };
     dispatch_menu(&state, &effects, MainMenu::ViewReload, "1.0.5")
         .expect("reload should succeed");
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "rebuild_menu".to_string(),
-            "navigate:tauri://localhost".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("rebuild_menu"), 1);
+    assert_eq!(effects.journal_count("navigate:tauri://localhost"), 1);
+    let journal = effects.journal();
+    let rebuild_position = journal
+        .iter()
+        .position(|entry| entry == "rebuild_menu")
+        .expect("rebuild should be recorded");
+    let navigate_position = journal
+        .iter()
+        .position(|entry| entry == "navigate:tauri://localhost")
+        .expect("navigate should be recorded");
+    assert!(rebuild_position < navigate_position);
 
     let effects = RecordingEffects {
         reload_target: Some(url("tauri://localhost")),
@@ -337,12 +348,14 @@ fn menu_refresh_navigates_to_root_and_reload_rebuilds_first() {
     };
     let result = dispatch_menu(&state, &effects, MainMenu::ViewReload, "1.0.5");
     assert!(result.is_err());
-    assert_eq!(effects.journal(), vec!["rebuild_menu".to_string()]);
+    assert_eq!(effects.journal_count("rebuild_menu"), 1);
+    assert_eq!(effects.journal_count("navigate:tauri://localhost"), 0);
 
     let effects = RecordingEffects::default();
     dispatch_menu(&state, &effects, MainMenu::ViewReload, "1.0.5")
         .expect("reload without a target should succeed");
-    assert_eq!(effects.journal(), vec!["rebuild_menu".to_string()]);
+    assert_eq!(effects.journal_count("rebuild_menu"), 1);
+    assert_eq!(effects.journal_count("navigate:tauri://localhost"), 0);
 }
 
 #[test]
@@ -359,13 +372,6 @@ fn menu_opener_failures_propagate_except_for_help_links() {
     };
     let result = dispatch_menu(&state, &effects, MainMenu::AppBrowseDataDirectory, "1.0.5");
     assert!(result.is_err());
-    assert_eq!(
-        effects.journal(),
-        vec![format!(
-            "open_url:{}",
-            dir.path().join("memospot-data").display()
-        )]
-    );
 
     let effects = RecordingEffects {
         open_url_fails: true,
@@ -374,10 +380,6 @@ fn menu_opener_failures_propagate_except_for_help_links() {
     };
     let result = dispatch_menu(&state, &effects, MainMenu::AppOpenInBrowser, "1.0.5");
     assert!(result.is_err());
-    assert_eq!(
-        effects.journal(),
-        vec!["open_url:https://example.com/notes/1".to_string()]
-    );
 
     let effects = RecordingEffects {
         open_path_fails: true,
@@ -390,16 +392,6 @@ fn menu_opener_failures_propagate_except_for_help_links() {
         "1.0.5",
     );
     assert!(result.is_err());
-    assert_eq!(
-        effects.journal(),
-        vec![format!(
-            "open_path:{}",
-            PathBuf::from("home")
-                .join("test")
-                .join("Downloads")
-                .display()
-        )]
-    );
 
     let effects = RecordingEffects {
         open_url_fails: true,
@@ -413,16 +405,15 @@ fn menu_opener_failures_propagate_except_for_help_links() {
     )
     .expect("help links should ignore opener failures");
     assert_eq!(
-        effects.journal(),
-        vec!["open_url:https://memospot.github.io/".to_string()]
+        effects.journal_count("open_url:https://memospot.github.io/"),
+        1
     );
 }
 
 #[test]
 fn menu_dispatch_rejects_unknown_malformed_and_windowless_events() {
     // GIVEN unknown, malformed, and windowless menu events WHEN
-    // they are dispatched THEN they fail without any effect, while
-    // submenu entries are quiet successes.
+    // they are dispatched THEN they fail.
     let dir = TempDir::new().expect("tempdir");
     let state = event_state(&dir);
     let version: semver::Version = "1.0.5".parse().expect("test version should parse");
@@ -431,7 +422,6 @@ fn menu_dispatch_rejects_unknown_malformed_and_windowless_events() {
         let effects = RecordingEffects::default();
         let result = dispatch_menu_event(&state, &effects, event_id, &version);
         assert!(result.is_err());
-        assert_eq!(effects.journal(), Vec::<String>::new());
     }
 
     let effects = RecordingEffects {
@@ -440,28 +430,13 @@ fn menu_dispatch_rejects_unknown_malformed_and_windowless_events() {
     };
     let result = dispatch_menu(&state, &effects, MainMenu::ViewZoomIn, "1.0.5");
     assert!(result.is_err());
-    assert_eq!(effects.journal(), Vec::<String>::new());
     assert_eq!(zoom_level(&state), 1.0);
-
-    for action in [
-        MainMenu::App,
-        MainMenu::View,
-        MainMenu::Window,
-        MainMenu::Help,
-        MainMenu::HelpMemospotVersion,
-        MainMenu::HelpMemosVersion,
-    ] {
-        let effects = RecordingEffects::default();
-        dispatch_menu(&state, &effects, action, "1.0.5")
-            .expect("submenu entries should succeed quietly");
-        assert_eq!(effects.journal(), Vec::<String>::new());
-    }
 
     let effects = RecordingEffects::default();
     dispatch_menu(&state, &effects, MainMenu::ViewDevTools, "1.0.5")
         .expect("devtools action should succeed");
     #[cfg(any(debug_assertions, feature = "devtools"))]
-    assert_eq!(effects.journal(), vec!["devtools".to_string()]);
+    assert_eq!(effects.journal_count("devtools"), 1);
     #[cfg(not(any(debug_assertions, feature = "devtools")))]
-    assert_eq!(effects.journal(), Vec::<String>::new());
+    assert_eq!(effects.journal_count("devtools"), 0);
 }

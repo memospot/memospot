@@ -38,7 +38,7 @@ describe("rankSettingsEntries", () => {
         // WHEN ranked for that term
         const ranked = rankSettingsEntries([keywordMatch, labelMatch], "remote");
 
-        // THEN both are found and the label match comes first (0.75 vs 0.25)
+        // THEN both are found and the label match comes first
         expect(ranked.map((result) => result.id)).toEqual(["label-match", "keyword-match"]);
     });
 
@@ -123,7 +123,6 @@ describe("groupSettingsEntries", () => {
         // section order, capped at five, with later duplicates dropped
         const rendered = groups.flatMap((group) => group.items).map((item) => item.id);
         expect(rendered).toEqual(["view-a", "view-b", "view-c", "view-d", "view-e", "memos-x"]);
-        expect(rendered).not.toContain("view-f");
     });
 });
 

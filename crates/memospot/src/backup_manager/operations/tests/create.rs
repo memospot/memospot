@@ -31,9 +31,8 @@ async fn create_running_server_restarts_and_names_the_backup() {
     assert_eq!(manifest.from_version.as_deref(), Some("26.11.3"));
     assert_eq!(manifest.to_version.as_deref(), Some("26.11.3"));
     assert!(
-        fx.journal().iter().any(|entry| entry == "spawn"),
-        "server restarted, journal: {:?}",
-        fx.journal()
+        fx.harness_.state.journal_count("spawn") > 0,
+        "server restarted"
     );
 }
 
@@ -56,10 +55,10 @@ async fn create_stopped_server_leaves_it_stopped() {
         fx.backups_dir().join("paired").join(&backup_id).exists(),
         "backup directory persisted"
     );
-    assert!(
-        !fx.journal().iter().any(|entry| entry == "spawn"),
-        "no server spawned, journal: {:?}",
-        fx.journal()
+    assert_eq!(
+        fx.harness_.state.journal_count("spawn"),
+        0,
+        "no server spawned"
     );
 }
 
@@ -81,7 +80,7 @@ async fn create_cancel_after_stop_still_finishes_backup_and_restarts() {
     let snapshot = fx.session();
     assert_eq!(snapshot.phase, ManagerOperationPhase::Succeeded);
     assert!(snapshot.result_backup_id.is_some());
-    assert!(fx.journal().iter().any(|entry| entry == "spawn"));
+    assert!(fx.harness_.state.journal_count("spawn") > 0);
 }
 
 #[tokio::test]
@@ -138,11 +137,8 @@ async fn create_refuses_a_saved_binary_diverging_from_the_bound_one() {
     let error = snapshot.error.expect("error");
     assert!(error.contains("different Memos binary"), "error: {error}");
     assert!(snapshot.result_backup_id.is_none());
-    assert!(
-        !fx.journal().iter().any(|entry| entry == "spawn"),
-        "server untouched, journal: {:?}",
-        fx.journal()
-    );
+    assert_eq!(fx.harness_.state.journal_count("kill_children"), 0);
+    assert_eq!(fx.harness_.state.journal_count("terminate_pid:4242"), 0);
 }
 
 #[tokio::test]
@@ -176,12 +172,7 @@ async fn create_gate_failure_with_surviving_candidate_does_not_respawn() {
         fx.state.server_status.spawn_failure().is_some(),
         "spawn failure recorded"
     );
-    let spawns = fx
-        .journal()
-        .iter()
-        .filter(|entry| entry.as_str() == "spawn")
-        .count();
-    assert_eq!(spawns, 1, "journal: {:?}", fx.journal());
+    assert_eq!(fx.harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -251,9 +242,8 @@ async fn create_rebind_failure_restarts_the_previous_server() {
     let backup_id = snapshot.result_backup_id.expect("backup id retained");
     assert!(fx.backups_dir().join("paired").join(&backup_id).exists());
     assert!(
-        fx.journal().iter().any(|entry| entry == "spawn"),
-        "previous server restarted, journal: {:?}",
-        fx.journal()
+        fx.harness_.state.journal_count("spawn") > 0,
+        "previous server restarted"
     );
     assert!(
         fx.state.server_status.spawn_failure().is_none(),

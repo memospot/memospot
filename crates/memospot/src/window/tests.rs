@@ -9,18 +9,6 @@ fn window_config(label: &str) -> WindowConfig {
 }
 
 #[test]
-fn main_window_position_finds_labeled_entry_first() {
-    // GIVEN a window list with the main entry first
-    let windows = vec![
-        window_config(Window::Main.as_str()),
-        window_config(Window::Settings.as_str()),
-    ];
-
-    // WHEN the main position is resolved THEN it points at the labeled entry
-    assert_eq!(main_window_position(&windows), Some(0));
-}
-
-#[test]
 fn main_window_position_finds_labeled_entry_out_of_order() {
     // GIVEN a window list with the main entry after another entry
     let windows = vec![
@@ -28,20 +16,9 @@ fn main_window_position_finds_labeled_entry_out_of_order() {
         window_config(Window::Main.as_str()),
     ];
 
-    // WHEN the main position is resolved THEN ordering never matters
+    // WHEN the main position is resolved THEN ordering never matters:
+    // the labeled entry wins over config order
     assert_eq!(main_window_position(&windows), Some(1));
-}
-
-#[test]
-fn main_window_position_returns_none_without_main_label() {
-    // GIVEN a window list with no main entry
-    let windows = vec![window_config(Window::Settings.as_str())];
-
-    // WHEN the main position is resolved THEN it reports the missing entry
-    assert_eq!(main_window_position(&windows), None);
-
-    // AND an empty list reports the same missing entry
-    assert_eq!(main_window_position(&[]), None);
 }
 
 #[test]

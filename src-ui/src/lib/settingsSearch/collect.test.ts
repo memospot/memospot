@@ -173,25 +173,11 @@ describe("mergeCollectedSections", () => {
         const merged = mergeCollectedSections({}, root, findSection);
 
         // THEN both sections contribute entries immediately
+        // (full entry shapes are covered by the single-section test)
         expect(Object.keys(merged).toSorted()).toEqual(["memos", "view"]);
-        expect(merged.view).toEqual([
-            {
-                id: "view-theme",
-                label: "Theme",
-                keywords: [],
-                sectionId: "view",
-                sectionLabel: "View"
-            }
-        ]);
-        expect(merged.memos).toEqual([
-            {
-                id: "memos-mode",
-                label: "Mode",
-                keywords: [],
-                sectionId: "memos",
-                sectionLabel: "Memos"
-            }
-        ]);
+        expect(merged.view?.map((item) => item.id)).toEqual(["view-theme"]);
+        expect(merged.memos?.map((item) => item.id)).toEqual(["memos-mode"]);
+        expect(merged.memos?.map((item) => item.sectionLabel)).toEqual(["Memos"]);
     });
 
     it("returns the same cache when the DOM is unchanged", () => {
