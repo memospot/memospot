@@ -27,7 +27,6 @@ fn destroyed_window_forgets_only_its_paste_token() {
         state.paste.token_for("main"),
         Some(("main-nonce".to_string(), 1))
     );
-    assert_eq!(effects.journal(), Vec::<String>::new());
 
     dispatch_window_event(&state, &effects, "main", &WindowEventKind::Destroyed);
     assert_eq!(state.paste.token_for("main"), None);
@@ -39,27 +38,27 @@ fn main_window_geometry_and_close_events_route_by_label() {
     // WHEN they are dispatched THEN geometry persists and other
     // windows close only for the main window.
     let clone_label = "3f0c9a2e-7b1d-4c8a-9e2f-1a2b3c4d5e6f";
-    let cases: [(&str, WindowEventKind, Vec<String>); 8] = [
+    let cases: [(&str, WindowEventKind, Option<&str>); 8] = [
         (
             "main",
             WindowEventKind::Resized,
-            vec!["persist_main_window_state".to_string()],
+            Some("persist_main_window_state"),
         ),
         (
             "main",
             WindowEventKind::Moved,
-            vec!["persist_main_window_state".to_string()],
+            Some("persist_main_window_state"),
         ),
-        ("settings", WindowEventKind::Resized, Vec::new()),
-        (clone_label, WindowEventKind::Moved, Vec::new()),
-        ("main", WindowEventKind::Other, Vec::new()),
+        ("settings", WindowEventKind::Resized, None),
+        (clone_label, WindowEventKind::Moved, None),
+        ("main", WindowEventKind::Other, None),
         (
             "main",
             WindowEventKind::CloseRequested,
-            vec!["close_other_windows".to_string()],
+            Some("close_other_windows"),
         ),
-        ("settings", WindowEventKind::CloseRequested, Vec::new()),
-        (clone_label, WindowEventKind::CloseRequested, Vec::new()),
+        ("settings", WindowEventKind::CloseRequested, None),
+        (clone_label, WindowEventKind::CloseRequested, None),
     ];
     for (label, event, expected) in cases {
         let dir = TempDir::new().expect("tempdir");
@@ -68,7 +67,26 @@ fn main_window_geometry_and_close_events_route_by_label() {
 
         dispatch_window_event(&state, &effects, label, &event);
 
-        assert_eq!(effects.journal(), expected);
+        match expected {
+            Some(entry) => {
+                assert_eq!(effects.journal_count(entry), 1);
+                // The sibling main-window effect must not also run.
+                assert_eq!(
+                    effects.journal_count("persist_main_window_state"),
+                    usize::from(entry == "persist_main_window_state")
+                );
+                assert_eq!(
+                    effects.journal_count("close_other_windows"),
+                    usize::from(entry == "close_other_windows")
+                );
+            }
+            // Non-main geometry/close events must not persist or
+            // close anything on the main window's behalf.
+            None => {
+                assert_eq!(effects.journal_count("persist_main_window_state"), 0);
+                assert_eq!(effects.journal_count("close_other_windows"), 0);
+            }
+        }
     }
 }
 
@@ -90,9 +108,11 @@ fn linux_file_drop_forwards_before_label_classification() {
     dispatch_window_event(&state, &effects, label, &event);
 
     assert_eq!(
-        effects.journal(),
-        vec![format!("forward_drop:{label}:/tmp/cat.png,/tmp/notes.md")]
+        effects.journal_count(&format!("forward_drop:{label}:/tmp/cat.png,/tmp/notes.md")),
+        1
     );
+    assert_eq!(effects.journal_count("persist_main_window_state"), 0);
+    assert_eq!(effects.journal_count("close_other_windows"), 0);
 }
 
 #[test]

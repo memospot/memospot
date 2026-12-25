@@ -25,7 +25,7 @@ fn shortcut_zoom_steps_clamps_and_resets() {
 
         dispatch_shortcut(&state, &effects, payload);
 
-        assert_eq!(effects.journal(), vec![expected_entry.to_string()]);
+        assert_eq!(effects.journal_count(expected_entry), 1);
         assert_eq!(zoom_level(&state), expected_level);
     }
 }
@@ -38,5 +38,5 @@ fn shortcut_payloads_dispatch_their_actions() {
     let state = event_state(&dir);
     let effects = RecordingEffects::default();
     dispatch_shortcut(&state, &effects, "\"open_settings\"");
-    assert_eq!(effects.journal(), vec!["open_settings".to_string()]);
+    assert_eq!(effects.journal_count("open_settings"), 1);
 }

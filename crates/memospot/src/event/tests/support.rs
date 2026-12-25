@@ -46,6 +46,15 @@ impl RecordingEffects {
     pub(super) fn journal(&self) -> Vec<String> {
         self.journal.lock().expect("journal lock").clone()
     }
+
+    pub(super) fn journal_count(&self, entry: &str) -> usize {
+        self.journal
+            .lock()
+            .expect("journal lock")
+            .iter()
+            .filter(|recorded| recorded.as_str() == entry)
+            .count()
+    }
 }
 
 impl EventEffects for RecordingEffects {

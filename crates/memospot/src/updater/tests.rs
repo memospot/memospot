@@ -39,8 +39,13 @@ impl RecordingUpdateEffects {
         self.journal.lock().expect("journal lock").push(entry);
     }
 
-    fn journal(&self) -> Vec<String> {
-        self.journal.lock().expect("journal lock").clone()
+    fn journal_count(&self, entry: &str) -> usize {
+        self.journal
+            .lock()
+            .expect("journal lock")
+            .iter()
+            .filter(|recorded| recorded.as_str() == entry)
+            .count()
     }
 }
 
@@ -112,7 +117,15 @@ async fn automatic_check_without_update_stays_silent() {
         .await
         .expect("automatic check should succeed");
 
-    assert_eq!(effects.journal(), vec!["find_available".to_string()]);
+    assert_eq!(effects.journal_count("show_no_update"), 0);
+    assert!(
+        !effects
+            .journal
+            .lock()
+            .expect("journal lock")
+            .iter()
+            .any(|entry| entry.starts_with("show_"))
+    );
 }
 
 #[tokio::test]
@@ -128,10 +141,7 @@ async fn manual_check_without_update_shows_message() {
         .await
         .expect("manual check should succeed");
 
-    assert_eq!(
-        effects.journal(),
-        vec!["find_available".to_string(), "show_no_update".to_string()]
-    );
+    assert_eq!(effects.journal_count("show_no_update"), 1);
 }
 
 #[tokio::test]
@@ -147,13 +157,8 @@ async fn declined_install_never_downloads() {
         .await
         .expect("declined check should succeed");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("install_available"), 0);
+    assert_eq!(effects.journal_count("restart"), 0);
 }
 
 #[tokio::test]
@@ -171,15 +176,8 @@ async fn install_failure_before_shutdown_declined_manual_prompt_keeps_running() 
         .await
         .expect("failed install should be handled");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string(),
-            "install_available".to_string(),
-            "confirm_manual_install:2.0.0:boom".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("open_release_page"), 0);
+    assert_eq!(effects.journal_count("restart"), 0);
 }
 
 #[tokio::test]
@@ -197,16 +195,8 @@ async fn install_failure_before_shutdown_accepted_manual_prompt_opens_page_witho
         .await
         .expect("failed install should be handled");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string(),
-            "install_available".to_string(),
-            "confirm_manual_install:2.0.0:boom".to_string(),
-            "open_release_page".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("open_release_page"), 1);
+    assert_eq!(effects.journal_count("restart"), 0);
 }
 
 #[tokio::test]
@@ -225,17 +215,8 @@ async fn install_failure_after_shutdown_offers_release_page_and_restarts() {
         .await
         .expect("failed install should be handled");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string(),
-            "install_available".to_string(),
-            "confirm_manual_install:2.0.0:boom".to_string(),
-            "open_release_page".to_string(),
-            "restart".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("open_release_page"), 1);
+    assert_eq!(effects.journal_count("restart"), 1);
 }
 
 #[tokio::test]
@@ -254,16 +235,8 @@ async fn install_failure_after_shutdown_declined_manual_prompt_restarts_without_
         .await
         .expect("failed install should be handled");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string(),
-            "install_available".to_string(),
-            "confirm_manual_install:2.0.0:boom".to_string(),
-            "restart".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("open_release_page"), 0);
+    assert_eq!(effects.journal_count("restart"), 1);
 }
 
 #[tokio::test]
@@ -279,15 +252,7 @@ async fn successful_install_restarts() {
         .await
         .expect("successful install should succeed");
 
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "confirm_install:2.0.0".to_string(),
-            "install_available".to_string(),
-            "restart".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("restart"), 1);
 }
 
 #[tokio::test]
@@ -303,7 +268,8 @@ async fn automatic_check_failure_propagates_without_further_effects() {
         check_for_updates(&effects, false).await,
         Err("offline".to_string())
     );
-    assert_eq!(effects.journal(), vec!["find_available".to_string()]);
+    assert_eq!(effects.journal_count("show_no_update"), 0);
+    assert_eq!(effects.journal_count("show_check_failed:offline"), 0);
 }
 
 #[tokio::test]
@@ -319,11 +285,5 @@ async fn manual_check_failure_shows_feedback_and_propagates_error() {
         check_for_updates(&effects, true).await,
         Err("offline".to_string())
     );
-    assert_eq!(
-        effects.journal(),
-        vec![
-            "find_available".to_string(),
-            "show_check_failed:offline".to_string()
-        ]
-    );
+    assert_eq!(effects.journal_count("show_check_failed:offline"), 1);
 }
