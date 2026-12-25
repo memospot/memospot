@@ -213,7 +213,12 @@ impl HostPlatform {
 
 /// x86_64 micro-architecture tier. Tiers rank descending; a
 /// candidate never exceeds the detected tier.
+// Tier detection (and therefore `tier_from_features` below) is live
+// only on x86_64; off that target the mapping and the V2/V3
+// variants are inert by design, so allow the resulting dead code
+// rather than cfg-splitting the enum and its matches.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub enum CpuTier {
     Base,
     V2,
@@ -222,6 +227,7 @@ pub enum CpuTier {
 
 /// Map detected CPU features to a tier. Pure so the rule is
 /// testable on any host; the production shim gathers features.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn tier_from_features(has_avx2: bool, has_popcnt: bool) -> CpuTier {
     if has_avx2 {
         CpuTier::V3
