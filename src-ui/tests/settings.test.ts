@@ -64,6 +64,8 @@ describe("patchConfig", () => {
     });
 
     it("propagates the back-end error message when the write is rejected", async () => {
+        // GIVEN a backend write that rejects
+        // WHEN the config is patched THEN its error message propagates
         mockedSetAppConfig.mockRejectedValue(new Error("persistence failed"));
 
         await expect(
@@ -72,6 +74,8 @@ describe("patchConfig", () => {
     });
 
     it("returns the update result for updates that apply live", async () => {
+        // GIVEN a backend update that applies without a restart
+        // WHEN the config is patched THEN its live-apply result returns
         mockedSetAppConfig.mockResolvedValue({
             restart_required: false,
             server_hot_restart_needed: false
@@ -83,6 +87,8 @@ describe("patchConfig", () => {
     });
 
     it("returns the update result when the update requires a restart", async () => {
+        // GIVEN a backend update that requires a restart
+        // WHEN the config is patched THEN its restart result returns
         mockedSetAppConfig.mockResolvedValue({
             restart_required: true,
             server_hot_restart_needed: false
@@ -94,6 +100,8 @@ describe("patchConfig", () => {
     });
 
     it("skips the request entirely when there is no diff", async () => {
+        // GIVEN identical saved and edited configs
+        // WHEN patched THEN no backend write is requested
         const config = configWithTheme("light");
 
         const result = await patchConfig(config, config);
@@ -112,6 +120,8 @@ describe("savedConfigRestartUnavailable", () => {
     }
 
     it("allows restart for managed and localhost-equivalent saved configs", () => {
+        // GIVEN managed or localhost-equivalent saved configs
+        // WHEN restart availability is judged THEN restart stays available
         expect(savedConfigRestartUnavailable(configWithRemote(false, null))).toBe(false);
         expect(
             savedConfigRestartUnavailable(configWithRemote(false, "https://example.com/"))
@@ -128,6 +138,10 @@ describe("savedConfigRestartUnavailable", () => {
     });
 
     it("blocks restart for remote and invalid saved configs", () => {
+        // GIVEN remote or lexically invalid saved configs
+        // WHEN restart availability is judged THEN restart is blocked,
+        // except backslash-authority forms that normalize to the
+        // managed localhost URL, which stay available
         expect(
             savedConfigRestartUnavailable(configWithRemote(true, "https://example.com/"))
         ).toBe(true);

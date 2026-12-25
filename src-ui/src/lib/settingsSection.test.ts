@@ -114,6 +114,8 @@ beforeEach(() => {
 
 describe("settingsSection — init and pending", () => {
     it("maps baseline config to input and reports not pending", async () => {
+        // GIVEN the saved baseline config
+        // WHEN the section initializes THEN input mirrors it, not pending
         const section = makeSection();
         await section.init();
         expect(section.input.theme).toBe("light");
@@ -122,6 +124,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("is not pending before init and no save before init", async () => {
+        // GIVEN a section that was never initialized
+        // WHEN save is attempted THEN nothing is pending or written
         const section = makeSection();
         expect(section.hasPendingChanges).toBe(false);
         const result = await section.save();
@@ -130,6 +134,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("editing flips pending, reset restores false", async () => {
+        // GIVEN an initialized section WHEN input is edited THEN it
+        // is pending, and reset restores the baseline and clears it
         const section = makeSection();
         await section.init();
         section.input.theme = "dark";
@@ -140,6 +146,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("loadDefaults stages defaults as pending until save (no persistence yet)", async () => {
+        // GIVEN an initialized section WHEN defaults are loaded
+        // THEN input holds defaults as pending, with no write yet
         const section = makeSection();
         await section.init();
         await section.loadDefaults();
@@ -151,6 +159,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("successful save advances baseline and clears pending", async () => {
+        // GIVEN an edited input WHEN it saves successfully THEN
+        // the baseline advances to it and pending clears
         const section = makeSection();
         await section.init();
         section.input.theme = "dark";
@@ -161,6 +171,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("save returns the restart notice when backend reports restart_required", async () => {
+        // GIVEN a backend that reports a restart is required
+        // WHEN the section saves THEN that restart notice returns
         mockedSetAppConfig.mockResolvedValue({
             restart_required: true,
             server_hot_restart_needed: false
@@ -173,6 +185,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("failed save throws and leaves input for the caller to roll back", async () => {
+        // GIVEN a backend write that rejects
+        // WHEN the section saves THEN it throws and keeps the edit
         mockedSetAppConfig.mockRejectedValue(new Error("persistence failed"));
         const section = makeSection();
         await section.init();
@@ -182,6 +196,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("empty diff performs no write and returns false", async () => {
+        // GIVEN no edits since init WHEN save runs THEN nothing is
+        // written and it returns false
         const section = makeSection();
         await section.init();
         const result = await section.save();
@@ -190,6 +206,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("each save persists independently", async () => {
+        // GIVEN two sequential edits WHEN each saves THEN each
+        // persists against the baseline the previous save advanced
         const section = makeSection();
         await section.init();
         section.input.theme = "dark";
@@ -205,6 +223,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("validation throws field messages without persistence", async () => {
+        // GIVEN a validator that rejects the edited theme
+        // WHEN save runs THEN field messages throw and nothing persists
         const section = makeSection({
             validate: (input) => (input.theme === "bad" ? { theme: "invalid" } : {})
         });
@@ -215,6 +235,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("live field is excluded from pending and from patch", async () => {
+        // GIVEN a live-applied locale field WHEN it is edited THEN
+        // it neither pends nor enters the saved patch
         const section = makeSection({ live: ["locale"] });
         await section.init();
         section.input.locale = "fr-FR";
@@ -326,6 +348,8 @@ describe("settingsSection — init and pending", () => {
     });
 
     it("commitLive advances baseline so field stays non-pending and excluded", async () => {
+        // GIVEN a live field committed through commitLive WHEN a
+        // later save runs THEN the field stays out of the patch
         const section = makeSection({ live: ["locale"] });
         await section.init();
         section.commitLive("locale", "fr-FR");

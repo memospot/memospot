@@ -6,6 +6,10 @@ const TIMEOUT_MS: u128 = 5_000;
 
 #[test]
 fn test_cmd_output() {
+    // GIVEN the workspace Cargo.toml
+    // WHEN it is catted through the sidecar command
+    // THEN stdout contains its package marker and it terminates
+    // with a zero exit code
     let ws_root = find_workspace_root().expect("failed to find workspace root");
     let cargo_toml = ws_root.join("Cargo.toml");
 
@@ -60,6 +64,9 @@ fn test_cmd_output() {
 
 #[test]
 fn test_cmd_fail() {
+    // GIVEN a nonexistent file to cat through the sidecar command
+    // WHEN it runs THEN stderr names the file and it terminates
+    // with a non-zero exit code
     block_on(async move {
         let mut time_start = tokio::time::Instant::now();
         let mut terminated = false;
