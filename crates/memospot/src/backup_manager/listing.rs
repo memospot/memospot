@@ -194,7 +194,7 @@ pub(crate) async fn list_backups_unified(
         for entry in entries {
             let (kind, restorable, reason, manifest) = match &entry.status {
                 PairedEntryStatus::Restorable(manifest) => {
-                    (BackupKind::Paired, true, None, Some(manifest.clone()))
+                    (BackupKind::Paired, true, None, Some((**manifest).clone()))
                 }
                 PairedEntryStatus::UnsupportedSchema { found } => {
                     let reason = if *found > PAIRED_BACKUP_SCHEMA_VERSION {

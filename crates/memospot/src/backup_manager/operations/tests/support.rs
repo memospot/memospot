@@ -37,7 +37,7 @@ pub(super) async fn fixture(
     make_executable(&state.runtime_snapshot().paths.memos_bin);
     state.server_status.record_version("26.11.3".to_string());
     write_database(&db_path_of(&state)).await;
-    let data_dir = state.runtime_snapshot().paths.memospot_data.clone();
+    let data_dir = state.runtime_snapshot().paths.memospot_data;
     std::fs::create_dir_all(data_dir.join("dist")).expect("dist dir");
     std::fs::write(data_dir.join("dist").join("index.html"), b"old-ui").expect("dist fixture");
     // Seed the override tier so commit-leg resolutions find a
@@ -50,7 +50,7 @@ pub(super) async fn fixture(
     // produces (the override tier), as updater_state does for
     // the database path: the create binary pin compares them.
     let mut runtime = state.runtime_snapshot();
-    runtime.paths.memos_bin = paths.active_binary.clone();
+    runtime.paths.memos_bin = paths.active_binary;
     state.rebind_runtime(runtime);
     let app = mock_app(state.clone());
     let ready = Arc::new(FakeBudgetedReady::new(ready_results));

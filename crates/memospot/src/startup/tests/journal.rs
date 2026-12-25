@@ -46,7 +46,7 @@ fn sample_journal(
         backups_dir: fixture.memospot_data.join("backups"),
         database_file: resolved_db_path(fixture),
         override_binary: paths.active_binary.clone(),
-        override_dist: paths.active_dist.clone(),
+        override_dist: paths.active_dist,
         target_tag: "26.12.0".to_string(),
         target_binary_sha256: target_sha.to_string(),
         backup_binary_sha256: backup_sha.to_string(),
@@ -75,7 +75,7 @@ fn resolve_with_clear_orphan(
 ) -> Result<StartupPlan, StartupError> {
     resolve(inputs(
         fixture,
-        stub_ports(config_with_port(4243), |port| Some(port)),
+        stub_ports(config_with_port(4243), Some),
         false,
         false,
     ))
@@ -161,7 +161,7 @@ fn backed_up_journal_auto_clears_only_pre_swap() {
         &"b".repeat(64),
         &backup_sha,
     );
-    journal.target_binary_sha256 = backup_sha.clone();
+    journal.target_binary_sha256 = backup_sha;
     write_journal(&fixture_b, &journal);
     let plan = resolve_with_blocked_orphan(&fixture_b).expect("plan");
     assert_eq!(plan.updater_journal, UpdaterJournalPlan::RecoveryRequired);

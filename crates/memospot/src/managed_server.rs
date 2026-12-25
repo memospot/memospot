@@ -10,7 +10,7 @@
 use crate::runtime_config::RuntimeContext;
 use crate::sqlite;
 use crate::user_path::{MemosWorkingDirOutcome, UserPaths};
-use anyhow::{Result, anyhow};
+use anyhow::anyhow;
 use config::Config;
 #[cfg(unix)]
 use log::info;
@@ -355,7 +355,7 @@ impl BoundManagedMemosServer {
                     #[cfg(unix)]
                     {
                         warn!("attempting to add executable permissions to the binary…");
-                        if let Err(e) = (|| -> Result<(), anyhow::Error> {
+                        if let Err(e) = (|| -> std::result::Result<(), anyhow::Error> {
                             let mut perms = fs::metadata(&command)?.permissions();
                             perms.set_mode(0o755);
                             fs::set_permissions(&command, perms)?;

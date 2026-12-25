@@ -76,7 +76,7 @@ async fn watch_session<R: Runtime>(
 /// the thread's lifetime; verify passes `None` — it is
 /// read-only toward the server and must stay available while
 /// the recovery retry holds the lock.
-fn spawn_operation<R: Runtime, Fut>(
+fn spawn_operation<R: Runtime + 'static, Fut>(
     app: AppHandle<R>,
     state: AppState,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
@@ -84,7 +84,6 @@ fn spawn_operation<R: Runtime, Fut>(
     operation: impl FnOnce(AppHandle<R>, AppState, WholeServerPorts<R>) -> Fut + Send + 'static,
 ) where
     Fut: std::future::Future<Output = ()> + Send + 'static,
-    R: 'static,
 {
     let session = state.backup_manager.clone();
     let spawn_failure_session = session.clone();
@@ -100,7 +99,6 @@ fn spawn_operation<R: Runtime, Fut>(
         session.clone(),
         captured_operation_id,
     ));
-    let session_ = session.clone();
     let spawned = std::thread::Builder::new()
         .name("backup-manager-operation".to_string())
         .stack_size(16 * 1024 * 1024)
@@ -117,7 +115,7 @@ fn spawn_operation<R: Runtime, Fut>(
                 });
             }));
             if caught.is_err() {
-                session_.fail("the backup manager operation failed internally");
+                session.fail("the backup manager operation failed internally");
             }
         });
     if let Err(error) = spawned {

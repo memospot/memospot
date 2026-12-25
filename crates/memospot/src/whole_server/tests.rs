@@ -19,13 +19,8 @@ fn state_with(
         config.clone(),
         dir.path().join("memospot.yaml"),
     );
-    let server = crate::managed_server::test_support::bound(
-        dir,
-        harness_,
-        target,
-        config.memos.clone(),
-        false,
-    );
+    let server =
+        crate::managed_server::test_support::bound(dir, harness_, target, config.memos, false);
     AppState::new(server, store)
 }
 

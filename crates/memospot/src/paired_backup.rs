@@ -745,15 +745,18 @@ pub fn list_paired_backups(backups_dir: &Path) -> Result<Vec<BackupListing>, Bac
     for entry in list_all_paired_entries(backups_dir)? {
         match entry.status {
             PairedEntryStatus::Corrupt { .. } => {}
-            PairedEntryStatus::Restorable(manifest) => listings.push(BackupListing {
-                restorable: true,
-                backup_id: manifest.backup_id,
-                dir: entry.dir,
-                created_at: manifest.created_at,
-                from_version: manifest.from_version,
-                to_version: manifest.to_version,
-                schema_version: manifest.schema_version,
-            }),
+            PairedEntryStatus::Restorable(manifest) => {
+                let manifest = *manifest;
+                listings.push(BackupListing {
+                    restorable: true,
+                    backup_id: manifest.backup_id,
+                    dir: entry.dir,
+                    created_at: manifest.created_at,
+                    from_version: manifest.from_version,
+                    to_version: manifest.to_version,
+                    schema_version: manifest.schema_version,
+                })
+            }
             PairedEntryStatus::UnsupportedSchema { found } => listings.push(BackupListing {
                 restorable: false,
                 backup_id: entry.listing_backup_id,

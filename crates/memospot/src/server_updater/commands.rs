@@ -128,7 +128,7 @@ async fn build_state(state: &AppState, paths: &UpdaterPaths) -> ServerUpdaterSta
         // Include kind-less terminal states (thread-spawn
         // failure): the poll path must surface them like events do.
         active_operation: (session.phase != OperationPhase::Idle || session.kind.is_some())
-            .then_some(session.clone()),
+            .then_some(session),
     }
 }
 
@@ -169,14 +169,13 @@ async fn watch_session<R: Runtime>(
 /// typed rejection) and move the guard into the spawned
 /// operation thread, whose enlarged stack carries the funnel's
 /// nested poll chain.
-fn spawn_operation<R: Runtime, Fut>(
+fn spawn_operation<R: Runtime + 'static, Fut>(
     app: AppHandle<R>,
     state: AppState,
     guard: tokio::sync::OwnedMutexGuard<()>,
     operation: impl FnOnce(AppHandle<R>, AppState, OperationPorts<R>) -> Fut + Send + 'static,
 ) where
     Fut: std::future::Future<Output = ()> + Send + 'static,
-    R: 'static,
 {
     let session = state.server_updater.clone();
     let spawn_failure_session = session.clone();
@@ -189,7 +188,6 @@ fn spawn_operation<R: Runtime, Fut>(
             watch_session(app.clone(), session.clone(), captured_operation_id),
         ))));
     let watcher_in_thread = watcher.clone();
-    let session_ = session.clone();
     let spawned = std::thread::Builder::new()
         .name("server-updater-operation".to_string())
         .stack_size(16 * 1024 * 1024)
@@ -221,7 +219,7 @@ fn spawn_operation<R: Runtime, Fut>(
                 {
                     handle.abort();
                 }
-                session_.fail("the server updater operation failed internally");
+                session.fail("the server updater operation failed internally");
             }
         });
     if let Err(error) = spawned {
@@ -315,6 +313,9 @@ pub async fn resolve_server_updater_asset<R: Runtime>(
 }
 
 #[tauri::command]
+// Why: the Tauri/IPC-injected parameters plus the frontend payload
+// cannot be bundled without changing the command contract.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_server_updater_install<R: Runtime>(
     webview: Webview<R>,
     app: AppHandle<R>,
