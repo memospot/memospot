@@ -11,7 +11,7 @@ fn recover_without_pid_file_never_probes() {
     let harness_ = harness(&dir);
     let server = unbound(&harness_, true);
 
-    // WHEN recovery runs THEN nothing is terminated or probed
+    // WHEN recovery runs THEN nothing is probed
     let outcome = server.recover_orphaned(&previous_memos());
 
     assert_eq!(outcome, RecoveryOutcome::Clear(RecoveryClearKind::NoRecord));

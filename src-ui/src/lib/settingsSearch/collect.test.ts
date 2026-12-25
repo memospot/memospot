@@ -177,6 +177,7 @@ describe("mergeCollectedSections", () => {
         expect(Object.keys(merged).toSorted()).toEqual(["memos", "view"]);
         expect(merged.view?.map((item) => item.id)).toEqual(["view-theme"]);
         expect(merged.memos?.map((item) => item.id)).toEqual(["memos-mode"]);
+        expect(merged.memos?.map((item) => item.sectionLabel)).toEqual(["Memos"]);
     });
 
     it("returns the same cache when the DOM is unchanged", () => {

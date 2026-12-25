@@ -22,16 +22,19 @@ async fn concurrent_stops_coalesce_to_one_sequence() {
         server_first.stop().await;
     });
     wait_for_terminate_start(&harness_).await;
-    let server_second = server.clone();
-    let second = tokio::spawn(async move {
-        server_second.stop().await;
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // Poll the second stop once as a witness: a correct stop
+    // registers on the lifecycle and yields without touching the
+    // process, instead of racing the in-flight stop.
+    let mut second = std::pin::pin!(server.stop());
+    assert!(
+        poll_once(second.as_mut()).await.is_pending(),
+        "second stop must wait for the in-flight stop"
+    );
 
     // WHEN the gate releases THEN both stops finish after one sequence
     gate.wait().await;
     first.await.expect("first stop task");
-    second.await.expect("second stop task");
+    second.await;
 
     assert_eq!(harness_.state.journal_count("kill_children"), 1);
     assert_eq!(harness_.state.journal_count("terminate_pid:4242"), 1);
@@ -194,14 +197,18 @@ async fn waiter_retry_after_spawn_failure_keeps_starting_claim() {
     });
     wait_for_migration_start(&harness_).await;
     let server_second = server.clone();
-    let second = tokio::spawn(async move {
+    let mut second = Box::pin(async move {
         let config = Config::default();
         server_second.start(&config).await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    // THEN the second start waits for the in-flight attempt
-    assert!(!second.is_finished());
+    // Poll the second start once as a witness: a correct start
+    // registers on the lifecycle and yields while the first attempt
+    // holds the starting claim.
+    assert!(
+        poll_once(second.as_mut()).await.is_pending(),
+        "second start must wait for the in-flight attempt"
+    );
+    let second = tokio::spawn(second);
 
     // WHEN migration releases THEN the first attempt fails both
     // spawns and the waiter reclaims the claim, re-running migration
@@ -259,11 +266,15 @@ async fn concurrent_starts_spawn_once() {
     });
     wait_for_spawn_start(&harness_).await;
     let server_second = server.clone();
-    let second = tokio::spawn(async move {
+    let mut second = Box::pin(async move {
         let config = Config::default();
         server_second.start(&config).await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        poll_once(second.as_mut()).await.is_pending(),
+        "second start must wait for the in-flight spawn"
+    );
+    let second = tokio::spawn(second);
 
     // WHEN spawn is released THEN both starts succeed after one spawn
     gate.wait();

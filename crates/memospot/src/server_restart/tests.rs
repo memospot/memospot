@@ -237,15 +237,7 @@ async fn restart_rolls_back_to_the_old_snapshot_when_readiness_fails() {
     assert!(result.restart_required);
     assert!(state.config.restart_required_now());
     assert!(state.runtime_snapshot().active_server.target.is_managed());
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        2
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
 }
 
 #[tokio::test]
@@ -287,15 +279,7 @@ async fn restart_refuses_a_probe_that_would_flip_the_target_and_rolls_back() {
     assert_eq!(state.config.snapshot().current.memos.port, Some(5231));
     assert_eq!(state.runtime_snapshot().memos.port, Some(5230));
     assert!(state.runtime_snapshot().active_server.target.is_managed());
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        1
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -352,15 +336,7 @@ async fn restart_rollback_flip_fails_critical_without_rebinding_remote() {
     assert!(result.error.expect("error detail").contains("would switch"));
     assert_eq!(state.runtime_snapshot().memos.port, Some(5230));
     assert!(state.runtime_snapshot().active_server.target.is_managed());
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        1
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -390,15 +366,7 @@ async fn restart_reports_critical_when_the_initial_stop_cannot_prove_stopped() {
             .contains("still running")
     );
     assert_eq!(state.runtime_snapshot(), snapshot_before);
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        0
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
 }
 
 #[tokio::test]
@@ -432,15 +400,7 @@ async fn restart_rolls_back_when_the_initial_checkpoint_cannot_be_verified() {
         "{error}"
     );
     assert!(result.restart_required);
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        1
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -475,15 +435,7 @@ async fn restart_rolls_back_when_the_demo_purge_fails() {
         "{error}"
     );
     assert!(result.restart_required);
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        1
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 1);
 }
 
 #[tokio::test]
@@ -544,22 +496,8 @@ async fn restart_refuses_when_recorded_orphan_survives_under_nonmanaged_runtime(
         state.runtime_snapshot().active_server.target,
         ServerTarget::InvalidBinary { .. }
     ));
-    assert_eq!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .filter(|entry| entry.as_str() == "spawn")
-            .count(),
-        0
-    );
-    assert!(
-        harness_
-            .state
-            .journal()
-            .iter()
-            .any(|entry| entry == "terminate_pid:4242")
-    );
+    assert_eq!(harness_.state.journal_count("spawn"), 0);
+    assert!(harness_.state.journal_count("terminate_pid:4242") > 0);
 }
 
 #[tokio::test]

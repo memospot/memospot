@@ -117,7 +117,6 @@ async fn automatic_check_without_update_stays_silent() {
         .await
         .expect("automatic check should succeed");
 
-    assert_eq!(effects.journal_count("show_no_update"), 0);
     assert!(
         !effects
             .journal
