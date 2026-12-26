@@ -30,6 +30,7 @@ pub(crate) struct FakeState {
     pub(super) terminated_identities: Mutex<Vec<ProcessIdentity>>,
     pub(super) terminated_expected_binaries: Mutex<Vec<Option<PathBuf>>>,
     pub(super) termination_outcome: Mutex<TerminationOutcome>,
+    pub(super) kill_children_pids: Mutex<Vec<u32>>,
     pub(super) scan_results: Mutex<VecDeque<Vec<ProcessIdentity>>>,
     pub(super) specs: Mutex<Vec<CapturedSpawn>>,
     pub(super) pid_file_to_observe: Mutex<Option<PathBuf>>,
@@ -69,6 +70,12 @@ impl FakeState {
             .termination_outcome
             .lock()
             .expect("termination outcome lock") = outcome;
+    }
+
+    /// Script the child pids the next fake dispatch reports, as
+    /// production reports every child present at dispatch.
+    pub(crate) fn script_kill_children_pids(&self, pids: Vec<u32>) {
+        *self.kill_children_pids.lock().expect("kill children lock") = pids;
     }
 
     fn record(&self, entry: String) {
@@ -147,7 +154,7 @@ impl ProcessPort for FakeProcessPort {
             .unwrap_or(Ok(spawned_identity(4242)))
     }
 
-    fn kill_children(&self) {
+    fn kill_children(&self) -> Vec<u32> {
         if *self.state.kill_panics.lock().expect("kill panic lock") {
             panic!("kill children failed");
         }
@@ -165,6 +172,11 @@ impl ProcessPort for FakeProcessPort {
                 .lock()
                 .expect("witness lock") = Some(std::fs::read_to_string(&path).ok());
         }
+        self.state
+            .kill_children_pids
+            .lock()
+            .expect("kill children lock")
+            .clone()
     }
 
     fn terminate_pid(
@@ -269,6 +281,11 @@ impl Harness {
             .termination_outcome
             .lock()
             .expect("termination outcome lock") = outcome;
+    }
+
+    /// Script the child pids the next fake dispatch reports.
+    pub(crate) fn script_kill_children_pids(&self, pids: Vec<u32>) {
+        self.state.script_kill_children_pids(pids);
     }
 
     /// Script the process sets successive executable scans return.

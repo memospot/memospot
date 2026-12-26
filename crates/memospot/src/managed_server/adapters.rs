@@ -89,7 +89,10 @@ pub(crate) type TerminationFuture<'a> =
 ///
 /// `kill_children` returning normally means the termination signal
 /// and kill attempt have been dispatched to every child spawned by
-/// this process.
+/// this process; it returns those children's pids so a recorded
+/// server that exits during the dispatch (and is therefore gone
+/// when `terminate_pid` first polls) can still be attributed to
+/// this stop instead of reading as already-not-running.
 /// `terminate_pid` is the single explicit termination operation:
 /// callers may rely on it ending the process when the live process
 /// still matches the recorded identity and returning only after exit
@@ -102,7 +105,7 @@ pub(crate) type TerminationFuture<'a> =
 /// records without a start time.
 pub(crate) trait ProcessPort: Send + Sync {
     fn spawn(&self, spec: &SpawnSpec) -> Result<ProcessIdentity>;
-    fn kill_children(&self);
+    fn kill_children(&self) -> Vec<u32>;
     fn terminate_pid(
         &self,
         identity: ProcessIdentity,
@@ -187,8 +190,8 @@ impl ProcessPort for ProductionProcessPort {
         Ok(ProcessIdentity { pid, start_time })
     }
 
-    fn kill_children(&self) {
-        sidecar::kill_children();
+    fn kill_children(&self) -> Vec<u32> {
+        sidecar::kill_children()
     }
 
     fn terminate_pid(
