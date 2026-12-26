@@ -53,13 +53,20 @@ fn commands() -> &'static ChildStore {
 /// On Windows, attempts to send CTRL+BREAK to the console process group.
 ///
 /// By default, it's called before the [`crate::App`] exits.
-pub fn kill_children() {
+///
+/// Returns the pids of every child present at dispatch: a child
+/// that exits during the wait is already gone when a later
+/// identity poll looks for it, so callers that must attribute
+/// the exit to this dispatch need the returned set.
+pub fn kill_children() -> Vec<u32> {
     const TIMEOUT_MS: u128 = 1_500;
 
     let commands = commands().lock().expect("unable to acquire lock");
+    let mut dispatched = Vec::with_capacity(commands.len());
     let children = commands.values();
     for child in children {
         let pid = child.id();
+        dispatched.push(pid);
         debug!("sidecar: terminating pid {}", pid);
 
         #[cfg(unix)]
@@ -95,6 +102,7 @@ pub fn kill_children() {
 
         child.kill().ok();
     }
+    dispatched
 }
 
 /// Payload for the [`CommandEvent::Terminated`] command event.

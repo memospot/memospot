@@ -1,6 +1,7 @@
 use super::super::run_create_body;
 use super::support::{claim, fixture};
 use crate::backup_manager::session::{ManagerOperationKind, ManagerOperationPhase};
+use crate::server_updater::test_support::write_database;
 use crate::whole_server::WholeServerPorts;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -33,6 +34,100 @@ async fn create_running_server_restarts_and_names_the_backup() {
     assert!(
         fx.harness_.state.journal_count("spawn") > 0,
         "server restarted"
+    );
+}
+
+#[tokio::test]
+async fn create_in_demo_mode_restarts_the_server_it_stopped() {
+    // GIVEN saved demo config + bound demo runtime, and a stop
+    // whose termination reports the recorded pid already gone
+    // (kill_children exited the fast demo server before the
+    // termination poll, as production adapters race)
+    let dir = TempDir::new().expect("tempdir");
+    let fx = fixture(&dir, vec![Ok("26.11.3".to_string())]).await;
+    fx.harness_
+        .script_termination_outcome(crate::managed_server::TerminationOutcome::NotRunning);
+    fx.harness_.script_kill_children_pids(vec![4242]);
+    let mut runtime = fx.state.runtime_snapshot();
+    runtime.memos.mode = Some("demo".to_string());
+    runtime.memos.demo = Some(true);
+    runtime.paths.memos_db_file = runtime.paths.memospot_data.join("memos_demo.db");
+    fx.state.rebind_runtime(runtime.clone());
+    fx.state
+        .config
+        .update_and_persist(|config| {
+            config.memos.mode = Some("demo".to_string());
+            config.memos.demo = Some(true);
+            config.memos.normalize();
+        })
+        .await
+        .expect("persist demo config");
+    write_database(&runtime.paths.memos_db_file).await;
+
+    let session = claim(&fx, ManagerOperationKind::Create);
+    run_create_body(fx.app.handle(), &fx.state, &session, &fx.ports).await;
+
+    let snapshot = fx.session();
+    assert_eq!(
+        snapshot.phase,
+        ManagerOperationPhase::Succeeded,
+        "snapshot: {snapshot:?}"
+    );
+    assert!(
+        fx.harness_.state.journal_count("spawn") > 0,
+        "server restarted, journal: {:?}",
+        fx.harness_.state.journal()
+    );
+    assert!(
+        !runtime.paths.memos_db_file.exists(),
+        "demo db purged before restart"
+    );
+}
+
+#[tokio::test]
+async fn create_in_debug_demo_mode_restarts_the_server_it_stopped() {
+    // GIVEN prod saved config + debug-forced demo bound runtime,
+    // and a stop whose termination reports the recorded pid
+    // already gone (kill_children exited it first, as production
+    // adapters race)
+    let dir = TempDir::new().expect("tempdir");
+    let fx = fixture(&dir, vec![Ok("26.11.3".to_string())]).await;
+    fx.harness_
+        .script_termination_outcome(crate::managed_server::TerminationOutcome::NotRunning);
+    fx.harness_.script_kill_children_pids(vec![4242]);
+    let mut runtime = fx.state.runtime_snapshot();
+    runtime.memos.mode = Some("demo".to_string());
+    runtime.memos.demo = Some(true);
+    runtime.memos.port = Some(5231);
+    runtime.active_server.target = crate::remote::ServerTarget::Managed {
+        url: "http://localhost:5231/".to_string(),
+    };
+    runtime.paths.memos_db_file = runtime.paths.memospot_data.join("memos_demo.db");
+    fx.state.rebind_runtime(runtime.clone());
+    write_database(&runtime.paths.memos_db_file).await;
+    let ports = WholeServerPorts {
+        ready: fx.ready.clone(),
+        probe_port: Arc::new(|preferred: u16| Some(preferred)),
+        is_debug: true,
+    };
+
+    let session = claim(&fx, ManagerOperationKind::Create);
+    run_create_body(fx.app.handle(), &fx.state, &session, &ports).await;
+
+    let snapshot = fx.session();
+    assert_eq!(
+        snapshot.phase,
+        ManagerOperationPhase::Succeeded,
+        "snapshot: {snapshot:?}"
+    );
+    assert!(
+        fx.harness_.state.journal_count("spawn") > 0,
+        "server restarted, journal: {:?}",
+        fx.harness_.state.journal()
+    );
+    assert!(
+        !runtime.paths.memos_db_file.exists(),
+        "demo db purged before restart"
     );
 }
 

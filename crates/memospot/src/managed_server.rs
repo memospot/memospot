@@ -452,7 +452,7 @@ impl BoundManagedMemosServer {
         let claimed_from = stopping_claim.claimed_from;
 
         debug!("shutting down server…");
-        self.server.inner.process.kill_children();
+        let dispatched_pids = self.server.inner.process.kill_children();
         stopping_claim.mark_termination_dispatched();
 
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -486,8 +486,20 @@ impl BoundManagedMemosServer {
                     }
                     TerminationOutcome::NotRunning => {
                         stopping_claim.mark_termination_resolved();
-                        debug!("pid {} is not running anymore", identity.pid);
-                        TerminationKind::NotRunning
+                        // `kill_children` exits fast servers (a
+                        // fresh demo database) before this first
+                        // poll, which then reports the recorded
+                        // pid simply gone: when the dispatch
+                        // signalled that exact child, this stop
+                        // terminated it — a clean stop, not a
+                        // server that was already down.
+                        if dispatched_pids.contains(&identity.pid) {
+                            debug!("terminated pid {}", identity.pid);
+                            TerminationKind::Exited
+                        } else {
+                            debug!("pid {} is not running anymore", identity.pid);
+                            TerminationKind::NotRunning
+                        }
                     }
                     TerminationOutcome::VerifiedOtherProcess => {
                         // Positively verified not-our-process: the

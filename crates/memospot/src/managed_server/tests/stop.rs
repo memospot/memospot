@@ -324,6 +324,59 @@ async fn stop_for_restart_clean_stop_allows_later_start() {
 }
 
 #[tokio::test]
+async fn stop_for_restart_dispatched_pid_gone_at_poll_is_a_clean_stop() {
+    // GIVEN a started managed server whose dispatch exited it
+    // before the termination poll, so the poll finds the
+    // recorded pid simply gone (the fast demo-server race:
+    // kill_children wins, terminate_pid sees nothing to kill)
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::NotRunning;
+    harness_.script_kill_children_pids(vec![4242]);
+
+    // WHEN a restart stop runs THEN it reports the clean stop
+    // this sequence performed, so callers that restart a
+    // previously running server do restart it
+    let outcome = server.stop_for_restart().await;
+    assert!(matches!(
+        outcome,
+        StopOutcome::CleanStop {
+            checkpoint: crate::managed_server::CheckpointOutcome::Verified
+        }
+    ));
+    assert!(server.start(&Config::default()).await.is_ok());
+    assert_eq!(harness_.state.journal_count("spawn"), 2);
+}
+
+#[tokio::test]
+async fn stop_for_restart_recorded_pid_gone_without_dispatch_reports_not_running() {
+    // GIVEN a started managed server whose recorded pid is
+    // already gone at the termination poll, with no dispatch
+    // having signalled it (it died before this stop began)
+    let dir = TempDir::new().expect("tempdir");
+    let harness_ = harness(&dir);
+    let server = bound(&dir, &harness_, managed_target(), previous_memos(), false);
+    assert!(server.start(&Config::default()).await.is_ok());
+    *harness_
+        .state
+        .termination_outcome
+        .lock()
+        .expect("outcome lock") = TerminationOutcome::NotRunning;
+
+    // WHEN a restart stop runs THEN it positively verifies no
+    // recorded server is running, so a previously stopped
+    // server stays stopped for callers gating on the outcome
+    let outcome = server.stop_for_restart().await;
+    assert_eq!(outcome, StopOutcome::VerifiedNotRunning);
+}
+
+#[tokio::test]
 async fn stop_for_restart_survivor_blocks_later_start() {
     // GIVEN a started managed server whose termination times out
     let dir = TempDir::new().expect("tempdir");
