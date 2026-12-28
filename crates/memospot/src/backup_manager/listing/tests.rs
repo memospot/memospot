@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 fn manifest(backup_id: &str, created_at: &str) -> PairedBackupManifest {
     PairedBackupManifest {
-        schema_version: 1,
+        schema_version: 2,
         backup_id: backup_id.to_string(),
         created_at: created_at.to_string(),
         kind: "paired".to_string(),
@@ -21,7 +21,11 @@ fn manifest(backup_id: &str, created_at: &str) -> PairedBackupManifest {
         binary: BinaryRecord {
             file_name: "memos".to_string(),
             sha256: "0".repeat(64),
-            size: 5,
+            // Decompressed size deliberately differs from the
+            // stored size so the listing assertion below proves
+            // the reported size is the stored (compressed) one.
+            size: 9,
+            stored_size: 5,
         },
         database: None,
         dist: None,
@@ -41,7 +45,7 @@ async fn unified_listing_orders_and_classifies_entries() {
     let good_id = "paired-20250101000000-1.0-1.0-abcdef";
     let good_dir = paired_root.join(good_id);
     std::fs::create_dir_all(&good_dir).expect("good dir");
-    std::fs::write(good_dir.join("memos"), b"12345").expect("binary");
+    std::fs::write(good_dir.join("memos.zst.zip"), b"12345").expect("binary archive");
     std::fs::write(
         good_dir.join("manifest.json"),
         serde_json::to_string_pretty(&manifest(good_id, "2025-01-01T00:00:00Z"))

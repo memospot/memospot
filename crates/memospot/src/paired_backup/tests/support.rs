@@ -91,6 +91,7 @@ pub(super) async fn layout(with_database: bool, with_dist: bool) -> Layout {
     let working_dir = dir.path().join("working");
     if with_dist {
         std::fs::create_dir_all(working_dir.join("dist").join("assets")).expect("dist dir");
+        std::fs::create_dir_all(working_dir.join("dist").join("empty-dir")).expect("empty dir");
         std::fs::write(working_dir.join("dist").join("index.html"), INDEX_HTML)
             .expect("index fixture");
         std::fs::write(
@@ -106,4 +107,64 @@ pub(super) async fn layout(with_database: bool, with_dist: bool) -> Layout {
         binary_path,
         working_dir,
     }
+}
+
+/// Replace a backup's dist archive with crafted zstd entries
+/// (`(name, bytes, unix_mode)` each) and rewrite its manifest
+/// dist record (count, total, tree hash over the sorted raw
+/// entry names, stored size) to match, as an attacker-supplied
+/// backup would present itself.
+pub(super) async fn craft_dist_archive(backup_dir: &Path, entries: &[(&str, &[u8], u16)]) {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    use tokio_util::compat::FuturesAsyncWriteCompatExt;
+
+    let dist_zip = backup_dir.join("dist.zst.zip");
+    let file = tokio::fs::File::create(&dist_zip)
+        .await
+        .expect("dist archive");
+    let mut writer = async_zip::base::write::ZipFileWriter::with_tokio(file);
+    for &(name, bytes, mode) in entries {
+        let entry_writer = writer
+            .write_entry_stream(
+                async_zip::ZipEntryBuilder::new(
+                    name.to_string().into(),
+                    async_zip::Compression::Zstd,
+                )
+                .unix_permissions(mode),
+            )
+            .await
+            .expect("entry");
+        let mut entry_compat = entry_writer.compat_write();
+        entry_compat.write_all(bytes).await.expect("entry bytes");
+        entry_compat
+            .into_inner()
+            .close()
+            .await
+            .expect("close entry");
+    }
+    let mut file = writer.close().await.expect("close archive").into_inner();
+    file.flush().await.expect("flush archive");
+
+    let mut sorted: Vec<(&str, &[u8], u16)> = entries.to_vec();
+    sorted.sort_by(|left, right| left.0.cmp(right.0));
+    let mut lines = String::new();
+    let mut total_size = 0u64;
+    for (name, bytes, _) in &sorted {
+        total_size += bytes.len() as u64;
+        lines.push_str(&format!(
+            "{name}\0{}\n",
+            super::super::tree::hex_lower(&Sha256::digest(bytes))
+        ));
+    }
+    let tree_hash = super::super::tree::hex_lower(&Sha256::digest(lines.as_bytes()));
+    let manifest_path = backup_dir.join("manifest.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest"))
+            .expect("manifest json");
+    value["dist"]["file_count"] = entries.len().into();
+    value["dist"]["total_size"] = total_size.into();
+    value["dist"]["tree_hash"] = tree_hash.into();
+    value["dist"]["stored_size"] = std::fs::metadata(&dist_zip).expect("archive").len().into();
+    std::fs::write(&manifest_path, value.to_string()).expect("rewrite manifest");
 }

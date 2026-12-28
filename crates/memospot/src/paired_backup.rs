@@ -1,5 +1,9 @@
 //! Paired Memos server backups: server binary, database, and web
-//! `dist` tree captured together under one manifest.
+//! `dist` tree captured together under one manifest. Every
+//! artifact is stored zstd-compressed (schema 2; see
+//! [`compress`]); the manifest's hashes and sizes describe the
+//! decompressed bytes and each record's `stored_size` the
+//! archive on disk.
 //!
 //! Deep module, small interface: create a paired backup, create a
 //! database-only backup (the pre-migration zip format, preserved),
@@ -16,6 +20,7 @@ use crate::sqlite;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod compress;
 mod listing;
 mod pre_migration;
 mod restore;
@@ -39,19 +44,22 @@ pub(crate) use pre_migration::DatabaseArchiveSet;
 #[allow(unused_imports)]
 pub use restore::{restore_paired_backup, verify_paired_backup};
 pub(crate) use tree::hash_file;
-use tree::{copy_tree, hash_tree};
 
 #[cfg(test)]
 mod tests;
 
 use ts_rs::TS;
 
-/// Manifest schema this build can verify and restore.
-pub const PAIRED_BACKUP_SCHEMA_VERSION: u32 = 1;
+/// Manifest schema this build can verify and restore. Schema 2
+/// stores every artifact as a zstd-compressed archive; schema 1
+/// (raw, uncompressed artifact copies, never released) is
+/// unsupported and lists unrestorable.
+pub const PAIRED_BACKUP_SCHEMA_VERSION: u32 = 2;
 
 const PAIRED_DIR_NAME: &str = "paired";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const DIST_DIR_NAME: &str = "dist";
+const DIST_ARCHIVE_NAME: &str = "dist.zst.zip";
 const BACKUP_KIND: &str = "paired";
 
 /// Where the backed-up binary came from at capture time.
@@ -74,28 +82,37 @@ pub struct BinarySource {
     pub asset: Option<String>,
 }
 
-/// Recorded binary artifact inside a paired backup.
+/// Recorded binary artifact inside a paired backup. `sha256`
+/// and `size` describe the decompressed binary (the installed
+/// binary's identity); `stored_size` is its zstd archive's size
+/// on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryRecord {
     pub file_name: String,
     pub sha256: String,
     pub size: u64,
+    pub stored_size: u64,
 }
 
-/// Recorded database artifact inside a paired backup.
+/// Recorded database artifact inside a paired backup, with the
+/// same decompressed/stored split as [`BinaryRecord`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseRecord {
     pub file_name: String,
     pub sha256: String,
     pub size: u64,
+    pub stored_size: u64,
 }
 
-/// Recorded `dist` tree inside a paired backup.
+/// Recorded `dist` tree inside a paired backup. `total_size` is
+/// the decompressed tree size the `tree_hash` covers;
+/// `stored_size` is the dist archive's size on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DistRecord {
     pub file_count: u64,
     pub total_size: u64,
     pub tree_hash: String,
+    pub stored_size: u64,
 }
 
 /// One paired backup's manifest (`manifest.json` in its directory).
@@ -262,7 +279,7 @@ impl StoppedProof {
     }
 }
 
-/// One listed paired backup. Newer-schema backups list as
+/// One listed paired backup. Unsupported-schema backups list as
 /// unrestorable instead of being hidden.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupListing {
@@ -361,7 +378,7 @@ impl std::fmt::Display for BackupError {
             ),
             Self::UnrestorableSchema { found, supported } => write!(
                 f,
-                "backup schema version {found} is newer than supported version {supported}"
+                "backup schema version {found} is not supported by this build (supported version {supported})"
             ),
             Self::HashMismatch {
                 artifact,
@@ -468,7 +485,8 @@ fn file_name_of(path: &Path) -> Result<String, BackupError> {
 /// The `paired/` directory is ensured regardless of backup
 /// settings. Capture requires the active binary; the database is
 /// captured only when present, after a verifying checkpoint, as
-/// the main file alone. Everything is written to a sibling
+/// the main file alone. Binary, database, and dist are stored
+/// as zstd-compressed archives. Everything is written to a sibling
 /// temporary directory and renamed into place only when complete;
 /// a failure removes the temporary and leaves no listed backup.
 pub async fn create_paired_backup(
@@ -515,36 +533,36 @@ pub async fn create_paired_backup(
             .await
             .map_err(|error| io_error(&temporary, &error))?;
 
-        // Hash and size the temporary copies, never the sources: a
-        // source changing during capture must not leave a manifest
-        // that describes different bytes than the backup holds.
-        let binary_copy = temporary.join(&binary_file_name);
-        tokio::fs::copy(&request.binary_path, &binary_copy)
-            .await
-            .map_err(|error| io_error(&request.binary_path, &error))?;
-        let binary_size = tokio::fs::metadata(&binary_copy)
-            .await
-            .map_err(|error| io_error(&binary_copy, &error))?
-            .len();
+        // Compress into the temporary archives while hashing the
+        // bytes fed to the compressor, never re-reading sources
+        // after the fact: a source changing during capture must
+        // not leave a manifest that describes different bytes
+        // than the backup holds.
+        let binary_archive = Box::pin(compress::write_compressed_file(
+            &request.binary_path,
+            &temporary.join(compress::stored_file_name(&binary_file_name)),
+            &binary_file_name,
+        ))
+        .await?;
         let binary = BinaryRecord {
-            sha256: hash_file(&binary_copy).await?,
-            size: binary_size,
+            sha256: binary_archive.sha256,
+            size: binary_archive.size,
+            stored_size: binary_archive.stored_size,
             file_name: binary_file_name,
         };
 
         let database = if database_present {
             let file_name = file_name_of(&request.database_path)?;
-            let database_copy = temporary.join(&file_name);
-            tokio::fs::copy(&request.database_path, &database_copy)
-                .await
-                .map_err(|error| io_error(&request.database_path, &error))?;
-            let size = tokio::fs::metadata(&database_copy)
-                .await
-                .map_err(|error| io_error(&database_copy, &error))?
-                .len();
+            let database_archive = Box::pin(compress::write_compressed_file(
+                &request.database_path,
+                &temporary.join(compress::stored_file_name(&file_name)),
+                &file_name,
+            ))
+            .await?;
             Some(DatabaseRecord {
-                sha256: hash_file(&database_copy).await?,
-                size,
+                sha256: database_archive.sha256,
+                size: database_archive.size,
+                stored_size: database_archive.stored_size,
                 file_name,
             })
         } else {
@@ -557,17 +575,12 @@ pub async fn create_paired_backup(
                 if !source_dist.is_dir() {
                     return Err(BackupError::DistSourceMissing(source_dist));
                 }
-                copy_tree(&source_dist, &temporary.join(DIST_DIR_NAME)).await?;
-                let (file_count, total_size, tree_hash) =
-                    hash_tree(&temporary.join(DIST_DIR_NAME)).await?;
-                (
-                    Some(DistRecord {
-                        file_count,
-                        total_size,
-                        tree_hash,
-                    }),
-                    Some(absolute(&source_dist)),
-                )
+                let dist = Box::pin(compress::write_dist_archive(
+                    &source_dist,
+                    &temporary.join(DIST_ARCHIVE_NAME),
+                ))
+                .await?;
+                (Some(dist), Some(absolute(&source_dist)))
             }
             None => (None, None),
         };
@@ -692,8 +705,9 @@ pub(crate) async fn sweep_backup_temporaries(backups_dir: &Path) -> usize {
 }
 
 /// Minimal manifest probe: the schema version is read before the
-/// full manifest so a newer-schema backup whose shape changed
-/// still reports as unrestorable instead of corrupt/hidden.
+/// full manifest so a backup in any other schema (newer, or an
+/// older format whose shape changed) still reports as
+/// unrestorable instead of corrupt/hidden.
 #[derive(Deserialize)]
 struct ManifestSchemaProbe {
     schema_version: u32,
@@ -712,7 +726,7 @@ async fn read_manifest(backup_dir: &Path) -> Result<PairedBackupManifest, Backup
         error: error.to_string(),
     };
     let probe: ManifestSchemaProbe = serde_json::from_str(&text).map_err(corrupt)?;
-    if probe.schema_version > PAIRED_BACKUP_SCHEMA_VERSION {
+    if probe.schema_version != PAIRED_BACKUP_SCHEMA_VERSION {
         return Err(BackupError::UnrestorableSchema {
             found: probe.schema_version,
             supported: PAIRED_BACKUP_SCHEMA_VERSION,
@@ -738,7 +752,7 @@ pub(crate) fn paired_backup_dir(backups_dir: &Path, backup_id: &str) -> PathBuf 
 /// List paired backups under a backups directory, newest first.
 ///
 /// Incomplete temporaries and directories without a readable
-/// manifest are invisible. Newer-schema backups list with
+/// manifest are invisible. Unsupported-schema backups list with
 /// `restorable: false`. A missing `paired/` directory lists empty.
 pub fn list_paired_backups(backups_dir: &Path) -> Result<Vec<BackupListing>, BackupError> {
     let mut listings = Vec::new();

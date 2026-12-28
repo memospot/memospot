@@ -3,9 +3,10 @@
 //! restorable, unsupported-schema, or corrupt, so the backup
 //! manager can surface entries the delivered listing hides.
 
+use super::compress;
 use super::restore;
 use super::{
-    BackupError, DIST_DIR_NAME, MANIFEST_FILE_NAME, PAIRED_BACKUP_SCHEMA_VERSION,
+    BackupError, DIST_ARCHIVE_NAME, MANIFEST_FILE_NAME, PAIRED_BACKUP_SCHEMA_VERSION,
     PairedBackupManifest, io_error, paired_dir,
 };
 use std::path::{Path, PathBuf};
@@ -38,10 +39,11 @@ pub(crate) struct PairedEntry {
     pub from_version: Option<String>,
     pub to_version: Option<String>,
     pub mode: Option<String>,
-    /// Sum of recorded artifact sizes (binary + database +
-    /// dist tree) for restorable entries; `None` when no
-    /// manifest was readable (the manager layer derives a
-    /// directory size for display instead).
+    /// Sum of recorded stored artifact sizes (compressed
+    /// binary + database + dist archives) for restorable
+    /// entries; `None` when no supported manifest is available
+    /// (the manager layer derives a directory size for display
+    /// instead).
     pub total_size: Option<u64>,
     pub binary_present: bool,
     pub database_present: Option<bool>,
@@ -101,7 +103,7 @@ fn classify_paired_entry(dir_name: String, dir: PathBuf) -> PairedEntry {
         Ok(text) => text,
         Err(error) => return corrupt(io_error(&manifest_path, &error).to_string()),
     };
-    // Probe the schema first, leniently: a newer-schema
+    // Probe the schema first, leniently: an unsupported-schema
     // manifest whose shape changed (fields renamed, removed,
     // or retyped) still lists as unrestorable, degrading any
     // unavailable metadata to the directory name / empty.
@@ -167,7 +169,7 @@ fn classify_paired_entry(dir_name: String, dir: PathBuf) -> PairedEntry {
         }
     };
     let present = |file_name: &str| {
-        restore::artifact_path(&dir, file_name)
+        restore::artifact_path(&dir, &compress::stored_file_name(file_name))
             .map(|path| path.is_file())
             .unwrap_or(false)
     };
@@ -179,22 +181,22 @@ fn classify_paired_entry(dir_name: String, dir: PathBuf) -> PairedEntry {
     let dist_present = manifest
         .dist
         .as_ref()
-        .map(|_| dir.join(DIST_DIR_NAME).is_dir());
+        .map(|_| dir.join(DIST_ARCHIVE_NAME).is_file());
     let total_size = manifest
         .binary
-        .size
+        .stored_size
         .saturating_add(
             manifest
                 .database
                 .as_ref()
-                .map(|database| database.size)
+                .map(|database| database.stored_size)
                 .unwrap_or(0),
         )
         .saturating_add(
             manifest
                 .dist
                 .as_ref()
-                .map(|dist| dist.total_size)
+                .map(|dist| dist.stored_size)
                 .unwrap_or(0),
         );
     PairedEntry {

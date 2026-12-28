@@ -38,6 +38,70 @@ async fn database_only_backup_keeps_the_pre_migration_zip_format() {
 }
 
 #[tokio::test]
+async fn compressible_artifacts_are_stored_smaller_than_their_sources() {
+    // GIVEN highly compressible binary and dist contents (the
+    // tiny fixtures would not beat zip overhead)
+    let layout = layout(true, true).await;
+    let binary_bytes = vec![b'a'; 256 * 1024];
+    std::fs::write(&layout.binary_path, &binary_bytes).expect("binary fixture");
+    let dist_bytes = vec![b'x'; 64 * 1024];
+    std::fs::write(
+        layout.working_dir.join("dist").join("index.html"),
+        &dist_bytes,
+    )
+    .expect("index fixture");
+
+    // WHEN a paired backup is created THEN the binary and dist
+    // archives store far fewer bytes than the artifacts they
+    // hold, each as a zstd zip entry
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    assert_eq!(manifest.binary.size, binary_bytes.len() as u64);
+    assert!(
+        manifest.binary.stored_size < manifest.binary.size,
+        "binary archive {} bytes must beat {} source bytes",
+        manifest.binary.stored_size,
+        manifest.binary.size
+    );
+    let dist = manifest.dist.clone().expect("dist recorded");
+    assert!(
+        dist.stored_size < dist.total_size,
+        "dist archive {} bytes must beat {} source bytes",
+        dist.stored_size,
+        dist.total_size
+    );
+    let backup_dir = layout.backup_dir(&manifest);
+    let binary_archive = ZipFileReader::new(backup_dir.join("memos.zst.zip"))
+        .await
+        .expect("open binary archive");
+    assert_eq!(binary_archive.file().entries().len(), 1);
+    assert_eq!(
+        binary_archive.file().entries()[0].compression(),
+        async_zip::Compression::Zstd
+    );
+    let dist_archive = ZipFileReader::new(backup_dir.join("dist.zst.zip"))
+        .await
+        .expect("open dist archive");
+    assert!(
+        dist_archive
+            .file()
+            .entries()
+            .iter()
+            .filter(|entry| !entry.dir().unwrap_or(false))
+            .all(|entry| entry.compression() == async_zip::Compression::Zstd),
+        "every dist file entry is zstd-compressed"
+    );
+
+    // AND the compressed pair still verifies clean (restore of
+    // the exact captured bytes is covered by the round-trip test)
+    assert_eq!(
+        verify_paired_backup(&backup_dir).await.expect("verify"),
+        manifest
+    );
+}
+
+#[tokio::test]
 async fn backup_directory_failure_is_a_typed_error_not_a_panic() {
     // GIVEN a backups path under a regular file, so directory
     // preparation cannot succeed

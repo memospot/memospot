@@ -128,8 +128,13 @@ pub(super) async fn create_backup_at(
     .expect("create paired backup")
 }
 
-pub(super) fn backup_db_bytes(fx: &Fixture, manifest: &PairedBackupManifest) -> Vec<u8> {
-    let dir = fx.backups_dir().join("paired").join(&manifest.backup_id);
-    let database = manifest.database.as_ref().expect("database record");
-    std::fs::read(dir.join(&database.file_name)).expect("backup db")
+/// The paired backup's recorded decompressed database hash:
+/// the restored database must hash to exactly this.
+pub(super) fn backup_db_sha256(manifest: &PairedBackupManifest) -> String {
+    manifest
+        .database
+        .as_ref()
+        .expect("database record")
+        .sha256
+        .clone()
 }

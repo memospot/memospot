@@ -12,7 +12,7 @@ async fn paired_backup_round_trips_binary_database_and_dist() {
         .await
         .expect("paired backup");
     let db_bytes_before = std::fs::read(&layout.database_path).expect("db readable");
-    assert_eq!(manifest.schema_version, 1);
+    assert_eq!(manifest.schema_version, 2);
     assert!(manifest.backup_id.starts_with("paired-"));
     assert!(manifest.backup_id.contains("-0.25.0-0.26.0-"));
     assert_eq!(manifest.binary_origin, BinaryOrigin::Override);
@@ -35,10 +35,40 @@ async fn paired_backup_round_trips_binary_database_and_dist() {
         manifest.source_dist_path,
         Some(std::path::absolute(layout.working_dir.join("dist")).expect("absolute"))
     );
+    // THEN every artifact is stored as a compressed archive, no
+    // raw copies remain, and each record's stored size is the
+    // archive's size on disk while sha256/size stay decompressed
+    let backup_dir = layout.backup_dir(&manifest);
+    let stored = |name: &str| backup_dir.join(name);
+    assert!(stored("memos.zst.zip").is_file());
+    assert!(stored("memos_prod.db.zst.zip").is_file());
+    assert!(stored("dist.zst.zip").is_file());
+    assert!(!stored("memos").exists());
+    assert!(!stored("memos_prod.db").exists());
+    assert!(!stored("dist").exists());
+    assert_eq!(
+        manifest.binary.stored_size,
+        std::fs::metadata(stored("memos.zst.zip"))
+            .expect("binary archive")
+            .len()
+    );
+    assert_eq!(
+        database.stored_size,
+        std::fs::metadata(stored("memos_prod.db.zst.zip"))
+            .expect("db archive")
+            .len()
+    );
+    assert_eq!(
+        dist.stored_size,
+        std::fs::metadata(stored("dist.zst.zip"))
+            .expect("dist archive")
+            .len()
+    );
+    assert_eq!(manifest.binary.size, BINARY_BYTES.len() as u64);
+    assert_eq!(database.size, db_bytes_before.len() as u64);
 
     // THEN listing shows the one restorable backup and verification
     // recomputes every hash clean
-    let backup_dir = layout.backup_dir(&manifest);
     let listings = list_paired_backups(&layout.backups_dir).expect("list");
     assert_eq!(listings.len(), 1);
     assert_eq!(listings[0].backup_id, manifest.backup_id);
@@ -92,6 +122,10 @@ async fn paired_backup_round_trips_binary_database_and_dist() {
         APP_JS
     );
     assert!(!destination.override_dist_path.join("stale.txt").exists());
+    assert!(
+        destination.override_dist_path.join("empty-dir").is_dir(),
+        "empty dist directories survive the compressed round trip"
+    );
     assert_eq!(
         verify_paired_backup(&backup_dir)
             .await

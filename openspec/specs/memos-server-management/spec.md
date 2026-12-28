@@ -600,6 +600,13 @@ Selecting a prerelease, installing an older version than the running one, adopti
 
 The system SHALL present paired backups and pre-migration database backups in one newest-first list, including entries that cannot be restored, and SHALL verify an individual backup on request without stopping the server.
 
+#### Scenario: Paired backups are stored compressed
+
+- **WHEN** a paired backup is created by any path (update, manual creation, or restore safety capture)
+- **THEN** its binary, database, and dist artifacts are stored compressed on disk with no uncompressed copies beside the manifest
+- **AND** its listed size is the stored compressed size
+- **AND** verification and restore reproduce the exact captured bytes
+
 #### Scenario: Paired backups list with their detail
 
 - **WHEN** the user opens the backup manager

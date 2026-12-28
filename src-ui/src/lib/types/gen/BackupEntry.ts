@@ -12,8 +12,9 @@ export type BackupEntry = { id: string, kind: BackupKind,
  */
 createdLabel: string, fromVersion: string | null, toVersion: string | null, mode: string | null, 
 /**
- * Sum of recorded artifact sizes, or the total directory
- * size when no manifest was readable.
+ * Sum of recorded stored artifact sizes (compressed for
+ * paired backups), or the total directory size when no
+ * supported manifest is available.
  */
 totalSize: bigint | null, binaryPresent: boolean, databasePresent: boolean | null, distPresent: boolean | null, restorable: boolean, unrestorableReason: string | null, 
 /**

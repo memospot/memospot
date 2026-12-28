@@ -87,7 +87,7 @@ async fn manual_rollback_refuses_an_unverifiable_pair_before_stopping() {
     state.set_server_recovery_required(false);
     let backups_dir = backups_dir_for(&state, &state.runtime_snapshot().paths.memospot_data);
     let listings = list_paired_backups(&backups_dir).expect("listings");
-    let backup_db = listings[0].dir.join("memos_prod.db");
+    let backup_db = listings[0].dir.join("memos_prod.db.zst.zip");
     let mut corrupted = tokio::fs::read(&backup_db).await.expect("backup db");
     corrupted.push(0xFF);
     tokio::fs::write(&backup_db, &corrupted)
