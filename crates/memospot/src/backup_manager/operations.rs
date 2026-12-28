@@ -345,12 +345,18 @@ async fn funnel_to_safety<R: tauri::Runtime>(
     safety: &PairedBackupManifest,
     reason: String,
 ) {
+    // The journal target is the bound binary, not the override:
+    // until the safety restore lands, the server that could be
+    // running (and that crash recovery must find) is the one
+    // the failed restore spawned from the bound snapshot. The
+    // override field still covers the post-restore spawn.
     let safety_journal = rolling_back_journal(
         safety,
         &ctx.backups_dir,
         &ctx.paths,
         ctx.bound.memos.port.unwrap_or_default(),
         ctx.version.clone(),
+        ctx.bound.paths.memos_bin.clone(),
     );
     let rewrite_error = match write_journal(&ctx.paths, &safety_journal).await {
         Ok(()) => None,

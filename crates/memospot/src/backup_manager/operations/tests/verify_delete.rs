@@ -109,6 +109,7 @@ async fn delete_refuses_journal_referenced_and_recovery_backups() {
         &paths,
         5230,
         None,
+        paths.active_binary.clone(),
     );
     journal.safety_backup_id = Some(safety.backup_id.clone());
     crate::server_updater::journal::write_journal(&paths, &journal)

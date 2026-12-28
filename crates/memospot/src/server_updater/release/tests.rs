@@ -500,3 +500,38 @@ fn recorded_binary_version_matches_its_release_tag() {
         VersionRelation::Current
     );
 }
+
+#[test]
+fn bundled_relation_claims_drift_only_when_both_versions_are_known() {
+    // GIVEN current and bundled versions, either side optionally missing
+    // WHEN the bundled relation is computed THEN known pairs compare
+    // like version_relation (bundled as candidate, so Newer means the
+    // bundle is ahead of what is running) AND any missing or
+    // unparsable side stays Unknown, because drift must never be
+    // claimed from one known version
+    assert_eq!(
+        bundled_relation(Some("26.11.3"), Some("26.12.0")),
+        VersionRelation::Newer
+    );
+    assert_eq!(
+        bundled_relation(Some("26.12.0"), Some("26.11.3")),
+        VersionRelation::Older
+    );
+    assert_eq!(
+        bundled_relation(Some("26.12.0"), Some("v26.12.0+meta")),
+        VersionRelation::Current
+    );
+    assert_eq!(
+        bundled_relation(None, Some("26.12.0")),
+        VersionRelation::Unknown
+    );
+    assert_eq!(
+        bundled_relation(Some("26.11.3"), None),
+        VersionRelation::Unknown
+    );
+    assert_eq!(bundled_relation(None, None), VersionRelation::Unknown);
+    assert_eq!(
+        bundled_relation(Some("nightly"), Some("26.12.0")),
+        VersionRelation::Unknown
+    );
+}

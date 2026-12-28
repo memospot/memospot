@@ -79,6 +79,7 @@ async fn safety_fallback_fixture(
         &paths,
         5230,
         Some("26.11.3".to_string()),
+        paths.active_binary.clone(),
     );
     journal.safety_backup_id = Some(safety.backup_id.clone());
     journal.database_file = db_path_of(&state);

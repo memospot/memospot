@@ -215,6 +215,16 @@ export async function startServerUpdaterInstall(
     });
 }
 
+export async function adoptBundledServer(
+    expectedCurrentVersion: string | null,
+    expectedBundledVersion: string | null
+): Promise<void> {
+    await invoke("adopt_bundled_server", {
+        expectedCurrentVersion: expectedCurrentVersion,
+        expectedBundledVersion: expectedBundledVersion
+    });
+}
+
 export async function confirmServerUpdaterUnverified(): Promise<void> {
     await invoke("confirm_server_updater_unverified");
 }

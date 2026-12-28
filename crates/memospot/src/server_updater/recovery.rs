@@ -2,7 +2,7 @@
 //!
 //! The recovery proof sequence is the security core: a restore
 //! may only run on a stopped proof — a record recovery clear
-//! other than `NoRecord`, a scan-found override process
+//! other than `NoRecord`, a scan-found target process
 //! terminated by verified identity, or an empty scan plus no
 //! responder on the journal's bound port. `NoRecord` alone never
 //! proves anything (spawn precedes PID-save), and a corrupt
@@ -15,8 +15,8 @@ pub(crate) use crate::whole_server::stop::journal_stopped_proof;
 
 use super::commit::{OperationPorts, check_blockers};
 use super::journal::{
-    Journal, JournalRead, delete_journal, read_journal, rolling_back_journal, updater_paths,
-    write_journal,
+    Journal, JournalPhase, JournalRead, delete_journal, read_journal, rolling_back_journal,
+    updater_paths, write_journal,
 };
 use super::session::{OperationKind, OperationPhase, ServerUpdaterSession};
 use crate::paired_backup::{
@@ -58,20 +58,6 @@ fn check_drift(
     paths: &super::journal::UpdaterPaths,
     recorded_db: &Path,
 ) -> Result<(), String> {
-    let (resolved_db, resolved_bin, _) = crate::whole_server::resolve_config_paths(
-        state,
-        config_snapshot,
-        ports_is_debug,
-        app_version,
-    )
-    .map_err(|error| format!("current configuration cannot be resolved: {error}"))?;
-    if !same_path(&resolved_db, recorded_db) {
-        return Err(format!(
-            "database path drift: current {} differs from the recorded {}",
-            resolved_db.display(),
-            recorded_db.display()
-        ));
-    }
     let binary_path_set = !config_snapshot
         .memos
         .binary_path
@@ -79,7 +65,63 @@ fn check_drift(
         .map(str::trim)
         .unwrap_or_default()
         .is_empty();
-    if binary_path_set && !same_path(&resolved_bin, &paths.active_binary) {
+    let (resolved_db, resolved_bin) = match crate::whole_server::resolve_config_paths_typed(
+        state,
+        config_snapshot,
+        ports_is_debug,
+        app_version,
+    ) {
+        Ok((resolved_db, resolved_bin, _)) => (resolved_db, Some(resolved_bin)),
+        Err(error @ crate::startup::ResolveRuntimeError::MemosBinaryNotFound)
+            if !binary_path_set =>
+        {
+            // Only the missing-binary failure takes the fallback:
+            // after a crashed adopt the override is gone and the
+            // bundled candidate may be too, yet restoring the
+            // backup recreates the override and resolution
+            // succeeds again. Every other resolution failure
+            // (unwritable database, invalid data directory, …)
+            // keeps refusing as a resolution error below, never
+            // as a phantom path drift.
+            let effective =
+                crate::server_restart::effective_snapshot(config_snapshot, ports_is_debug);
+            match crate::startup::resolved_database_file(
+                &effective.memos,
+                &state.runtime_snapshot().paths.memospot_data,
+            ) {
+                Ok(db) if same_path(&db, recorded_db) => {
+                    return Ok(());
+                }
+                Ok(db) => {
+                    return Err(format!(
+                        "database path drift: current {} differs from the recorded {}",
+                        db.display(),
+                        recorded_db.display()
+                    ));
+                }
+                Err(fallback_error) => {
+                    return Err(format!(
+                        "current configuration cannot be resolved: {error}; \
+                         database resolution also failed: {fallback_error}"
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            return Err(format!("current configuration cannot be resolved: {error}"));
+        }
+    };
+    if !same_path(&resolved_db, recorded_db) {
+        return Err(format!(
+            "database path drift: current {} differs from the recorded {}",
+            resolved_db.display(),
+            recorded_db.display()
+        ));
+    }
+    if binary_path_set
+        && let Some(resolved_bin) = &resolved_bin
+        && !same_path(resolved_bin, &paths.active_binary)
+    {
         return Err(format!(
             "configured binary path {} shadows the restored override {}",
             resolved_bin.display(),
@@ -241,9 +283,24 @@ async fn recover_present_journal<R: tauri::Runtime>(
     retry_config: &Config,
     journal: &Journal,
 ) {
+    let mut proof_binaries = vec![journal.override_binary.clone()];
+    // The journal target joins the scan only when the operation
+    // could actually have spawned it: the durable phase is past
+    // `backed_up` (the marker precedes every spawn) and the
+    // override is no longer executable (an adopt removal already
+    // happened; for installs the target is the override itself
+    // and dedupes above). Scanning the target in the
+    // pre-removal window could terminate an unrelated system
+    // Memos process at the bundled-search path.
+    if journal.target_binary_path != journal.override_binary
+        && journal.phase != JournalPhase::BackedUp
+        && !crate::user_path::is_executable_file(&journal.override_binary)
+    {
+        proof_binaries.push(journal.target_binary_path.clone());
+    }
     let proof = match journal_stopped_proof(
         state,
-        &journal.override_binary,
+        &proof_binaries,
         Some(journal.port),
         &retry_config.memos,
     )
@@ -311,6 +368,7 @@ async fn recover_present_journal<R: tauri::Runtime>(
         paths,
         journal.port,
         journal.from_version.clone(),
+        paths.active_binary.clone(),
     );
     rolling.backup_id = backup_id.clone();
     rolling.safety_backup_id = if backup_id == journal.backup_id {
@@ -426,18 +484,81 @@ async fn recover_latest_backup<R: tauri::Runtime>(
     data_dir: &Path,
     retry_config: &Config,
 ) {
-    let fallback_port = state.runtime_snapshot().memos.port;
-    let proof = match journal_stopped_proof(
-        state,
-        &paths.active_binary,
-        fallback_port,
-        &retry_config.memos,
-    )
-    .await
+    let bound = state.runtime_snapshot();
+    let fallback_port = bound.memos.port;
+    // Classification reads the BOUND snapshot, never the saved
+    // config: config saves do not rebind, so a custom binary
+    // path cleared in Settings must not reclassify the binary
+    // this run actually bound.
+    let bound_bin = bound.paths.memos_bin.clone();
+    let mut proof_binaries = vec![paths.active_binary.clone()];
+    // The bundled candidate joins the scan only in the
+    // fallback-bound case: startup resolution failed and bound
+    // the snapshot to the active path adopt removed (managed
+    // bound target, no explicit binary path in the bound
+    // snapshot, override not executable). Adding it still
+    // requires current resolution to land on the bundled tier
+    // below; scanning a search result in any other state could
+    // terminate an unrelated system Memos process this
+    // operation never spawned.
+    let fallback_bound = bound_bin == paths.active_binary
+        && !crate::user_path::is_executable_file(&paths.active_binary)
+        && bound
+            .memos
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+        && bound.active_server.target.is_managed();
+    // The bound binary joins the scan only when it is the
+    // bundled tier on a managed bound target: an explicitly
+    // configured binary is never scanned here, because no
+    // updater operation could have spawned it and the drift
+    // gate below refuses it anyway — terminating it first would
+    // kill a process this recovery then declines to restore over.
+    let bound_origin = crate::startup::binary_origin(
+        &bound_bin,
+        bound.memos.binary_path.as_deref(),
+        &bound.paths.memospot_data,
+    );
+    if bound_bin != paths.active_binary
+        && bound_origin == crate::paired_backup::BinaryOrigin::Bundled
+        && bound.active_server.target.is_managed()
     {
-        Ok(proof) => proof,
-        Err(detail) => return fail(session, detail),
-    };
+        proof_binaries.push(bound_bin.clone());
+    }
+    // In the fallback case the candidate to scan is the binary
+    // the saved configuration resolves to NOW: startup failed
+    // for some reason at launch (the snapshot fell back to the
+    // active path), and whatever the bundled tier resolves to
+    // at recovery time is what the crashed adopt spawned. When
+    // resolution still fails, no candidate is added: the drift
+    // gate below refuses from the typed error without scanning
+    // search results it cannot tie to this operation.
+    if fallback_bound
+        && let Ok((_, resolved_bin, _)) = crate::whole_server::resolve_config_paths_typed(
+            state,
+            retry_config,
+            ports.whole.is_debug,
+            &app.package_info().version.to_string(),
+        )
+        && crate::startup::binary_origin(
+            &resolved_bin,
+            retry_config.memos.binary_path.as_deref(),
+            &bound.paths.memospot_data,
+        ) == crate::paired_backup::BinaryOrigin::Bundled
+        && !proof_binaries.contains(&resolved_bin)
+    {
+        proof_binaries.push(resolved_bin);
+    }
+    let proof =
+        match journal_stopped_proof(state, &proof_binaries, fallback_port, &retry_config.memos)
+            .await
+        {
+            Ok(proof) => proof,
+            Err(detail) => return fail(session, detail),
+        };
 
     let backups_dir = backups_dir_for(state, data_dir);
     let listings = match list_paired_backups(&backups_dir) {
@@ -496,6 +617,7 @@ async fn recover_latest_backup<R: tauri::Runtime>(
         paths,
         fallback_port.unwrap_or_default(),
         current_version,
+        paths.active_binary.clone(),
     );
     journal.backup_id = latest
         .dir
@@ -612,6 +734,7 @@ pub(crate) async fn run_manual_rollback<R: tauri::Runtime>(
         &paths,
         bound.memos.port.unwrap_or_default(),
         current_version,
+        paths.active_binary.clone(),
     );
     journal.backup_id = backup_dir
         .file_name()

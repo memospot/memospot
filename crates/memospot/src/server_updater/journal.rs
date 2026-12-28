@@ -17,7 +17,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
-pub(crate) const JOURNAL_SCHEMA_VERSION: u32 = 1;
+/// Schema 2 added `target_binary_path`. The server updater is
+/// unreleased, so no compatibility shim earns its keep: a
+/// schema-1 journal from a dogfood build parses as corrupt and
+/// recovery falls back to the latest paired backup.
+pub(crate) const JOURNAL_SCHEMA_VERSION: u32 = 2;
 const JOURNAL_FILE_NAME: &str = "journal.json";
 const ACTIVE_RECORD_FILE_NAME: &str = "active.json";
 const ROOT_DIR_NAME: &str = "server-updater";
@@ -83,6 +87,12 @@ pub(crate) enum JournalPhase {
 pub(crate) enum ActiveOrigin {
     Install,
     PairedRollback,
+    /// A bundled adopt removed the override tree; recorded on
+    /// the adopt journal for diagnostics (recovery restores the
+    /// paired backup regardless of origin). Rollback rewrites
+    /// the origin to `PairedRollback` when it restores the
+    /// previous pair into the override tree.
+    Adopt,
 }
 
 /// The install journal (`journal.json`): everything crash
@@ -102,6 +112,13 @@ pub(crate) struct Journal {
     pub database_file: PathBuf,
     pub override_binary: PathBuf,
     pub override_dist: PathBuf,
+    /// The binary the operation spawns after the mutation. For an
+    /// install this is the override binary itself; for a bundled
+    /// adopt it is the resolved bundled binary outside `active/`.
+    /// Crash recovery scans this path alongside `override_binary`
+    /// when proving the target server stopped, so a surviving
+    /// adopted server is never invisible to the proof.
+    pub target_binary_path: PathBuf,
     pub target_tag: String,
     pub target_binary_sha256: String,
     pub backup_binary_sha256: String,
@@ -281,9 +298,11 @@ pub(crate) fn read_journal_sync(paths: &UpdaterPaths) -> JournalRead {
     }
 }
 
-/// Synchronous SHA-256 of the override binary for startup
-/// classification: `Ok(None)` when the file is absent.
-pub(crate) fn hash_override_sync(path: &Path) -> Result<Option<String>, JournalError> {
+/// Synchronous SHA-256 of a server binary file: `Ok(None)` when
+/// the file is absent. Startup classification hashes the
+/// override binary with it; adopt preflight hashes the bundled
+/// candidate.
+pub(crate) fn hash_binary_sync(path: &Path) -> Result<Option<String>, JournalError> {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -325,7 +344,7 @@ pub(crate) fn startup_outcome(paths: &UpdaterPaths) -> StartupJournalOutcome {
     match read_journal_sync(paths) {
         JournalRead::Missing => StartupJournalOutcome::None,
         JournalRead::Corrupt { .. } => StartupJournalOutcome::RecoveryRequired,
-        JournalRead::Present(journal) => match hash_override_sync(&paths.active_binary) {
+        JournalRead::Present(journal) => match hash_binary_sync(&paths.active_binary) {
             Ok(override_hash) if auto_clear_eligible(&journal, override_hash.as_deref()) => {
                 StartupJournalOutcome::AutoClear(journal)
             }
@@ -355,6 +374,36 @@ pub(crate) async fn sweep_staging(paths: &UpdaterPaths) -> usize {
     removed
 }
 
+/// Directory-name prefix of the aside copy an adopt removal
+/// renames `active/` to before deleting it (see
+/// `commit::swap::remove_override_tree`). The startup sweep
+/// matches on the same constant so the two can never drift.
+pub(crate) const ADOPT_ASIDE_PREFIX: &str = ".active.old-";
+
+/// Remove every stranded adopt aside tree (`.active.old-<uuid>`).
+/// The adopt removal renames `active/` aside and deletes the
+/// copy best-effort; a delete that fails (locked files) would
+/// otherwise waste disk forever under the updater root. Only
+/// ever called after single-instance arbitration, when no other
+/// instance can hold an in-flight removal.
+pub(crate) async fn sweep_adopt_asides(paths: &UpdaterPaths) -> usize {
+    let Ok(mut entries) = tokio::fs::read_dir(&paths.root).await else {
+        return 0;
+    };
+    let mut removed = 0;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(ADOPT_ASIDE_PREFIX)
+            && tokio::fs::remove_dir_all(entry.path()).await.is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// The `rolling_back` journal binding one paired backup for a
 /// restore: shared by the latest-backup retry, manual rollback,
 /// and manager restores so every caller records the identical
@@ -366,6 +415,7 @@ pub(crate) fn rolling_back_journal(
     paths: &UpdaterPaths,
     port: u16,
     from_version: Option<String>,
+    target_binary_path: PathBuf,
 ) -> Journal {
     Journal {
         schema_version: JOURNAL_SCHEMA_VERSION,
@@ -376,6 +426,7 @@ pub(crate) fn rolling_back_journal(
         database_file: manifest.source_db_path.clone(),
         override_binary: paths.active_binary.clone(),
         override_dist: paths.active_dist.clone(),
+        target_binary_path,
         target_tag: manifest.from_version.clone().unwrap_or_default(),
         target_binary_sha256: manifest.binary.sha256.clone(),
         backup_binary_sha256: manifest.binary.sha256.clone(),

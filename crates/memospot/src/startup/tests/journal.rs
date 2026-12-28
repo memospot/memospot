@@ -4,7 +4,7 @@ use super::super::*;
 use super::support::{blocked_ports, config_with_port, fixture, inputs, stub_ports};
 use crate::paired_backup::BinarySource;
 use crate::server_updater::journal::{
-    ActiveOrigin, Journal, JournalPhase, hash_override_sync, updater_paths,
+    ActiveOrigin, Journal, JournalPhase, hash_binary_sync, updater_paths,
 };
 
 fn resolved_db_path(fixture: &super::support::Fixture) -> PathBuf {
@@ -47,6 +47,7 @@ fn sample_journal(
         database_file: resolved_db_path(fixture),
         override_binary: paths.active_binary.clone(),
         override_dist: paths.active_dist,
+        target_binary_path: paths.active_binary,
         target_tag: "26.12.0".to_string(),
         target_binary_sha256: target_sha.to_string(),
         backup_binary_sha256: backup_sha.to_string(),
@@ -138,7 +139,7 @@ fn backed_up_journal_auto_clears_only_pre_swap() {
     let paths = updater_paths(&fixture_b.memospot_data);
     std::fs::create_dir_all(&paths.active_dir).expect("active dir");
     std::fs::write(&paths.active_binary, b"backup-bytes").expect("override binary");
-    let backup_sha = hash_override_sync(&paths.active_binary)
+    let backup_sha = hash_binary_sync(&paths.active_binary)
         .expect("hash")
         .expect("present");
     write_journal(

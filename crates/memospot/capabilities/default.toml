@@ -62,6 +62,7 @@ permissions = [
     "allow-list-server-updater-releases",
     "allow-resolve-server-updater-asset",
     "allow-start-server-updater-install",
+    "allow-adopt-bundled-server",
     "allow-confirm-server-updater-unverified",
     "allow-cancel-server-updater-install",
     "allow-rollback-server-updater",

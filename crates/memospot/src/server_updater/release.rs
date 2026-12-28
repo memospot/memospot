@@ -451,6 +451,17 @@ pub fn version_relation(current: &str, candidate: &str) -> VersionRelation {
     }
 }
 
+/// Relation of the bundled candidate to the currently bound
+/// version (`Newer` means the bundle is ahead of what is running).
+/// Either side missing or unparsable stays `Unknown`: drift is
+/// only ever claimed from two known versions.
+pub fn bundled_relation(current: Option<&str>, bundled: Option<&str>) -> VersionRelation {
+    match (current, bundled) {
+        (Some(current), Some(bundled)) => version_relation(current, bundled),
+        _ => VersionRelation::Unknown,
+    }
+}
+
 /// Find the release checksum asset: sha256 sums files first
 /// (case-insensitive substring, covering `*_SHA256SUMS.txt`),
 /// then checksum files (`checksums.txt`). Deterministic:

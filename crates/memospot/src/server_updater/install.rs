@@ -2,20 +2,30 @@
 //! (stop → backup → journal → swap → rebind → start → gate)
 //! with the rollback funnel on any commit failure. The running
 //! server is never stopped before the staged asset is verified.
+//!
+//! The commit funnel itself is shared with bundled adopt
+//! ([`super::adopt`]): one ordering owns every safety invariant
+//! (database-drift gate, blocker rechecks, durable journal
+//! phases, cancel boundaries, journal port rewrite, success
+//! tail) and the caller supplies only the mutation — swap the
+//! staged files into the override tree, or remove the override
+//! tree so resolution falls through to the bundled binary.
 
 #[cfg(test)]
 mod tests;
 
 use super::commit::{
-    OperationPorts, check_blockers, critical_session, fail_session, rollback_funnel,
-    swap_staged,
+    OperationPorts, bound_override_executable, check_blockers, critical_session, fail_session,
+    remove_override_tree, rollback_funnel, swap_staged,
 };
 use super::download::{PrepareError, prepare_staged};
 use super::journal::{
     ActiveOrigin, ActiveRecord, Journal, JournalPhase, delete_journal, updater_paths,
     write_active_record, write_journal,
 };
-use super::release::{ReleaseSource, find_checksum_asset, resolve_assets};
+use super::release::{
+    ReleaseSource, VersionRelation, bundled_relation, find_checksum_asset, resolve_assets,
+};
 use super::session::{OperationKind, ServerUpdaterSession};
 use crate::runtime_config::AppState;
 use crate::whole_server::{
@@ -34,6 +44,30 @@ pub(crate) struct InstallRequest {
     pub asset_name: String,
     pub asset_size: u64,
     pub glob_override: Option<String>,
+}
+
+/// The bundled binary an adopt commits to: resolved and hashed
+/// by the adopt preflight before anything stops.
+pub(crate) struct AdoptTarget {
+    pub bundled_path: std::path::PathBuf,
+    pub bundled_tag: String,
+    pub bundled_sha256: String,
+    /// The bound current version the user confirmed, rechecked
+    /// at the funnel boundary before anything stops.
+    pub expected_current_version: Option<String>,
+}
+
+/// The mutation the shared commit funnel applies after the
+/// durable `swapped` journal marker. Everything else — backup,
+/// journal, rebind, gate, rollback — is identical by construction.
+pub(crate) enum CommitMutation<'a> {
+    Install {
+        request: &'a InstallRequest,
+        staged: &'a super::download::StagedInstall,
+    },
+    Adopt {
+        target: &'a AdoptTarget,
+    },
 }
 
 /// Run one install under the caller's already-claimed operation
@@ -129,13 +163,15 @@ pub(crate) async fn run_install<R: tauri::Runtime>(
     // From here the funnel owns every exit: staging is consumed
     // by the swap or deleted on rollback. Terminal session state
     // is recorded by the funnel itself.
-    let _ = Box::pin(commit_install(
+    let _ = Box::pin(commit_mutation(
         app,
         state,
         session,
         ports,
-        &request,
-        &staged,
+        CommitMutation::Install {
+            request: &request,
+            staged: &staged,
+        },
         &install_start_config,
         &install_start_runtime,
         &baseline_config,
@@ -144,14 +180,16 @@ pub(crate) async fn run_install<R: tauri::Runtime>(
     let _ = tokio::fs::remove_dir_all(&staged.staging_dir).await;
 }
 
+// Why: every parameter is operation state the shared funnel
+// genuinely needs; bundling them into a struct would widen the
+// seam without hiding complexity.
 #[allow(clippy::too_many_arguments)]
-async fn commit_install<R: tauri::Runtime>(
+pub(crate) async fn commit_mutation<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     session: &ServerUpdaterSession,
     ports: &OperationPorts<R>,
-    request: &InstallRequest,
-    staged: &super::download::StagedInstall,
+    mutation: CommitMutation<'_>,
     install_start_config: &Config,
     install_start_runtime: &crate::runtime_config::RuntimeContext,
     baseline_config: &Config,
@@ -159,6 +197,14 @@ async fn commit_install<R: tauri::Runtime>(
     let paths = updater_paths(&install_start_runtime.paths.memospot_data);
     let backups_dir = backups_dir_for(state, &install_start_runtime.paths.memospot_data);
     let (from_version, _) = current_version(state, &paths).await;
+    let target_tag = match &mutation {
+        CommitMutation::Install { request, .. } => request.tag.clone(),
+        CommitMutation::Adopt { target } => target.bundled_tag.clone(),
+    };
+    let journal_noun = match &mutation {
+        CommitMutation::Install { .. } => "install",
+        CommitMutation::Adopt { .. } => "adopt",
+    };
 
     // Funnel rollback for any post-backup commit failure. The
     // journal is threaded through so the funnel, not the caller,
@@ -224,6 +270,38 @@ async fn commit_install<R: tauri::Runtime>(
     if cancel_requested(state, session) {
         session.cancelled();
         return Err(());
+    }
+
+    // Adopt precondition recheck at the funnel boundary: the
+    // bound binary must still be the executable override. Without
+    // it, a bundled-origin adopt would back up the bundled binary
+    // and any rollback would materialize that copy into the
+    // override tree, shadowing every future bundled update.
+    if let CommitMutation::Adopt { target } = &mutation {
+        if !bound_override_executable(state, &paths) {
+            fail_session(
+                session,
+                "adopt requires an installed override as the bound server; \
+                 the bound server is not the installed override",
+            );
+            return Err(());
+        }
+        // The confirmed current version is rechecked at the
+        // funnel boundary: a version that vanished or became
+        // unparsable since preflight must not reach the backup
+        // with a presence-only gate ahead of it.
+        let (now_current, _) = current_version(state, &paths).await;
+        let versions_known =
+            bundled_relation(now_current.as_deref(), Some(target.bundled_tag.as_str()))
+                != VersionRelation::Unknown;
+        if !versions_known || now_current.as_ref() != target.expected_current_version.as_ref() {
+            fail_session(
+                session,
+                "the current version changed since you reviewed it; \
+                 review the versions again before adopting",
+            );
+            return Err(());
+        }
     }
 
     // Stop with proof. A still-unverifiable checkpoint aborts
@@ -298,7 +376,7 @@ async fn commit_install<R: tauri::Runtime>(
         install_start_runtime,
         &backups_dir,
         from_version.clone(),
-        Some(request.tag.clone()),
+        Some(target_tag.clone()),
     )
     .await
     {
@@ -335,24 +413,47 @@ async fn commit_install<R: tauri::Runtime>(
     };
     session.log(format!("paired backup {}", manifest.backup_id));
 
-    journal = Some(Journal {
-        schema_version: super::journal::JOURNAL_SCHEMA_VERSION,
-        phase: JournalPhase::BackedUp,
-        backup_id: manifest.backup_id.clone(),
-        safety_backup_id: None,
-        backups_dir: backups_dir.clone(),
-        database_file: install_start_runtime.paths.memos_db_file.clone(),
-        override_binary: paths.active_binary.clone(),
-        override_dist: paths.active_dist.clone(),
-        target_tag: request.tag.clone(),
-        target_binary_sha256: staged.binary_sha256.clone(),
-        backup_binary_sha256: manifest.binary.sha256.clone(),
-        port: install_start_runtime.memos.port.unwrap_or_default(),
-        source_repo: request.source.slug(),
-        asset_name: staged.asset_name.clone(),
-        binary_source: manifest.binary_source.clone(),
-        origin: ActiveOrigin::Install,
-        from_version: manifest.from_version.clone(),
+    journal = Some(match &mutation {
+        CommitMutation::Install { request, staged } => Journal {
+            schema_version: super::journal::JOURNAL_SCHEMA_VERSION,
+            phase: JournalPhase::BackedUp,
+            backup_id: manifest.backup_id.clone(),
+            safety_backup_id: None,
+            backups_dir: backups_dir.clone(),
+            database_file: install_start_runtime.paths.memos_db_file.clone(),
+            override_binary: paths.active_binary.clone(),
+            override_dist: paths.active_dist.clone(),
+            target_binary_path: paths.active_binary.clone(),
+            target_tag: request.tag.clone(),
+            target_binary_sha256: staged.binary_sha256.clone(),
+            backup_binary_sha256: manifest.binary.sha256.clone(),
+            port: install_start_runtime.memos.port.unwrap_or_default(),
+            source_repo: request.source.slug(),
+            asset_name: staged.asset_name.clone(),
+            binary_source: manifest.binary_source.clone(),
+            origin: ActiveOrigin::Install,
+            from_version: manifest.from_version.clone(),
+        },
+        CommitMutation::Adopt { target } => Journal {
+            schema_version: super::journal::JOURNAL_SCHEMA_VERSION,
+            phase: JournalPhase::BackedUp,
+            backup_id: manifest.backup_id.clone(),
+            safety_backup_id: None,
+            backups_dir: backups_dir.clone(),
+            database_file: install_start_runtime.paths.memos_db_file.clone(),
+            override_binary: paths.active_binary.clone(),
+            override_dist: paths.active_dist.clone(),
+            target_binary_path: target.bundled_path.clone(),
+            target_tag: target.bundled_tag.clone(),
+            target_binary_sha256: target.bundled_sha256.clone(),
+            backup_binary_sha256: manifest.binary.sha256.clone(),
+            port: install_start_runtime.memos.port.unwrap_or_default(),
+            source_repo: String::new(),
+            asset_name: String::new(),
+            binary_source: crate::paired_backup::BinarySource::default(),
+            origin: ActiveOrigin::Adopt,
+            from_version: manifest.from_version.clone(),
+        },
     });
     if let Err(error) = write_journal(&paths, journal.as_ref().expect("journal built")).await {
         match restart_old_snapshot(
@@ -369,7 +470,7 @@ async fn commit_install<R: tauri::Runtime>(
             Ok(_) => fail_session(
                 session,
                 format!(
-                    "could not write the install journal ({error}); the paired backup \
+                    "could not write the {journal_noun} journal ({error}); the paired backup \
                      {} was retained and the previous server state was restored",
                     manifest.backup_id
                 ),
@@ -378,7 +479,7 @@ async fn commit_install<R: tauri::Runtime>(
                 state,
                 session,
                 format!(
-                    "could not write the install journal ({error}); \
+                    "could not write the {journal_noun} journal ({error}); \
                      restarting the previous server failed: {restart_error}"
                 ),
                 false,
@@ -437,7 +538,7 @@ async fn commit_install<R: tauri::Runtime>(
                 let _ = delete_journal(&paths).await;
                 fail_session(
                     session,
-                    format!("could not write the install journal ({error})"),
+                    format!("could not write the {journal_noun} journal ({error})"),
                 );
             }
             // Marker write failed, so the on-disk journal is
@@ -446,7 +547,7 @@ async fn commit_install<R: tauri::Runtime>(
                 state,
                 session,
                 format!(
-                    "could not write the install journal ({error}); \
+                    "could not write the {journal_noun} journal ({error}); \
                      restarting the previous server failed: {restart_error}"
                 ),
                 false,
@@ -456,28 +557,41 @@ async fn commit_install<R: tauri::Runtime>(
     }
 
     session.set_phase(super::session::OperationPhase::Swapping);
-    if let Err(error) = swap_staged(&paths, staged).await {
-        rollback_funnel(
-            app,
-            state,
-            session,
-            ports,
-            journal.clone(),
-            install_start_config,
-            format!("swap failed: {error}"),
-        )
-        .await;
-        return Err(());
-    }
-    let record = ActiveRecord {
-        tag: request.tag.clone(),
-        source_repo: request.source.slug(),
-        asset_name: staged.asset_name.clone(),
-        binary_sha256: staged.binary_sha256.clone(),
-        installed_at: jiff::Timestamp::now().to_string(),
-        origin: ActiveOrigin::Install,
+    let mutation_result: Result<(), String> = match &mutation {
+        CommitMutation::Install { request, staged } => {
+            match swap_staged(&paths, staged).await {
+                Ok(()) => {
+                    let record = ActiveRecord {
+                        tag: request.tag.clone(),
+                        source_repo: request.source.slug(),
+                        asset_name: staged.asset_name.clone(),
+                        binary_sha256: staged.binary_sha256.clone(),
+                        installed_at: jiff::Timestamp::now().to_string(),
+                        origin: ActiveOrigin::Install,
+                    };
+                    write_active_record(&paths, &record).await.map_err(|error| {
+                        format!("could not write the active install record: {error}")
+                    })
+                }
+                Err(error) => Err(format!("swap failed: {error}")),
+            }
+        }
+        CommitMutation::Adopt { .. } => {
+            // Rechecked immediately before the tree is removed: an
+            // override deleted or made unusable mid-flight must
+            // route into rollback, never a silent no-op removal.
+            if !bound_override_executable(state, &paths) {
+                Err("the installed override changed during adopt; the previous \
+                     server pair will be restored"
+                    .to_string())
+            } else {
+                remove_override_tree(&paths).await.map_err(|error| {
+                    format!("could not remove the installed override: {error}")
+                })
+            }
+        }
     };
-    if let Err(error) = write_active_record(&paths, &record).await {
+    if let Err(detail) = mutation_result {
         rollback_funnel(
             app,
             state,
@@ -485,7 +599,7 @@ async fn commit_install<R: tauri::Runtime>(
             ports,
             journal.clone(),
             install_start_config,
-            format!("could not write the active install record: {error}"),
+            detail,
         )
         .await;
         return Err(());
@@ -525,6 +639,56 @@ async fn commit_install<R: tauri::Runtime>(
         }
     };
 
+    // The rebound bundled binary must be the candidate the
+    // adopt preflight hashed and the journal names as its
+    // target; a divergent resolution would make crash recovery
+    // scan a path that never spawned.
+    if let CommitMutation::Adopt { target } = &mutation
+        && !crate::startup::same_path(&runtime.paths.memos_bin, &target.bundled_path)
+    {
+        rollback_funnel(
+            app,
+            state,
+            session,
+            ports,
+            journal.clone(),
+            install_start_config,
+            format!(
+                "resolved bundled binary {} differs from the verified \
+                 candidate {}; the previous pair will be restored",
+                runtime.paths.memos_bin.display(),
+                target.bundled_path.display()
+            ),
+        )
+        .await;
+        return Err(());
+    }
+
+    // A bundled tag in the non-embedded range must still resolve
+    // a dist at the rebound runtime, not only at the preflight
+    // hypothetical: a saved working-directory change since
+    // preflight can leave the database gate green with no dist.
+    if let CommitMutation::Adopt { target } = &mutation
+        && super::adopt::bundled_tag_needs_dist(&target.bundled_tag)
+        && crate::managed_server::effective_dist_dir(&runtime).is_none()
+    {
+        rollback_funnel(
+            app,
+            state,
+            session,
+            ports,
+            journal.clone(),
+            install_start_config,
+            format!(
+                "bundled Memos {} has no frontend dist folder at the \
+                 rebound working directory; the previous pair will be restored",
+                target.bundled_tag
+            ),
+        )
+        .await;
+        return Err(());
+    }
+
     // The journal's bound port is truthful before spawn.
     if let Some(current) = journal.as_mut() {
         current.port = runtime.memos.port.unwrap_or_default();
@@ -554,7 +718,7 @@ async fn commit_install<R: tauri::Runtime>(
         &ports.whole,
         &runtime,
         baseline_config,
-        Some(&request.tag),
+        Some(target_tag.as_str()),
         true,
         (LegPhase::Starting, LegPhase::HealthChecking),
     )
@@ -600,7 +764,7 @@ async fn commit_install<R: tauri::Runtime>(
             state,
             session,
             format!(
-                "the new Memos server is healthy but the install journal could not \
+                "the new Memos server is healthy but the {journal_noun} journal could not \
                  be deleted ({error}); recovery is required"
             ),
             true,
@@ -611,7 +775,7 @@ async fn commit_install<R: tauri::Runtime>(
     absorb_probed_baseline(state, ports.whole.is_debug, install_start_config, &runtime).await;
     crate::server_restart::reconcile_windows(app, &state.runtime_snapshot()).await;
     session.log(format!(
-        "Memos server updated to {reported} (backup {})",
+        "Memos server now serving {reported} (backup {})",
         manifest.backup_id
     ));
     session.succeed(Some(reported), Some(manifest.backup_id.clone()));

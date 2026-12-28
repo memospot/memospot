@@ -275,6 +275,48 @@ The system SHALL let the user install a selected Memos server release from the b
 - **THEN** install is unavailable and the screen states the reason
 - **AND** the running server is untouched
 
+### Requirement: Bundled Version Drift Indication
+
+The updater screen SHALL show the bundled Memos version and a truthful relation statement for the bound server version. A relation SHALL be claimed only when both versions are known and the bound target is managed; other-source versions SHALL NOT be attributed to the bound binary. Bound-version retention across Memospot updates follows runtime-configuration resolution.
+
+#### Scenario: Bundled version is shown
+
+- **WHEN** the updater screen opens on a build made with a downloaded bundled binary
+- **THEN** the bundled version is shown alongside the bound version and its origin
+- **AND** on a build made without a downloaded bundled binary the bundled version is shown as unknown, never as an invented version
+
+#### Scenario: Override behind the bundle
+
+- **WHEN** the bound override version is older than the bundled version
+- **THEN** the screen states that a newer Memos is bundled and that the installed override was kept
+
+#### Scenario: Override ahead of the bundle
+
+- **WHEN** the bound override version is newer than the bundled version
+- **THEN** the screen states that a newer Memos is running than the bundled one and that the installed override was kept
+
+#### Scenario: Override equal to the bundle
+
+- **WHEN** the bound override version equals the bundled version
+- **THEN** the screen states that the installed override matches the bundled version
+
+#### Scenario: Custom binary path drift
+
+- **WHEN** a custom binary path is configured and its running version is known
+- **THEN** the screen states how the custom binary version relates to the bundled version and that the custom binary path was kept
+- **AND** install and adopt remain unavailable with the reason stated (see Built-in Server Update Installation and Adopt the Bundled Server)
+
+#### Scenario: Bundled build diverging from the bound binary
+
+- **WHEN** the bundled search resolved a binary whose reported version differs from the bundled version in this release
+- **THEN** the screen states that the running binary differs from the bundled version, without attributing a custom install
+
+#### Scenario: Unknown version claims no drift
+
+- **WHEN** the bound version or the bundled version is unknown, or the bound target is remote or invalid
+- **THEN** no relation between the versions is stated
+- **AND** a leftover override record or a broken override's record SHALL NOT be presented as the bound version (see Built-in Server Update Installation)
+
 ### Requirement: Release Sources and Asset Matching
 
 The system SHALL offer the Memospot builds and upstream Memos release sources plus a custom GitHub repository, validate custom source input inline, and resolve the download asset by glob against the selected release's assets. Auto resolution SHALL walk ordered preset patterns and never select a build above the host CPU tier.
@@ -346,7 +388,7 @@ Every committed update SHALL first capture a paired backup of the current databa
 
 ### Requirement: Hot-Swap Progress and Phase-Aware Cancel
 
-The updater screen SHALL show operation progress (phase and download counters) while an install runs. Cancelling SHALL take effect at phase boundaries: before the commit point the old server stays untouched, and after it the previous pair is restored.
+The updater screen SHALL show operation progress (phase and download counters) while an install or adopt runs. Cancelling SHALL take effect at phase boundaries: before the commit point the old server stays untouched, and after it the previous pair is restored.
 
 #### Scenario: Progress is visible during download
 
@@ -369,6 +411,17 @@ The updater screen SHALL show operation progress (phase and download counters) w
 - **THEN** shutdown signals the session first, the commit completes or rolls back under the operation lock without waiting out a readiness budget, and exit then finishes
 - **AND** the next launch either serves the previous version or requires recovery with the journal retained (see Journal Crash Recovery)
 
+#### Scenario: Cancel during an adopt after the removal restores the previous pair
+
+- **WHEN** the user cancels an adopt while the bundled server starts or is health-checked
+- **THEN** the previous pair is restored and serving when the operation ends
+
+#### Scenario: Quitting during an adopt
+
+- **WHEN** the user quits the app during an adopt
+- **THEN** shutdown signals the session first and the adopt completes or rolls back under the operation lock
+- **AND** the next launch either serves the bundled version, serves the restored previous version, or requires recovery with the journal retained (see Journal Crash Recovery)
+
 ### Requirement: Automatic Rollback on Failed Health Check
 
 When the new server fails its readiness check after the swap, the system SHALL automatically restore the paired backup and serve the previous version again, reporting that data written after the backup was taken may be lost.
@@ -386,7 +439,7 @@ When the new server fails its readiness check after the swap, the system SHALL a
 
 ### Requirement: Manual Rollback with Data-Loss Warning
 
-The system SHALL let the user roll back to the latest paired backup only after an explicit data-loss confirmation, restoring that exact pair. There is no revert-to-bundled action.
+The system SHALL let the user roll back to the latest paired backup only after an explicit data-loss confirmation, restoring that exact pair.
 
 #### Scenario: Confirmed rollback restores the pair
 
@@ -404,6 +457,67 @@ The system SHALL let the user roll back to the latest paired backup only after a
 - **WHEN** rollback is requested with a remote target, a custom binary path, a newer backup than the confirmed one, or a drifted database path
 - **THEN** rollback refuses before stopping anything and names both paths on drift where applicable
 
+### Requirement: Adopt the Bundled Server
+
+The system SHALL let a user with an executable installed override adopt the bundled Memos version in place, without downloading, under the same commit safety as Built-in Server Update Installation: paired backup first, durable journal, readiness and version gate, and previous-pair restore on post-removal failure with possible post-backup data loss stated. Confirmations follow Prerelease and Downgrade Confirmation.
+
+#### Scenario: Adopt a bundled version ahead of the override
+
+- **WHEN** the user confirms adopting a bundled version newer than the installed override
+- **THEN** the managed server is replaced by the bundled version without restarting Memospot
+- **AND** a paired backup spanning the previous version to the bundled version exists
+- **AND** the override tree is gone, so later bundled updates are no longer shadowed
+- **AND** main windows reconnect to the new server (see webview-integration)
+
+#### Scenario: Adopt a bundled version equal to the override
+
+- **WHEN** the user confirms adopting while the override already matches the bundled version
+- **THEN** the bundled server serves the same version afterwards and the redundant override tree is gone
+
+#### Scenario: Adopt in demo mode
+
+- **WHEN** the user confirms adopting while demo mode is on
+- **THEN** the confirmation states that the demo database will be recreated
+- **AND** the server afterwards serves demo data on the bundled version, with the paired backup taken as usual
+
+#### Scenario: Adopt with no server running
+
+- **WHEN** the user confirms adopting while no managed server is running
+- **THEN** the stopped pair is backed up, the override is removed, and the bundled server is serving when the operation ends
+
+#### Scenario: Adopt refused when either version is unknown
+
+- **WHEN** the current version or the bundled version is unknown
+- **THEN** adopt refuses with the reason stated and the override and database stay untouched
+
+#### Scenario: Adopt refused for a non-override bound server
+
+- **WHEN** the bound binary is the bundled binary, a custom binary path binary, or a broken override that already falls through to the bundled binary
+- **THEN** adopt is unavailable and the running server is untouched
+- **AND** the broken-override warning remains the only cleanup indication (see Built-in Server Update Installation)
+
+#### Scenario: Adopt refused with a stated reason
+
+- **WHEN** a remote server is configured, a custom binary path is set, recovery is required, another server operation is running, or the resolved bundled binary cannot be found or executed
+- **THEN** adopt refuses before stopping anything and states the reason
+
+#### Scenario: Changed versions refuse a stale confirmation
+
+- **WHEN** the current or bundled version differs from the versions the user confirmed
+- **THEN** adopt refuses asking for the versions to be reviewed again, before anything stops
+
+#### Scenario: Failed adopt restores the previous pair
+
+- **WHEN** the bundled server never becomes ready or reports a mismatched version after the override was removed
+- **THEN** the previous binary, database, and dist are restored and serving
+- **AND** the outcome reports the rollback and the possible loss of post-backup data
+
+#### Scenario: Healthy adopt with an undeletable journal needs recovery
+
+- **WHEN** the bundled server passes its gate but the install journal cannot be deleted
+- **THEN** the operation ends in the recovery-required state with the journal retained
+- **AND** the next launch requires recovery instead of silently discarding the adopted writes
+
 ### Requirement: Journal Crash Recovery
 
 An install journal SHALL record each commit phase durably before the mutation it guards. After a crash mid-commit, startup SHALL NOT spawn an unconfirmed binary or loop a fatal dialog; instead the updater screen SHALL offer recovery that restores the paired backup.
@@ -419,10 +533,16 @@ An install journal SHALL record each commit phase durably before the mutation it
 - **THEN** the next launch starts no server and shows recovery-required instead of a fatal dialog
 - **AND** completing the recovery retry restores the previous pair and serves it
 
+#### Scenario: Crash after an adopt removed the override recovers the previous pair
+
+- **WHEN** the app is killed after an adopt removed the override tree but before the operation committed
+- **THEN** the next launch starts no server and shows recovery-required instead of falling through to an unconfirmed bundled start against the unproven database
+- **AND** completing the recovery retry restores the pre-adopt pair into the override tree and serves it
+
 #### Scenario: Operations stay refused until recovery completes
 
 - **WHEN** recovery is required
-- **THEN** install, manual rollback, hot restart (see Hot Restart of the Managed Server), backup creation, backup restore, and backup deletion are refused with the reason stated
+- **THEN** install, adopt, manual rollback, hot restart (see Hot Restart of the Managed Server), backup creation, backup restore, and backup deletion are refused with the reason stated
 - **AND** backup listing and per-entry verification remain available
 - **AND** only the recovery retry proceeds among server-mutating operations
 
@@ -444,7 +564,7 @@ An install journal SHALL record each commit phase durably before the mutation it
 
 ### Requirement: Prerelease and Downgrade Confirmation
 
-Selecting a prerelease, installing an older version than the running one, or jumping across a major/minor boundary SHALL require explicit user confirmation before the install starts.
+Selecting a prerelease, installing an older version than the running one, adopting a bundled prerelease or an older bundled version, or jumping across a major/minor boundary in either operation SHALL require explicit user confirmation before the operation starts. An adopt downgrade confirmation SHALL state that the database may have been migrated forward by the newer override.
 
 #### Scenario: Prerelease selection asks first
 
@@ -460,6 +580,21 @@ Selecting a prerelease, installing an older version than the running one, or jum
 
 - **WHEN** the selected release crosses a major/minor boundary from the running version
 - **THEN** a confirmation naming both versions is required before anything downloads
+
+#### Scenario: Adopting an older bundled version asks first
+
+- **WHEN** the user adopts a bundled version older than the running override version
+- **THEN** a downgrade confirmation naming both versions and the possible forward-migrated database is required before anything stops
+
+#### Scenario: Adopting a prerelease bundled version asks first
+
+- **WHEN** the user adopts a bundled version that is a prerelease
+- **THEN** a confirmation naming the bundled tag is required before anything stops
+
+#### Scenario: Adopting across a major/minor boundary asks first
+
+- **WHEN** the bundled version crosses a major/minor boundary from the running override version
+- **THEN** a confirmation naming both versions is required before anything stops
 
 ### Requirement: Backup Manager Listing and Verification
 

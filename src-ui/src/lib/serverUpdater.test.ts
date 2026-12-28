@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
+    bundledDrift,
     compareVersionTags,
     formatBytes,
     formatElapsed,
     isActivePhase,
     isMajorMinorJump,
+    isPrereleaseTag,
     mergeSessionState,
     parseVersionTag,
     progressPercent,
@@ -124,5 +126,122 @@ describe("compareVersionTags and relationFor", () => {
         expect(relationFor("26.11.3", "v26.11.3")).toBe("current");
         expect(relationFor(null, "26.11.3")).toBeNull();
         expect(relationFor("nightly", "26.11.3")).toBeNull();
+    });
+});
+
+describe("bundledDrift", () => {
+    it("names the drift sentence for every origin and relation cell", () => {
+        // GIVEN each binary origin crossed with each known relation
+        // WHEN the drift kind is picked THEN override and explicit
+        // cells name behind/ahead/equal, bundled-origin divergence
+        // names the running-binary drift, and bundled-current has
+        // no statement because nothing custom is running
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "newer"
+            })
+        ).toBe("overrideBehind");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "older"
+            })
+        ).toBe("overrideAhead");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "current"
+            })
+        ).toBe("overrideEqual");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "newer"
+            })
+        ).toBe("explicitBehind");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "older"
+            })
+        ).toBe("explicitAhead");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "current"
+            })
+        ).toBe("explicitEqual");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "newer"
+            })
+        ).toBe("bundledRunningOlder");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "older"
+            })
+        ).toBe("bundledRunningNewer");
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "current"
+            })
+        ).toBeNull();
+    });
+
+    it("claims no drift for remote targets or unknown relations", () => {
+        // GIVEN a remote bound target, or an unknown relation from
+        // a missing/unparsable version on either side
+        // WHEN the drift kind is picked THEN no statement is made,
+        // because there is no bound local version to compare
+        expect(
+            bundledDrift({
+                targetKind: "remote",
+                binaryOrigin: "override",
+                bundledRelation: "newer"
+            })
+        ).toBeNull();
+        expect(
+            bundledDrift({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "unknown"
+            })
+        ).toBeNull();
+        expect(
+            bundledDrift({
+                targetKind: "invalidBinary",
+                binaryOrigin: "explicit",
+                bundledRelation: "older"
+            })
+        ).toBeNull();
+    });
+});
+
+describe("isPrereleaseTag", () => {
+    it("flags prerelease suffixes but not build metadata or releases", () => {
+        // GIVEN dev/rc tags, build-metadata tags, plain releases,
+        // and an unparsable label
+        // WHEN classified THEN only the prerelease suffixes flag,
+        // so adopt asks the prerelease confirmation exactly for
+        // bundled prerelease tags
+        expect(isPrereleaseTag("26.12.20-dev.3f0390d")).toBe(true);
+        expect(isPrereleaseTag("26.12.0-rc.1")).toBe(true);
+        expect(isPrereleaseTag("v0.32.0-beta.1")).toBe(true);
+        expect(isPrereleaseTag("26.12.0")).toBe(false);
+        expect(isPrereleaseTag("26.12.0+meta")).toBe(false);
+        expect(isPrereleaseTag("nightly")).toBe(false);
     });
 });

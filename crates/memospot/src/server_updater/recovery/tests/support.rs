@@ -84,6 +84,7 @@ pub(super) async fn swapped_fixture(
         database_file: db_path,
         override_binary: paths.active_binary.clone(),
         override_dist: paths.active_dist.clone(),
+        target_binary_path: paths.active_binary.clone(),
         target_tag: "26.12.0".to_string(),
         target_binary_sha256: "a".repeat(64),
         backup_binary_sha256: manifest.binary.sha256.clone(),

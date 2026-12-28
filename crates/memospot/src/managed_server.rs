@@ -613,6 +613,14 @@ fn get_cwd(runtime: &RuntimeContext) -> PathBuf {
     effective_dist_dir(runtime).unwrap_or_else(|| runtime.paths.memospot_data.clone())
 }
 
+/// First and last Memos versions whose frontend is not embedded
+/// and must be found as a `dist` folder in the working
+/// directory (see [`get_cwd`]). The bundled adopt preflight
+/// refuses a tag in this range when no dist resolves instead of
+/// adopting onto a frontend-less server.
+pub(crate) const NON_EMBEDDED_DIST_FIRST: semver::Version = semver::Version::new(0, 18, 2);
+pub(crate) const NON_EMBEDDED_DIST_LAST: semver::Version = semver::Version::new(0, 21, 0);
+
 /// The directory whose `dist` tree the spawn working directory
 /// serves, when any candidate carries one.
 ///

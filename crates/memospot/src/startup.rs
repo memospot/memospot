@@ -562,6 +562,18 @@ pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// The Memos version bundled with this Memospot build, baked per
+/// artifact at build time from `server-dist/MEMOS_VERSION.txt` by
+/// the workspace build internals. `None` on
+/// builds made without a downloaded bundled binary (lint/test dummies,
+/// custom local builds): callers must report the bundled version as
+/// unknown rather than invent one.
+pub(crate) const BUNDLED_MEMOS_VERSION: Option<&str> =
+    match option_env!("MEMOSPOT_BUNDLED_MEMOS_VERSION") {
+        Some(tag) if !tag.is_empty() => Some(tag),
+        _ => None,
+    };
+
 /// The tier a resolved binary came from: an explicitly configured
 /// `binary_path` wins, then the server-updater override, then the
 /// bundled search.
@@ -662,7 +674,10 @@ fn resolve_target_and_binary(
             if crate::user_path::is_executable_file(&override_binary) {
                 Ok((override_binary, server_target))
             } else {
-                Ok((find_memos(memospot_data, memospot_cwd)?, server_target))
+                Ok((
+                    find_bundled_memos(memospot_data, memospot_cwd)?,
+                    server_target,
+                ))
             }
         }
         MemosBinaryOutcome::Unusable(path) => Ok(invalid_binary_target(path, server_target)),
@@ -671,6 +686,27 @@ fn resolve_target_and_binary(
             server_target,
         )),
     }
+}
+
+/// Resolve only the database file for a Memos snapshot, without
+/// resolving any binary. Crash recovery's drift gate uses this
+/// when full runtime resolution fails solely because no binary
+/// is findable (an adopt removed the override and the bundled
+/// candidate is gone): restoring the paired backup recreates
+/// the override, after which full resolution succeeds again.
+pub(crate) fn resolved_database_file(
+    memos: &Memos,
+    memospot_data: &Path,
+) -> Result<PathBuf, ResolveRuntimeError> {
+    let user_paths = UserPaths::from_env(memospot_data.to_path_buf());
+    let memos_data = match user_paths.memos_data(memos.data.as_deref()) {
+        MemosDataOutcome::Default(path) | MemosDataOutcome::Resolved(path) => path,
+        MemosDataOutcome::Invalid(path) => {
+            return Err(ResolveRuntimeError::CustomMemosDataDirectory { path });
+        }
+    };
+    check_database_files_writable(memos, &memos_data)?;
+    Ok(database_file_path(memos, &memos_data))
 }
 
 /// The mode-named Memos database file under a data directory.
@@ -769,7 +805,7 @@ fn invalid_binary_target(
     }
 }
 
-/// Locate the Memos server binary in fallback locations.
+/// Locate the bundled-tier Memos server binary in fallback locations.
 ///
 /// Look for Memos server binary in the following order:
 /// 1. Development server-dist binary (debug builds only).
@@ -778,7 +814,12 @@ fn invalid_binary_target(
 /// 4. `%PROGRAMFILES%\Memospot` and `%PROGRAMDATA%\memos` (Windows).
 /// 5. /Applications/Memospot.app/Contents/MacOS (macOS).
 /// 6. /usr/bin, /usr/local/bin, ~/.local/bin (Linux).
-fn find_memos(
+///
+/// This is the bundled tier only: resolution reaches it when no explicit
+/// `binary_path` is configured and no executable override exists. The
+/// server updater's adopt preflight calls it directly while an override
+/// is still bound, to prove the bundled candidate before anything stops.
+pub(crate) fn find_bundled_memos(
     memospot_data: &Path,
     memospot_cwd: &Path,
 ) -> Result<PathBuf, ResolveRuntimeError> {

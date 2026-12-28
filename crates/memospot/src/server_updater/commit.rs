@@ -2,7 +2,8 @@
 //! GitHub-carrying port bundle, terminal session writes, and
 //! the post-journal rollback funnel wrapper. The shared
 //! whole-server legs themselves live in `crate::whole_server`;
-//! the staged swap leg stays here because it is install-only.
+//! the swap legs (staged install, bundled-adopt removal) stay
+//! here because they belong to the updater-owned commit funnel.
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ use crate::paired_backup::paired_backup_dir;
 use crate::runtime_config::AppState;
 use crate::whole_server::WholeServerPorts;
 use config::Config;
-pub(crate) use swap::swap_staged;
+pub(crate) use swap::{remove_override_tree, swap_staged};
 
 /// Host seams an updater operation owns: the GitHub system
 /// seam plus the shared whole-server ports.
@@ -49,6 +50,24 @@ impl std::fmt::Display for Blocker {
             }
         }
     }
+}
+
+/// Whether the currently bound binary is the executable
+/// server-updater override. Adopt's precondition: without it, a
+/// bundled-origin adopt would back up the bundled binary and any
+/// rollback would materialize that copy into the override tree,
+/// shadowing every future bundled update.
+pub(crate) fn bound_override_executable(
+    state: &AppState,
+    paths: &super::journal::UpdaterPaths,
+) -> bool {
+    let bound = state.runtime_snapshot();
+    crate::startup::binary_origin(
+        &bound.paths.memos_bin,
+        bound.memos.binary_path.as_deref(),
+        &bound.paths.memospot_data,
+    ) == crate::paired_backup::BinaryOrigin::Override
+        && crate::user_path::is_executable_file(&paths.active_binary)
 }
 
 /// Whole-swap blockers against the current configuration and the

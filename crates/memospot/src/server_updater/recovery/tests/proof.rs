@@ -16,7 +16,7 @@ async fn journal_proof_requires_scan_and_responder_evidence() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
@@ -30,7 +30,7 @@ async fn journal_proof_requires_scan_and_responder_evidence() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
@@ -42,7 +42,7 @@ async fn journal_proof_requires_scan_and_responder_evidence() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             None,
             &state.runtime_snapshot().memos
         )
@@ -64,7 +64,7 @@ async fn journal_proof_terminates_scan_hits_by_verified_identity() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
@@ -82,7 +82,7 @@ async fn journal_proof_terminates_scan_hits_by_verified_identity() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
@@ -107,7 +107,7 @@ async fn journal_proof_refuses_blocked_and_unverifiable_without_scan_hits() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
@@ -122,11 +122,41 @@ async fn journal_proof_refuses_blocked_and_unverifiable_without_scan_hits() {
     assert!(
         journal_stopped_proof(
             &state,
-            &override_path,
+            std::slice::from_ref(&override_path),
             Some(5230),
             &state.runtime_snapshot().memos
         )
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn journal_proof_scans_the_adopt_target_binary_besides_the_override() {
+    // GIVEN no PID record and an empty scan for the override
+    // path (the adopt already removed that tree), but a live
+    // process running the bundled target binary the adopt
+    // spawned before the crash
+    let dir = TempDir::new().expect("tempdir");
+    let override_path = dir.path().join("active/memos");
+    let target_path = dir.path().join("bundled/memos");
+    let (state, harness_) = proof_fixture(&dir, false, false).await;
+
+    // WHEN the proof scans both executables THEN the hit on the
+    // target binary is terminated by verified identity and the
+    // proof mints — scanning only the deleted override would
+    // have missed the surviving server entirely
+    harness_.script_scan_results(vec![vec![], vec![identity(888)]]);
+    harness_.script_termination_outcome(TerminationOutcome::Exited);
+    assert!(
+        journal_stopped_proof(
+            &state,
+            &[override_path, target_path],
+            Some(5230),
+            &state.runtime_snapshot().memos
+        )
+        .await
+        .is_ok()
+    );
+    assert_eq!(harness_.state.journal_count("terminate_pid:888"), 1);
 }

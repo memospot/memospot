@@ -371,6 +371,7 @@ pub fn run() {
             server_updater::commands::list_server_updater_releases,
             server_updater::commands::resolve_server_updater_asset,
             server_updater::commands::start_server_updater_install,
+            server_updater::commands::adopt_bundled_server,
             server_updater::commands::confirm_server_updater_unverified,
             server_updater::commands::cancel_server_updater_install,
             server_updater::commands::rollback_server_updater,
@@ -447,9 +448,9 @@ pub fn run() {
 
             // Deferred journal housekeeping, after single-instance
             // arbitration (setup runs only in the surviving
-            // instance): auto-clear deletion and the staging
-            // sweep never race a live session from a second
-            // instance's startup resolve.
+            // instance): auto-clear deletion and the staging and
+            // adopt-aside sweeps never race a live session from a
+            // second instance's startup resolve.
             {
                 let paths = crate::server_updater::updater_paths(&journal_data_dir);
                 let backups_dir = crate::whole_server::backups_dir_for(
@@ -466,6 +467,7 @@ pub fn run() {
                     // no journal, so the sweep is unconditional;
                     // only the auto-clear deletion is conditional.
                     crate::server_updater::journal::sweep_staging(&paths).await;
+                    crate::server_updater::journal::sweep_adopt_asides(&paths).await;
                     // Incomplete backup temporaries from a kill
                     // mid-creation likewise leave no journal. The
                     // managed start below writes its pre-migration

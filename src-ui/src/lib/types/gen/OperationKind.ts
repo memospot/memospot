@@ -3,4 +3,4 @@
 /**
  * Which whole-server operation the session currently runs.
  */
-export type OperationKind = "install" | "rollback" | "recover";
+export type OperationKind = "install" | "rollback" | "recover" | "adopt";

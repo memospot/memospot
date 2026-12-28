@@ -6,6 +6,7 @@
 //! session, shared commit/rollback legs, and the install and
 //! recovery orchestrators wired to commands.
 
+pub(crate) mod adopt;
 pub(crate) mod archive;
 pub(crate) mod commands;
 pub(crate) mod commit;
