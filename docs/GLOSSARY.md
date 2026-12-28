@@ -32,6 +32,14 @@ _Avoid_: backup browser, backup settings page
 The Memos server binary (and its sibling frontend tree, when the download carried one) installed under the Memospot data directory by the built-in updater. A usable override takes precedence over the bundled binary, so updates never modify the bundled files and survive app updates.
 _Avoid_: custom binary (reserved for the configured binary path), installed binary
 
+**Bundled version**:
+The Memos version bundled with the running Memospot release, recorded in the shipped build at build time. The bound server can drift ahead of or behind it while a server-updater override or a custom binary path is in use; showing the pair makes that drift visible without changing which binary runs.
+_Avoid_: shipped version (ambiguous with the Memospot version)
+
+**Adopting the bundled server**:
+Removing the server-updater override so the bundled binary serves again, guarded by the same paired backup, journal, and health gate as an install. It never happens silently on an app update: while an override is bound, an app update alone never replaces it with the bundled binary.
+_Avoid_: reverting, resetting to bundled
+
 **Install journal**:
 The durable record an update writes under the Memospot data directory before each commit step, naming the paired backup, the target version, and the recorded paths. A backup-manager restore writes one too, additionally naming its safety paired backup so crash recovery can fall back to it. After a crash it is the evidence startup needs to refuse serving an unconfirmed binary.
 _Avoid_: transaction log, update state file

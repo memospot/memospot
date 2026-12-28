@@ -116,6 +116,10 @@ pub(crate) async fn run_restore_database_body<R: tauri::Runtime>(
                 &ctx.paths,
                 ctx.bound.memos.port.unwrap_or_default(),
                 ctx.version.clone(),
+                // Database-only restore never swaps the binary:
+                // the spawned target is the bound binary, which
+                // may live outside the override tree.
+                ctx.bound.paths.memos_bin.clone(),
             );
             journal.database_file = ctx.op_db.clone();
             journal

@@ -109,6 +109,7 @@ pub(crate) async fn run_restore_paired_body<R: tauri::Runtime>(
                 &ctx.paths,
                 ctx.bound.memos.port.unwrap_or_default(),
                 ctx.version.clone(),
+                ctx.paths.active_binary.clone(),
             );
             journal.backup_id = target_id.clone();
             journal.safety_backup_id = Some(safety.backup_id.clone());

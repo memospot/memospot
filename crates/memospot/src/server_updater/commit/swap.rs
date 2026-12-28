@@ -1,5 +1,7 @@
-//! Swap leg for swap operations: move the staged binary and
-//! dist into the override tree via same-directory renames.
+//! Swap legs for swap operations: move the staged binary and
+//! dist into the override tree via same-directory renames, or
+//! remove the whole override tree when adopting the bundled
+//! server.
 
 use super::super::download::StagedInstall;
 use super::super::journal::UpdaterPaths;
@@ -28,6 +30,31 @@ fn swap_io(path: &Path, error: &std::io::Error) -> SwapError {
         path: path.to_path_buf(),
         error: error.to_string(),
     }
+}
+
+/// Remove the whole override tree for a bundled adopt: rename
+/// `active/` aside inside the updater root, then delete the
+/// aside copy best-effort. The rename is the mutation — after it,
+/// resolution falls through to the bundled search and no
+/// half-deleted tree is ever consulted. A crash between rename
+/// and delete lands in the durable journal's recovery-required
+/// flow, which restores the paired backup into a fresh `active/`.
+/// A stranded aside copy is invisible to resolution and wastes
+/// only disk space.
+pub(crate) async fn remove_override_tree(paths: &UpdaterPaths) -> Result<(), SwapError> {
+    if !paths.active_dir.exists() {
+        return Ok(());
+    }
+    let aside = paths.root.join(format!(
+        "{}{}",
+        super::super::journal::ADOPT_ASIDE_PREFIX,
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::rename(&paths.active_dir, &aside)
+        .await
+        .map_err(|error| swap_io(&paths.active_dir, &error))?;
+    let _ = tokio::fs::remove_dir_all(&aside).await;
+    Ok(())
 }
 
 /// Swap the staged binary (and dist) into the override tree:

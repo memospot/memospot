@@ -24,6 +24,11 @@ pub enum OperationKind {
     Install,
     Rollback,
     Recover,
+    /// Adopt the bundled server by removing the override tree.
+    /// Shares the install commit funnel; the kind stays distinct
+    /// so the initial phase is `Stopping` (not `Downloading`)
+    /// and cancellation is offered only where the funnel honors it.
+    Adopt,
 }
 
 /// Session phase, in funnel order plus terminal outcomes.
@@ -257,6 +262,7 @@ impl ServerUpdaterSession {
                 OperationKind::Install => OperationPhase::Downloading,
                 OperationKind::Rollback => OperationPhase::RollingBack,
                 OperationKind::Recover => OperationPhase::Recovering,
+                OperationKind::Adopt => OperationPhase::Stopping,
             },
             kind: Some(kind),
             ..SessionState::default()

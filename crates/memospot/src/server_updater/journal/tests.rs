@@ -12,6 +12,7 @@ fn sample_journal() -> Journal {
         database_file: PathBuf::from("/data/memos_prod.db"),
         override_binary: PathBuf::from("/data/server-updater/active/memos"),
         override_dist: PathBuf::from("/data/server-updater/active/dist"),
+        target_binary_path: PathBuf::from("/data/server-updater/active/memos"),
         target_tag: "26.12.0".to_string(),
         target_binary_sha256: "a".repeat(64),
         backup_binary_sha256: "b".repeat(64),
@@ -198,4 +199,31 @@ async fn sweep_staging_removes_stale_directories() {
     // WHEN swept THEN the staging root is empty
     assert_eq!(sweep_staging(&paths).await, 2);
     assert_eq!(sweep_staging(&paths).await, 0);
+}
+
+#[tokio::test]
+async fn sweep_adopt_asides_removes_only_stranded_aside_trees() {
+    // GIVEN a stranded adopt aside copy beside the live
+    // active tree and the journal file
+    let dir = TempDir::new().expect("tempdir");
+    let paths = updater_paths(dir.path());
+    let aside = paths.root.join(".active.old-1234abcd");
+    tokio::fs::create_dir_all(&aside).await.expect("aside dir");
+    tokio::fs::write(aside.join("memos"), b"old")
+        .await
+        .expect("aside file");
+    tokio::fs::create_dir_all(&paths.active_dir)
+        .await
+        .expect("active dir");
+    tokio::fs::write(paths.journal_file.clone(), b"{}")
+        .await
+        .expect("journal file");
+
+    // WHEN swept THEN only the aside copy is removed, so disk
+    // stranded by a failed best-effort delete never accumulates
+    // while live updater state stays untouched
+    assert_eq!(sweep_adopt_asides(&paths).await, 1);
+    assert!(!aside.exists());
+    assert!(paths.active_dir.exists());
+    assert!(paths.journal_file.exists());
 }

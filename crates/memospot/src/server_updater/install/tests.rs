@@ -63,7 +63,7 @@ async fn fixture(
     // Seed the override tier the way a previous install would.
     // Commit-leg resolutions must find a binary without relying
     // on a bundled sidecar existing on this machine (clean CI
-    // checkouts have none, and find_memos then fails outright).
+    // checkouts have none, and find_bundled_memos then fails outright).
     let paths = updater_paths(&data_dir);
     std::fs::create_dir_all(&paths.active_dir).expect("active dir");
     std::fs::write(&paths.active_binary, b"fake").expect("override binary");

@@ -53,6 +53,15 @@ pub struct CurrentServerInfo {
     pub broken_override: bool,
     pub binary_path_set: bool,
     pub demo_mode: bool,
+    /// The Memos version bundled with this Memospot build, baked
+    /// at build time; `None` on builds made without a downloaded
+    /// bundled binary.
+    pub bundled_version: Option<String>,
+    /// Relation of the bundled version to the bound version:
+    /// `Newer` = bundle ahead (user behind), `Older` = user ahead
+    /// of the bundle, `Unknown` unless both versions are known
+    /// and the bound target is managed.
+    pub bundled_relation: VersionRelation,
 }
 
 /// Persisted updater preferences for the selected source.

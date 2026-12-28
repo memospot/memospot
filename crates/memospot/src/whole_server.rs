@@ -168,17 +168,39 @@ pub enum VersionSource {
 
 /// Current Memos version: runtime-reported first, then the
 /// override install record, else unknown.
+///
+/// Both sources are provenance-gated to the bound binary: the
+/// runtime report belongs to the bound target only while it is
+/// managed, and the override record describes the bound binary
+/// only when the bound origin actually is the override on a
+/// managed target. An
+/// explicit-path or bundled-bound server with a stale record
+/// lying around (or a broken override whose record outlived the
+/// fallthrough to the bundled binary) must report unknown here
+/// rather than lend the dead override's tag to an unrelated tier.
 pub(crate) async fn current_version(
     state: &AppState,
     paths: &crate::server_updater::journal::UpdaterPaths,
 ) -> (Option<String>, VersionSource) {
+    let bound = state.runtime_snapshot();
     // The runtime-reported version belongs to the BOUND target:
     // after a remote→local saved switch it is the remote
     // server's version and must never label a local backup.
-    if state.runtime_snapshot().active_server.target.is_managed()
+    if bound.active_server.target.is_managed()
         && let Some(version) = state.server_status.version()
     {
         return (Some(version), VersionSource::Runtime);
+    }
+    let origin = binary_origin(
+        &bound.paths.memos_bin,
+        bound.memos.binary_path.as_deref(),
+        &bound.paths.memospot_data,
+    );
+    if origin != BinaryOrigin::Override
+        || !bound.active_server.target.is_managed()
+        || !crate::user_path::is_executable_file(&paths.active_binary)
+    {
+        return (None, VersionSource::Unknown);
     }
     match crate::server_updater::journal::read_active_record(paths).await {
         Some(record) if !record.tag.is_empty() => {
@@ -270,6 +292,21 @@ pub(crate) fn resolve_config_paths(
     is_debug: bool,
     app_version: &str,
 ) -> Result<(PathBuf, PathBuf, bool), String> {
+    resolve_config_paths_typed(state, config_snapshot, is_debug, app_version)
+        .map_err(|error| error.to_string())
+}
+
+/// Typed variant of [`resolve_config_paths`]: callers that must
+/// distinguish a missing binary from other resolution failures
+/// (recovery's database-only drift fallback) match on the
+/// [`crate::startup::ResolveRuntimeError`] variant instead of
+/// guessing from message text.
+pub(crate) fn resolve_config_paths_typed(
+    state: &AppState,
+    config_snapshot: &Config,
+    is_debug: bool,
+    app_version: &str,
+) -> Result<(PathBuf, PathBuf, bool), crate::startup::ResolveRuntimeError> {
     let bound = state.runtime_snapshot();
     let effective = crate::server_restart::effective_snapshot(config_snapshot, is_debug);
     let resolved = crate::startup::resolve_runtime(
@@ -278,8 +315,7 @@ pub(crate) fn resolve_config_paths(
         &bound.paths.memospot_cwd,
         app_version,
         is_debug,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     Ok((
         resolved.paths.memos_db_file.clone(),
         resolved.paths.memos_bin.clone(),

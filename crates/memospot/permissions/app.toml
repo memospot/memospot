@@ -98,6 +98,11 @@ description = "Enables the start_server_updater_install command."
 commands.allow = ["start_server_updater_install"]
 
 [[permission]]
+identifier = "allow-adopt-bundled-server"
+description = "Enables the adopt_bundled_server command."
+commands.allow = ["adopt_bundled_server"]
+
+[[permission]]
 identifier = "allow-confirm-server-updater-unverified"
 description = "Enables the confirm_server_updater_unverified command."
 commands.allow = ["confirm_server_updater_unverified"]

@@ -60,10 +60,17 @@ pub(crate) async fn stop_with_proof(
         // bound-port responder sequence as journal recovery
         // instead of accepting `from_recovery_outcome` wholesale.
         let paths = crate::server_updater::updater_paths(&bound.paths.memospot_data);
-        let proof =
-            journal_stopped_proof(state, &paths.active_binary, bound.memos.port, &bound.memos)
-                .await
-                .map_err(StopLegError::Critical)?;
+        // Only the override path is scanned here. The fallback
+        // snapshot shape that could justify also scanning a
+        // bundled-search candidate (bound to the active path
+        // with no explicit binary path) always carries a
+        // managed target, so it never reaches this non-managed
+        // branch; scanning a search result here could terminate
+        // an unrelated system Memos process no operation spawned.
+        let binaries = vec![paths.active_binary.clone()];
+        let proof = journal_stopped_proof(state, &binaries, bound.memos.port, &bound.memos)
+            .await
+            .map_err(StopLegError::Critical)?;
         return Ok((proof, proof.was_running()));
     }
 
@@ -104,14 +111,20 @@ pub(crate) async fn stop_with_proof(
 /// Record recovery, then a process scan by verified executable
 /// identity, then the bound-port responder check: a restore may
 /// only run on a stopped proof — a record recovery clear other
-/// than `NoRecord`, a scan-found override process terminated by
+/// than `NoRecord`, a scan-found target process terminated by
 /// verified identity, or an empty scan plus no responder on the
 /// journal's bound port. `NoRecord` alone never proves anything
 /// (spawn precedes PID-save), and a corrupt journal mints no
 /// proof from a guessed port.
+///
+/// `binaries` names every executable the crashed operation could
+/// have spawned (the override binary and, for a bundled adopt, the
+/// resolved bundled binary outside `active/`). Scanning only the
+/// override path would miss a surviving adopted server and could
+/// mint an absent proof while it still owns the database.
 pub(crate) async fn journal_stopped_proof(
     state: &AppState,
-    override_binary: &Path,
+    binaries: &[std::path::PathBuf],
     bound_port: Option<u16>,
     current_memos: &config::Memos,
 ) -> Result<StoppedProof, String> {
@@ -135,36 +148,39 @@ pub(crate) async fn journal_stopped_proof(
         return Ok(proof);
     }
 
-    // Scan fallback is narrow: a found override process may be
+    // Scan fallback is narrow: a found target process may be
     // terminated by verified identity under any non-accepted
     // outcome, but an EMPTY scan mints the absent proof only for
     // the NoRecord clear. Blocked, unmanaged-responder, and
     // unverifiable outcomes with no scan hit stay refused — a
     // hung server that answers no ping may still own the
-    // database, and absence of the override process does not
+    // database, and absence of the scanned processes does not
     // disprove it.
-    let Some(found) = state
-        .managed_memos_server
-        .scan_for_executable(override_binary)
-        .await
-    else {
-        return Err(
-            "processes could not be enumerated; recovery refused instead of guessing"
-                .to_string(),
-        );
-    };
+    let mut found: Vec<(crate::managed_server::ProcessIdentity, std::path::PathBuf)> =
+        Vec::new();
+    for binary in binaries {
+        let Some(scan) = state.managed_memos_server.scan_for_executable(binary).await else {
+            return Err(
+                "processes could not be enumerated; recovery refused instead of guessing"
+                    .to_string(),
+            );
+        };
+        found.extend(scan.into_iter().map(|identity| (identity, binary.clone())));
+    }
     if !found.is_empty() {
         let mut all_stopped = true;
-        for identity in found {
+        let mut unstopped_path: Option<&Path> = None;
+        for (identity, binary) in &found {
             let outcome = state
                 .managed_memos_server
-                .terminate_identity(identity, override_binary)
+                .terminate_identity(*identity, binary)
                 .await;
             if !matches!(
                 outcome,
                 TerminationOutcome::Exited | TerminationOutcome::NotRunning
             ) {
                 all_stopped = false;
+                unstopped_path = Some(binary);
             }
         }
         if all_stopped {
@@ -174,14 +190,16 @@ pub(crate) async fn journal_stopped_proof(
         }
         return Err(format!(
             "a Memos server running {} could not be stopped; recovery refused",
-            override_binary.display()
+            unstopped_path
+                .map(|path| path.display().to_string())
+                .unwrap_or_default()
         ));
     }
 
     if !matches!(outcome.clear_kind(), Some(RecoveryClearKind::NoRecord)) {
         return Err(format!(
             "the recorded Memos server could not be cleared (recovery: {outcome:?}) \
-             and no override process was found; recovery refused"
+             and no target process was found; recovery refused"
         ));
     }
 

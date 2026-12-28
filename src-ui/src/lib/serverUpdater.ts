@@ -1,3 +1,4 @@
+import type { CurrentServerInfo } from "./types/gen/CurrentServerInfo";
 import type { OperationPhase } from "./types/gen/OperationPhase";
 import type { SessionState } from "./types/gen/SessionState";
 
@@ -153,6 +154,70 @@ export function compareVersionTags(a: string, b: string): number | null {
     }
     if (leftPre.length === rightPre.length) return 0;
     return leftPre.length < rightPre.length ? -1 : 1;
+}
+
+/**
+ * Whether a tag carries a semver prerelease suffix (`26.12.20-dev.3f0390d`).
+ * Build metadata (`+meta`) is not a prerelease. Unparsable tags are not
+ * prereleases here: adopt already refuses unknown versions outright.
+ */
+export function isPrereleaseTag(tag: string): boolean {
+    if (parseVersionTag(tag) === null) {
+        return false;
+    }
+    const core =
+        tag
+            .trim()
+            .replace(/^v(?=\d)/, "")
+            .split("+")[0] ?? "";
+    const dash = core.indexOf("-");
+    return dash !== -1 && core.slice(dash + 1).length > 0;
+}
+
+/**
+ * The drift statement kind for the current-server card, or null
+ * when no truthful statement exists. The backend gates the
+ * relation itself (managed bound target, both versions known);
+ * this mapping only picks the sentence for the resolved cell.
+ * Bundled-origin drift is reachable when the bundled search
+ * resolved a system binary instead of the shipped sidecar.
+ */
+export type BundledDrift =
+    | "overrideBehind"
+    | "overrideAhead"
+    | "overrideEqual"
+    | "explicitBehind"
+    | "explicitAhead"
+    | "explicitEqual"
+    | "bundledRunningOlder"
+    | "bundledRunningNewer";
+
+export function bundledDrift(
+    info: Pick<CurrentServerInfo, "targetKind" | "binaryOrigin" | "bundledRelation">
+): BundledDrift | null {
+    if (info.targetKind !== "managed" || info.bundledRelation === "unknown") {
+        return null;
+    }
+    switch (info.binaryOrigin) {
+        case "override":
+            return info.bundledRelation === "newer"
+                ? "overrideBehind"
+                : info.bundledRelation === "older"
+                  ? "overrideAhead"
+                  : "overrideEqual";
+        case "explicit":
+            return info.bundledRelation === "newer"
+                ? "explicitBehind"
+                : info.bundledRelation === "older"
+                  ? "explicitAhead"
+                  : "explicitEqual";
+        case "bundled":
+            return info.bundledRelation === "newer"
+                ? "bundledRunningOlder"
+                : info.bundledRelation === "older"
+                  ? "bundledRunningNewer"
+                  : null;
+    }
 }
 
 /** Release relation recomputed locally so a version change mid-session cannot leave stale rows. */

@@ -5,16 +5,19 @@ import { onMount } from "svelte";
 import { Button } from "#lib/components/ui/button";
 import { m } from "#lib/i18n";
 import {
+    bundledDrift,
     formatBytes,
     formatElapsed,
     isActivePhase,
     isMajorMinorJump,
+    isPrereleaseTag,
     mergeSessionState,
     PHASE_ORDER,
     progressPercent,
     relationFor
 } from "#lib/serverUpdater";
 import {
+    adoptBundledServer,
     cancelServerUpdaterInstall,
     confirmServerUpdaterUnverified,
     getServerUpdaterState,
@@ -61,6 +64,18 @@ let now = $state(Date.now());
 const activeSession = $derived(session ?? updaterState?.activeOperation ?? null);
 const phase = $derived(activeSession?.phase ?? null);
 const busy = $derived(isActivePhase(phase));
+// Adopt never downloads, so its stepper omits the download steps
+// instead of showing them as permanently inactive pills.
+const phaseSteps = $derived(
+    activeSession?.kind === "adopt"
+        ? PHASE_ORDER.filter(
+              (step) =>
+                  step !== "downloading" &&
+                  step !== "awaitingConfirmation" &&
+                  step !== "extracting"
+          )
+        : PHASE_ORDER
+);
 const percent = $derived(progressPercent(activeSession));
 const globEdited = $derived(globText.trim().length > 0);
 
@@ -328,6 +343,104 @@ async function handleInstall() {
     }
 }
 
+const driftCopy = $derived.by((): string | null => {
+    const currentInfo = updaterState?.current;
+    if (currentInfo === undefined) return null;
+    const drift = bundledDrift(currentInfo);
+    if (drift === null) return null;
+    const bundled = currentInfo.bundledVersion ?? "";
+    const current = currentInfo.version ?? "";
+    switch (drift) {
+        case "overrideBehind":
+            return m.serverUpdaterDriftOverrideBehind({ bundled, current });
+        case "overrideAhead":
+            return m.serverUpdaterDriftOverrideAhead({ bundled, current });
+        case "overrideEqual":
+            return m.serverUpdaterDriftOverrideEqual({ bundled });
+        case "explicitBehind":
+            return m.serverUpdaterDriftExplicitBehind({ bundled, current });
+        case "explicitAhead":
+            return m.serverUpdaterDriftExplicitAhead({ bundled, current });
+        case "explicitEqual":
+            return m.serverUpdaterDriftExplicitEqual({ bundled });
+        case "bundledRunningOlder":
+            return m.serverUpdaterDriftBundledRunningOlder({ bundled, current });
+        case "bundledRunningNewer":
+            return m.serverUpdaterDriftBundledRunningNewer({ bundled, current });
+    }
+});
+
+const adoptDisabledReason = $derived.by((): string | null => {
+    const state = updaterState;
+    if (state === null) return m.serverUpdaterAdoptUnknown();
+    if (busy) return m.serverUpdaterBusy();
+    const disabled = state.disabledReason;
+    if (disabled === "binaryPathSet") return m.serverUpdaterDisabledBinaryPath();
+    if (disabled === "remoteTarget") return m.serverUpdaterDisabledRemote();
+    if (disabled === "recoveryRequired") return m.serverUpdaterDisabledRecovery();
+    if (
+        state.current.binaryOrigin !== "override" ||
+        state.current.brokenOverride ||
+        state.current.targetKind !== "managed"
+    ) {
+        return m.serverUpdaterAdoptUnavailableBound();
+    }
+    if (
+        state.current.version === null ||
+        state.current.bundledVersion === null ||
+        state.current.bundledRelation === "unknown"
+    ) {
+        return m.serverUpdaterAdoptUnknown();
+    }
+    return null;
+});
+
+async function handleAdopt() {
+    const current = updaterState?.current;
+    if (current === undefined || current.version === null || current.bundledVersion === null) {
+        return;
+    }
+    const bundled = current.bundledVersion;
+    const baseMessage = current.demoMode
+        ? m.serverUpdaterAdoptDemoConfirmMessage({ current: current.version, bundled })
+        : m.serverUpdaterAdoptConfirmMessage({ current: current.version, bundled });
+    const baseOk = await ask(baseMessage, {
+        title: m.serverUpdaterAdoptConfirmTitle(),
+        kind: "warning"
+    });
+    if (!baseOk) return;
+    if (isPrereleaseTag(bundled)) {
+        const ok = await ask(m.serverUpdaterAdoptPrereleaseConfirmMessage({ tag: bundled }), {
+            title: m.serverUpdaterAdoptPrereleaseConfirmTitle(),
+            kind: "warning"
+        });
+        if (!ok) return;
+    }
+    if (current.bundledRelation === "older") {
+        const ok = await ask(
+            m.serverUpdaterAdoptDowngradeConfirmMessage({
+                tag: bundled,
+                current: current.version
+            }),
+            { title: m.serverUpdaterAdoptDowngradeConfirmTitle(), kind: "warning" }
+        );
+        if (!ok) return;
+    } else if (isMajorMinorJump(current.version, bundled)) {
+        const ok = await ask(
+            m.serverUpdaterMajorMinorConfirmMessage({ tag: bundled, current: current.version }),
+            { title: m.serverUpdaterMajorMinorConfirmTitle(), kind: "warning" }
+        );
+        if (!ok) return;
+    }
+    try {
+        actionError = null;
+        await adoptBundledServer(current.version, bundled);
+        await refreshState(!formDirty);
+    } catch (err) {
+        actionError = String(err);
+    }
+}
+
 async function handleRollback() {
     const backupId = updaterState?.latestBackup?.backupId ?? null;
     if (backupId === null) return;
@@ -459,6 +572,8 @@ const rollbackDisabled = $derived(
               : m.serverUpdaterVersionSourceUnknown()
           })
         </dd>
+        <dt>{m.serverUpdaterBundledVersion()}</dt>
+        <dd>{updaterState.current.bundledVersion ?? m.serverUpdaterVersionUnknown()}</dd>
       </dl>
       <p class="mt-1 text-sm text-muted-foreground">
         {
@@ -479,6 +594,19 @@ const rollbackDisabled = $derived(
       {/if}
       {#if updaterState.current.demoMode}
         <p class="mt-1 text-sm">{m.serverUpdaterDemoMode()}</p>
+      {/if}
+      {#if driftCopy !== null}
+        <p class="mt-1 text-sm text-muted-foreground">{driftCopy}</p>
+      {/if}
+      {#if updaterState.current.binaryOrigin === "override"}
+        <div class="mt-2 flex items-center gap-3">
+          <Button disabled={adoptDisabledReason !== null} onclick={() => void handleAdopt()}>
+            {m.serverUpdaterAdopt()}
+          </Button>
+          {#if adoptDisabledReason !== null}
+            <p class="text-sm text-muted-foreground">{adoptDisabledReason}</p>
+          {/if}
+        </div>
       {/if}
       <Button
         class="mt-2"
@@ -669,7 +797,7 @@ const rollbackDisabled = $derived(
     <section class="mb-4 rounded-xl border bg-card p-3" aria-labelledby="progress-heading">
       <h2 id="progress-heading" class="font-medium">{m.serverUpdaterProgress()}</h2>
       <ol class="mt-2 flex flex-wrap gap-1" aria-label={m.serverUpdaterProgress()}>
-        {#each PHASE_ORDER as stepPhase (stepPhase)}
+        {#each phaseSteps as stepPhase (stepPhase)}
           <li
             class="
               rounded px-1.5 py-0.5 text-xs {phase === stepPhase
@@ -717,7 +845,9 @@ const rollbackDisabled = $derived(
           </Button>
         </div>
       {/if}
-      {#if busy && activeSession?.kind === "install" && phase !== "rollingBack"}
+      {#if busy &&
+    (activeSession?.kind === "install" || activeSession?.kind === "adopt") &&
+    phase !== "rollingBack"}
         <Button
           class="mt-2"
           variant="secondary"

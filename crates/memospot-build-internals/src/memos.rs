@@ -1,5 +1,8 @@
 //! Build-time management of the bundled Memos server artifacts.
 
+#[cfg(test)]
+mod tests;
+
 use std::{fs, path::Path};
 
 #[cfg(unix)]
@@ -12,6 +15,75 @@ const TARGETS: [&str; 5] = [
     "x86_64-pc-windows-msvc.exe",
     "aarch64-pc-windows-msvc.exe",
 ];
+
+/// Parse the canonical bundled Memos tag from `MEMOS_VERSION.txt` content.
+///
+/// Surrounding whitespace is trimmed. The tag must then start
+/// alphanumeric, carry at least one digit, and use only tag
+/// characters (`[A-Za-z0-9._+-]`, which includes a leading `v`);
+/// anything else — internal whitespace, control characters, path
+/// separators, punctuation-only content — is rejected so a
+/// malformed file cannot corrupt the emitted compiler directive
+/// or reach UI/version-gate strings.
+pub(crate) fn parse_bundled_version(content: &str) -> Option<String> {
+    let tag = content.trim();
+    let valid = tag
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && tag.bytes().any(|byte| byte.is_ascii_digit())
+        && tag.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-')
+        });
+    valid.then(|| tag.to_string())
+}
+
+/// The Cargo directive exporting `tag` to the memospot crate as
+/// `MEMOSPOT_BUNDLED_MEMOS_VERSION`. Callers pass a tag validated by
+/// [`parse_bundled_version`].
+pub(crate) fn bundled_version_directive(tag: &str) -> String {
+    format!("cargo:rustc-env=MEMOSPOT_BUNDLED_MEMOS_VERSION={tag}")
+}
+
+/// Emit the bundled-version directive for a downloaded `server-dist` tree.
+///
+/// Only real builds reach this path (dummy-binary builds skip it),
+/// so a missing or malformed version file warns: the runtime then
+/// reports the bundled version as unknown instead of a fabricated
+/// tag, and the build log says why.
+fn emit_bundled_version(server_dist: &Path) {
+    let version_file = server_dist.join("MEMOS_VERSION.txt");
+    // Every non-emitting path also emits an empty directive, so an
+    // ambient MEMOSPOT_BUNDLED_MEMOS_VERSION in the builder's
+    // environment can never be read by option_env! as a baked tag.
+    match fs::read_to_string(&version_file) {
+        Ok(content) => match parse_bundled_version(&content) {
+            Some(tag) => println!("{}", bundled_version_directive(&tag)),
+            None => {
+                println!(
+                    "cargo:warning=Ignoring invalid bundled Memos version in {}",
+                    version_file.display()
+                );
+                println!("{}", bundled_version_directive(""));
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!(
+                "cargo:warning=No bundled Memos version file at {}; \
+                 the bundled version will be reported as unknown",
+                version_file.display()
+            );
+            println!("{}", bundled_version_directive(""));
+        }
+        Err(error) => {
+            println!(
+                "cargo:warning=Could not read bundled Memos version file {}: {error}",
+                version_file.display()
+            );
+            println!("{}", bundled_version_directive(""));
+        }
+    }
+}
 
 /// Create required build directories and prepare known Memos server artifacts.
 ///
@@ -52,6 +124,15 @@ pub fn ensure_dependencies(workspace_root: &Path, create_dummy_binaries: bool) {
             perms.set_mode(0o755);
             fs::set_permissions(&target_bin, perms).expect("failed to set file permissions");
         }
+    }
+
+    // Dummy-binary builds must not bake a tag left over from an earlier
+    // download: there is no real bundled binary for it to describe.
+    // The empty directive also overrides any ambient value.
+    if !create_dummy_binaries {
+        emit_bundled_version(&dist_path);
+    } else {
+        println!("{}", bundled_version_directive(""));
     }
 }
 

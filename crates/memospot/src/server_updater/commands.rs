@@ -18,12 +18,15 @@ pub(crate) use dto::{
     ReleaseListPage, ResolveAssetResult, ServerUpdaterPreferences, ServerUpdaterState,
 };
 
+use super::adopt::{AdoptRequest, run_adopt};
 use super::commit::{OperationPorts, check_blockers};
 use super::github::{ProductionGitHub, ReleaseInfo};
 use super::install::{InstallRequest, run_install};
 use super::journal::{JournalRead, UpdaterPaths, read_journal, updater_paths};
 use super::recovery::{run_manual_rollback, run_recover};
-use super::release::{DEFAULT_PRESET, parse_source, resolve_assets, version_relation};
+use super::release::{
+    DEFAULT_PRESET, bundled_relation, parse_source, resolve_assets, version_relation,
+};
 use super::session::{OperationPhase, ServerUpdaterSession};
 use crate::paired_backup::list_paired_backups;
 use crate::remote::ServerTarget;
@@ -99,6 +102,14 @@ async fn build_state(state: &AppState, paths: &UpdaterPaths) -> ServerUpdaterSta
             restorable: listing.restorable,
         });
     let session = state.server_updater.snapshot();
+    // Drift is only claimed against a managed bound version: a
+    // remote or invalid target has no bound local version to
+    // compare, whatever leftover records say.
+    let bundled_version = crate::startup::BUNDLED_MEMOS_VERSION.map(str::to_string);
+    let gated_current = matches!(bound.active_server.target, ServerTarget::Managed { .. })
+        .then_some(version.as_deref())
+        .flatten();
+    let bundled_relation = bundled_relation(gated_current, bundled_version.as_deref());
     ServerUpdaterState {
         disabled_reason: check_blockers(state).map_err(DisabledReason::from).err(),
         recovery_required: state.is_server_recovery_required(),
@@ -122,6 +133,8 @@ async fn build_state(state: &AppState, paths: &UpdaterPaths) -> ServerUpdaterSta
             binary_path_set: binary_path_is_set(state),
             demo_mode: bound.memos.demo == Some(true)
                 || bound.memos.mode.as_deref() == Some("demo"),
+            bundled_version,
+            bundled_relation,
         },
         preferences: preferences_of(&state.config.snapshot().current),
         latest_backup,
@@ -340,6 +353,29 @@ pub async fn start_server_updater_install<R: Runtime>(
         let session = state.server_updater.clone();
         async move {
             run_install(&app, &state, &session, &ports, request).await;
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn adopt_bundled_server<R: Runtime>(
+    webview: Webview<R>,
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    expected_current_version: Option<String>,
+    expected_bundled_version: Option<String>,
+) -> Result<(), String> {
+    require_updater_window(&webview)?;
+    let guard = try_claim(&state)?;
+    let request = AdoptRequest {
+        expected_current_version,
+        expected_bundled_version,
+    };
+    spawn_operation(app, (*state).clone(), guard, move |app, state, ports| {
+        let session = state.server_updater.clone();
+        async move {
+            run_adopt(&app, &state, &session, &ports, request).await;
         }
     });
     Ok(())
