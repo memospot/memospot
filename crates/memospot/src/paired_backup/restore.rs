@@ -4,70 +4,48 @@
 //! listing stay there, while hash verification against the
 //! manifest and the stopped-proof-gated restore live here.
 
-use super::tree::{copy_tree, hash_file, hash_tree};
+use super::compress;
+use super::tree::copy_tree;
 use super::{
-    BackupError, DIST_DIR_NAME, PAIRED_BACKUP_SCHEMA_VERSION, PairedBackupManifest,
-    RestoreDestination, StoppedProof, StoppedProofKind, file_name_of, io_error, read_manifest,
+    BackupError, DIST_ARCHIVE_NAME, PairedBackupManifest, RestoreDestination, StoppedProof,
+    StoppedProofKind, file_name_of, io_error, read_manifest,
 };
 use std::path::{Component, Path, PathBuf};
 
-/// Verify a paired backup against its manifest: schema supported,
-/// then binary, database, and dist-tree hashes recomputed.
+/// Verify a paired backup against its manifest: schema
+/// supported, then each stored archive's size and entry set,
+/// then the decompressed binary, database, and dist-tree hashes
+/// recomputed by streaming (nothing is written).
 ///
 /// Returns the manifest on success.
 pub async fn verify_paired_backup(
     backup_dir: &Path,
 ) -> Result<PairedBackupManifest, BackupError> {
+    // read_manifest has already refused any unsupported schema.
     let manifest = read_manifest(backup_dir).await?;
-    if manifest.schema_version > PAIRED_BACKUP_SCHEMA_VERSION {
-        return Err(BackupError::UnrestorableSchema {
-            found: manifest.schema_version,
-            supported: PAIRED_BACKUP_SCHEMA_VERSION,
-        });
-    }
-    if manifest.schema_version != PAIRED_BACKUP_SCHEMA_VERSION {
-        return Err(BackupError::ManifestCorrupt {
-            dir: backup_dir.to_path_buf(),
-            error: format!("unsupported schema version {}", manifest.schema_version),
-        });
-    }
 
-    verify_file(
+    Box::pin(compress::verify_compressed_file(
         backup_dir,
         &manifest.binary.file_name,
         &manifest.binary.sha256,
+        manifest.binary.size,
+        manifest.binary.stored_size,
         "binary",
-    )
+    ))
     .await?;
     if let Some(database) = &manifest.database {
-        verify_file(
+        Box::pin(compress::verify_compressed_file(
             backup_dir,
             &database.file_name,
             &database.sha256,
+            database.size,
+            database.stored_size,
             "database",
-        )
+        ))
         .await?;
     }
     if let Some(dist) = &manifest.dist {
-        let dist_dir = backup_dir.join(DIST_DIR_NAME);
-        if !dist_dir.is_dir() {
-            return Err(BackupError::ArtifactMissing(dist_dir));
-        }
-        let (file_count, total_size, tree_hash) = hash_tree(&dist_dir).await?;
-        if file_count != dist.file_count || total_size != dist.total_size {
-            return Err(BackupError::HashMismatch {
-                artifact: "dist",
-                expected: format!("{} files, {} bytes", dist.file_count, dist.total_size),
-                actual: format!("{file_count} files, {total_size} bytes"),
-            });
-        }
-        if tree_hash != dist.tree_hash {
-            return Err(BackupError::HashMismatch {
-                artifact: "dist",
-                expected: dist.tree_hash.clone(),
-                actual: tree_hash,
-            });
-        }
+        Box::pin(compress::verify_dist_archive(backup_dir, dist)).await?;
     }
     Ok(manifest)
 }
@@ -98,27 +76,6 @@ pub(super) fn artifact_path(
     Ok(backup_dir.join(file_name))
 }
 
-async fn verify_file(
-    backup_dir: &Path,
-    file_name: &str,
-    expected_sha256: &str,
-    artifact: &'static str,
-) -> Result<(), BackupError> {
-    let path = artifact_path(backup_dir, file_name)?;
-    if !path.is_file() {
-        return Err(BackupError::ArtifactMissing(path));
-    }
-    let actual = hash_file(&path).await?;
-    if actual != expected_sha256 {
-        return Err(BackupError::HashMismatch {
-            artifact,
-            expected: expected_sha256.to_string(),
-            actual,
-        });
-    }
-    Ok(())
-}
-
 /// Copy a file to its staged sibling temp path in the destination
 /// directory, returning the temp path. The destination itself is
 /// untouched until the commit rename.
@@ -137,6 +94,38 @@ pub(super) async fn stage_copy(
     if let Err(error) = tokio::fs::copy(source, &staged).await {
         let _ = tokio::fs::remove_file(&staged).await;
         return Err(io_error(source, &error));
+    }
+    Ok(staged)
+}
+
+/// Decompress one stored archive entry to its staged sibling
+/// temp path in the destination directory, under the recorded
+/// decompressed size. The destination itself is untouched until
+/// the commit rename, exactly as with [`stage_copy`].
+pub(super) async fn stage_decompressed(
+    archive: &Path,
+    entry_name: &str,
+    expected_size: u64,
+    destination: &Path,
+) -> Result<PathBuf, BackupError> {
+    if let Some(parent) = destination.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| io_error(parent, &error))?;
+    }
+    let file_name = file_name_of(destination).unwrap_or_else(|_| "artifact".to_string());
+    let staged = destination.with_file_name(format!(".restore-{file_name}.tmp"));
+    let _ = tokio::fs::remove_file(&staged).await;
+    if let Err(error) = Box::pin(compress::extract_compressed_file(
+        archive,
+        entry_name,
+        expected_size,
+        &staged,
+    ))
+    .await
+    {
+        let _ = tokio::fs::remove_file(&staged).await;
+        return Err(error);
     }
     Ok(staged)
 }
@@ -429,8 +418,10 @@ pub async fn restore_paired_backup(
         }
     }
 
-    let binary_stage = match stage_copy(
-        &artifact_path(backup_dir, &manifest.binary.file_name)?,
+    let binary_stage = match stage_decompressed(
+        &compress::stored_artifact_path(backup_dir, &manifest.binary.file_name)?,
+        &manifest.binary.file_name,
+        manifest.binary.size,
         &destination.override_binary_path,
     )
     .await
@@ -464,8 +455,10 @@ pub async fn restore_paired_backup(
         }
     }
     let database_stage = match &manifest.database {
-        Some(database) => match stage_copy(
-            &artifact_path(backup_dir, &database.file_name)?,
+        Some(database) => match stage_decompressed(
+            &compress::stored_artifact_path(backup_dir, &database.file_name)?,
+            &database.file_name,
+            database.size,
             &destination.database_path,
         )
         .await
@@ -479,12 +472,18 @@ pub async fn restore_paired_backup(
         None => None,
     };
     let dist_stage = match &manifest.dist {
-        Some(_) => {
+        Some(dist) => {
             let temporary = destination
                 .override_dist_path
                 .with_file_name(".restore-dist.tmp");
             let _ = tokio::fs::remove_dir_all(&temporary).await;
-            match copy_tree(&backup_dir.join(DIST_DIR_NAME), &temporary).await {
+            match Box::pin(compress::extract_dist_archive(
+                &backup_dir.join(DIST_ARCHIVE_NAME),
+                &temporary,
+                dist.total_size,
+            ))
+            .await
+            {
                 Ok(()) => Some(temporary),
                 Err(error) => {
                     let _ = tokio::fs::remove_dir_all(&temporary).await;

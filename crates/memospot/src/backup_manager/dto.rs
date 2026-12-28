@@ -40,8 +40,9 @@ pub struct BackupEntry {
     pub from_version: Option<String>,
     pub to_version: Option<String>,
     pub mode: Option<String>,
-    /// Sum of recorded artifact sizes, or the total directory
-    /// size when no manifest was readable.
+    /// Sum of recorded stored artifact sizes (compressed for
+    /// paired backups), or the total directory size when no
+    /// supported manifest is available.
     pub total_size: Option<u64>,
     pub binary_present: bool,
     pub database_present: Option<bool>,

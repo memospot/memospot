@@ -1,5 +1,5 @@
 use super::super::{run_restore_database_body, run_restore_paired_body};
-use super::support::{backup_db_bytes, claim, create_backup_at, fixture, insert_row};
+use super::support::{backup_db_sha256, claim, create_backup_at, fixture, insert_row};
 use crate::backup_manager::session::{ManagerOperationKind, ManagerOperationPhase};
 use crate::paired_backup::create_database_backup;
 use crate::readiness::ReadyError;
@@ -15,7 +15,7 @@ async fn restore_paired_returns_the_pair_and_keeps_a_safety_backup() {
     let fx = fixture(&dir, vec![Ok("26.11.2".to_string())]).await;
     insert_row(&db_path_of(&fx.state), "target-row").await;
     let target = create_backup_at(&fx, &dir, "26.11.2", b"target-binary").await;
-    let target_db = backup_db_bytes(&fx, &target);
+    let target_db_sha256 = backup_db_sha256(&target);
     insert_row(&db_path_of(&fx.state), "current-row").await;
 
     // WHEN the paired backup is restored THEN the exact target
@@ -38,7 +38,12 @@ async fn restore_paired_returns_the_pair_and_keeps_a_safety_backup() {
         "snapshot: {snapshot:?}"
     );
     assert_eq!(snapshot.result_version.as_deref(), Some("26.11.2"));
-    assert_eq!(std::fs::read(db_path_of(&fx.state)).expect("db"), target_db);
+    assert_eq!(
+        crate::paired_backup::hash_file(&db_path_of(&fx.state))
+            .await
+            .expect("db hash"),
+        target_db_sha256
+    );
     let safety_id = snapshot.safety_backup_id.expect("safety id");
     let safety_dir = fx.backups_dir().join("paired").join(&safety_id);
     assert!(safety_dir.exists(), "safety backup retained for undo");
@@ -91,8 +96,10 @@ async fn restore_paired_failed_start_funnels_back_to_the_safety_pair() {
         .await
         .expect("safety manifest");
     assert_eq!(
-        std::fs::read(db_path_of(&fx.state)).expect("db"),
-        backup_db_bytes(&fx, &safety_manifest)
+        crate::paired_backup::hash_file(&db_path_of(&fx.state))
+            .await
+            .expect("db hash"),
+        backup_db_sha256(&safety_manifest)
     );
     let paths = updater_paths(&fx.state.runtime_snapshot().paths.memospot_data);
     assert!(
@@ -248,8 +255,10 @@ async fn restore_cancel_after_successful_gate_funnels_to_safety() {
         .await
         .expect("safety manifest");
     assert_eq!(
-        std::fs::read(db_path_of(&fx.state)).expect("db"),
-        backup_db_bytes(&fx, &safety_manifest)
+        crate::paired_backup::hash_file(&db_path_of(&fx.state))
+            .await
+            .expect("db hash"),
+        backup_db_sha256(&safety_manifest)
     );
 }
 
@@ -307,8 +316,10 @@ async fn restore_database_failed_start_funnels_back_to_the_safety_pair() {
         .await
         .expect("safety manifest");
     assert_eq!(
-        std::fs::read(db_path_of(&fx.state)).expect("db"),
-        backup_db_bytes(&fx, &safety_manifest)
+        crate::paired_backup::hash_file(&db_path_of(&fx.state))
+            .await
+            .expect("db hash"),
+        backup_db_sha256(&safety_manifest)
     );
     let paths = updater_paths(&fx.state.runtime_snapshot().paths.memospot_data);
     assert!(

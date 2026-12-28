@@ -95,23 +95,17 @@ fn tamper_pair_binary(state: &AppState, manifest: &crate::paired_backup::PairedB
     let binary = backups_dir
         .join("paired")
         .join(&manifest.backup_id)
-        .join(&manifest.binary.file_name);
-    std::fs::write(&binary, b"tampered").expect("tamper binary");
+        .join(format!("{}.zst.zip", manifest.binary.file_name));
+    std::fs::write(&binary, b"tampered").expect("tamper binary archive");
 }
 
-fn pair_db_bytes(
-    state: &AppState,
-    manifest: &crate::paired_backup::PairedBackupManifest,
-) -> Vec<u8> {
-    let backups_dir = backups_dir_for(state, &state.runtime_snapshot().paths.memospot_data);
-    let database = manifest.database.as_ref().expect("database record");
-    std::fs::read(
-        backups_dir
-            .join("paired")
-            .join(&manifest.backup_id)
-            .join(&database.file_name),
-    )
-    .expect("backup db")
+fn pair_db_sha256(manifest: &crate::paired_backup::PairedBackupManifest) -> String {
+    manifest
+        .database
+        .as_ref()
+        .expect("database record")
+        .sha256
+        .clone()
 }
 
 #[tokio::test]
@@ -121,7 +115,7 @@ async fn recovery_falls_back_to_safety_when_target_is_unusable() {
     let dir = TempDir::new().expect("tempdir");
     let (state, _harness_, target, safety) = safety_fallback_fixture(&dir).await;
     tamper_pair_binary(&state, &target);
-    let safety_db = pair_db_bytes(&state, &safety);
+    let safety_db_sha256 = pair_db_sha256(&safety);
     let app = mock_app(state.clone());
     let ports = test_ports(
         Arc::new(FakeGitHub::new(
@@ -147,7 +141,12 @@ async fn recovery_falls_back_to_safety_when_target_is_unusable() {
         snapshot.result_backup_id.as_deref(),
         Some(safety.backup_id.as_str())
     );
-    assert_eq!(std::fs::read(db_path_of(&state)).expect("db"), safety_db);
+    assert_eq!(
+        crate::paired_backup::hash_file(&db_path_of(&state))
+            .await
+            .expect("db hash"),
+        safety_db_sha256
+    );
     assert!(!state.is_server_recovery_required());
     let paths = updater_paths(&state.runtime_snapshot().paths.memospot_data);
     assert!(!paths.journal_file.exists(), "journal consumed by recovery");

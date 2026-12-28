@@ -1,5 +1,5 @@
 //! Unified backup listing for the manager screen: paired
-//! backups (including corrupt and newer-schema entries) and
+//! backups (including corrupt and unsupported-schema entries) and
 //! pre-migration database archives from one resolved backups
 //! directory, newest first. Listing reads metadata only —
 //! manifests, directory entries, archive entry names — never

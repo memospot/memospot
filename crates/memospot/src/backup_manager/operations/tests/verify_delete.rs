@@ -18,8 +18,8 @@ async fn verify_reports_per_entry_outcomes_without_stopping() {
         .backups_dir()
         .join("paired")
         .join(&tampered.backup_id)
-        .join(&tampered.binary.file_name);
-    std::fs::write(&tampered_binary, b"tampered").expect("tamper binary");
+        .join(format!("{}.zst.zip", tampered.binary.file_name));
+    std::fs::write(&tampered_binary, b"tampered").expect("tamper binary archive");
     let garbage_name = "db-20260102-000000-pre-migration.zst.zip";
     std::fs::write(fx.backups_dir().join(garbage_name), b"not a zip").expect("garbage zip");
 

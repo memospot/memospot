@@ -6,16 +6,22 @@ use crate::managed_server::{
 
 #[tokio::test]
 async fn corrupt_binary_backup_is_refused_without_touching_destinations() {
-    // GIVEN a paired backup whose binary copy was tampered with
+    // GIVEN a paired backup whose stored binary archive was
+    // tampered with (truncated, so its size no longer matches
+    // the manifest's stored size)
     let layout = layout(true, true).await;
     let manifest = create_paired_backup(&layout.request())
         .await
         .expect("paired backup");
     let backup_dir = layout.backup_dir(&manifest);
-    std::fs::write(backup_dir.join(&manifest.binary.file_name), b"tampered").expect("tamper");
+    std::fs::write(
+        backup_dir.join(format!("{}.zst.zip", manifest.binary.file_name)),
+        b"tampered",
+    )
+    .expect("tamper");
 
-    // WHEN verification and restore run THEN both refuse on the
-    // binary hash and the destination binary is untouched
+    // WHEN verification and restore run THEN both refuse and
+    // the destination binary is untouched
     let destination = layout.destination(&manifest);
     std::fs::create_dir_all(destination.override_binary_path.parent().expect("parent"))
         .expect("override dir");
@@ -24,24 +30,12 @@ async fn corrupt_binary_backup_is_refused_without_touching_destinations() {
     let verify_error = verify_paired_backup(&backup_dir)
         .await
         .expect_err("verify must refuse");
-    assert!(matches!(
-        verify_error,
-        BackupError::HashMismatch {
-            artifact: "binary",
-            ..
-        }
-    ));
+    assert!(matches!(verify_error, BackupError::Io { .. }));
     let restore_error =
         restore_paired_backup(&backup_dir, &destination, verified_not_running_proof())
             .await
             .expect_err("restore must refuse");
-    assert!(matches!(
-        restore_error,
-        BackupError::HashMismatch {
-            artifact: "binary",
-            ..
-        }
-    ));
+    assert!(matches!(restore_error, BackupError::Io { .. }));
     assert_eq!(
         std::fs::read(&destination.override_binary_path).expect("binary"),
         b"sentinel"
@@ -49,16 +43,76 @@ async fn corrupt_binary_backup_is_refused_without_touching_destinations() {
 }
 
 #[tokio::test]
-async fn tampered_dist_tree_is_refused() {
-    // GIVEN a paired backup whose dist tree was tampered with
+async fn decompressed_binary_hash_mismatch_is_refused() {
+    // GIVEN a paired backup whose manifest records a binary
+    // hash different from the archived bytes' hash (the archive
+    // itself intact and correctly sized)
     let layout = layout(true, true).await;
     let manifest = create_paired_backup(&layout.request())
         .await
         .expect("paired backup");
     let backup_dir = layout.backup_dir(&manifest);
-    std::fs::write(backup_dir.join("dist").join("index.html"), b"tampered").expect("tamper");
+    let manifest_path = backup_dir.join("manifest.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest"))
+            .expect("manifest json");
+    value["binary"]["sha256"] = "0".repeat(64).into();
+    std::fs::write(&manifest_path, value.to_string()).expect("rewrite manifest");
 
-    // WHEN verification runs THEN it refuses on the dist tree hash
+    // WHEN verification runs THEN the streamed decompressed
+    // hash refuses as a binary hash mismatch
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse");
+    assert!(matches!(
+        error,
+        BackupError::HashMismatch {
+            artifact: "binary",
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn tampered_dist_archive_is_refused() {
+    // GIVEN a paired backup whose stored dist archive was
+    // tampered with
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    std::fs::write(backup_dir.join("dist.zst.zip"), b"tampered").expect("tamper");
+
+    // WHEN verification runs THEN it refuses before any hash
+    // comparison: the archive no longer matches its recorded
+    // stored size
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse");
+    assert!(matches!(error, BackupError::Io { .. }));
+}
+
+#[tokio::test]
+async fn dist_tree_hash_mismatch_is_refused() {
+    // GIVEN a paired backup whose manifest records a dist tree
+    // hash different from the archived tree's recomputed hash
+    // (the archive itself intact, correctly sized, and in
+    // sorted entry order)
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    let manifest_path = backup_dir.join("manifest.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest"))
+            .expect("manifest json");
+    value["dist"]["tree_hash"] = "0".repeat(64).into();
+    std::fs::write(&manifest_path, value.to_string()).expect("rewrite manifest");
+
+    // WHEN verification runs THEN the recombined tree hash
+    // refuses as a dist hash mismatch
     let error = verify_paired_backup(&backup_dir)
         .await
         .expect_err("verify must refuse");
@@ -69,6 +123,114 @@ async fn tampered_dist_tree_is_refused() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn crafted_dist_traversal_entry_is_refused() {
+    // GIVEN a crafted dist archive whose entry escapes the dist
+    // root (../escape), with a manifest describing it: the
+    // entry-set validation must refuse it before any extraction
+    // path is built from the name
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    craft_dist_archive(
+        &backup_dir,
+        &[
+            ("../escape", b"x", 0o100644),
+            ("index.html", b"y", 0o100644),
+        ],
+    )
+    .await;
+
+    // WHEN verification and restore run THEN both refuse and
+    // no destination artifact is installed
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse traversal entry");
+    assert!(matches!(error, BackupError::Io { .. }));
+    let destination = layout.destination(&manifest);
+    let error = restore_paired_backup(&backup_dir, &destination, verified_not_running_proof())
+        .await
+        .expect_err("restore must refuse traversal entry");
+    assert!(matches!(error, BackupError::Io { .. }));
+    assert!(!destination.override_binary_path.exists());
+}
+
+#[tokio::test]
+async fn crafted_dist_link_entry_is_refused() {
+    // GIVEN a crafted dist archive holding a symlink entry,
+    // with a manifest describing it as a regular file
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    craft_dist_archive(&backup_dir, &[("link", b"target", 0o120777)]).await;
+
+    // WHEN verification runs THEN the link entry refuses as a
+    // malformed archive instead of ever reaching extraction
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse link entry");
+    assert!(matches!(error, BackupError::Io { .. }));
+}
+
+#[tokio::test]
+async fn separator_variant_duplicate_dist_entries_are_refused() {
+    // GIVEN a crafted dist archive holding the same destination
+    // path twice under separator variants (a/b and a//b), with a
+    // manifest whose tree hash covers both raw names: without
+    // name normalization the duplicate check passes and restore
+    // extraction would silently drop one entry's bytes
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    craft_dist_archive(
+        &backup_dir,
+        &[("a//b", b"two", 0o100644), ("a/b", b"one", 0o100644)],
+    )
+    .await;
+
+    // WHEN verification runs THEN the separator-variant
+    // duplicates refuse as a malformed archive
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse separator-variant duplicates");
+    assert!(matches!(error, BackupError::Io { .. }));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn case_variant_duplicate_dist_entries_are_refused_on_case_insensitive_platforms() {
+    // GIVEN a crafted dist archive holding App.js and app.js,
+    // with a manifest whose tree hash covers both names: on
+    // default case-insensitive Windows/macOS volumes the two
+    // entries extract onto the same file, so verification must
+    // refuse them as duplicates (on Linux they are legitimately
+    // distinct files and this test does not apply)
+    let layout = layout(true, true).await;
+    let manifest = create_paired_backup(&layout.request())
+        .await
+        .expect("paired backup");
+    let backup_dir = layout.backup_dir(&manifest);
+    craft_dist_archive(
+        &backup_dir,
+        &[("app.js", b"two", 0o100644), ("App.js", b"one", 0o100644)],
+    )
+    .await;
+
+    // WHEN verification runs THEN the case-variant duplicates
+    // refuse as a malformed archive instead of extracting onto
+    // one destination file
+    let error = verify_paired_backup(&backup_dir)
+        .await
+        .expect_err("verify must refuse case-variant duplicates");
+    assert!(matches!(error, BackupError::Io { .. }));
 }
 
 #[tokio::test]
@@ -83,9 +245,9 @@ async fn newer_schema_backup_lists_unrestorable_and_refuses_restore() {
     let mut value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest"))
             .expect("manifest json");
-    value["schema_version"] = 2.into();
-    // Also break the v1 shape (a required field removed), as a
-    // real newer schema would: detection must come from the probe.
+    value["schema_version"] = 99.into();
+    // Also break the current shape (a required field removed), as
+    // a real newer schema would: detection must come from the probe.
     value
         .as_object_mut()
         .expect("manifest object")
@@ -99,13 +261,44 @@ async fn newer_schema_backup_lists_unrestorable_and_refuses_restore() {
     let listings = list_paired_backups(&layout.backups_dir).expect("list");
     assert_eq!(listings.len(), 1);
     assert!(!listings[0].restorable);
-    assert_eq!(listings[0].schema_version, 2);
+    assert_eq!(listings[0].schema_version, 99);
     let error = verify_paired_backup(&backup_dir)
         .await
         .expect_err("verify must refuse");
     assert!(matches!(
         error,
-        BackupError::UnrestorableSchema { found: 2, .. }
+        BackupError::UnrestorableSchema { found: 99, .. }
+    ));
+}
+
+#[tokio::test]
+async fn uncompressed_v1_pair_lists_unrestorable_and_refuses_verification() {
+    // GIVEN a pre-release v1 pair: schema 1 manifest with raw,
+    // uncompressed artifact copies, as the old format stored them
+    let layout = layout(true, true).await;
+    let paired = layout.backups_dir.join("paired");
+    let v1_dir = paired.join("paired-20250101000000-0.25.0-0.26.0-abcdef");
+    std::fs::create_dir_all(&v1_dir).expect("v1 dir");
+    std::fs::write(v1_dir.join("memos"), BINARY_BYTES).expect("raw binary");
+    std::fs::write(
+        v1_dir.join("manifest.json"),
+        r#"{"schema_version": 1, "backup_id": "paired-20250101000000-0.25.0-0.26.0-abcdef", "created_at": "2025-01-01T00:00:00Z", "kind": "paired", "mode": "prod", "from_version": "0.25.0", "to_version": "0.26.0", "binary_origin": "override", "binary_source": {"repo": null, "asset": null}, "binary": {"file_name": "memos", "sha256": "x", "size": 5}, "database": null, "dist": null, "source_db_path": "/data/memos_prod.db", "source_dist_path": null}"#,
+    )
+    .expect("v1 manifest");
+
+    // WHEN listing and verifying THEN the v1 pair is not
+    // grandfathered: it lists unrestorable at schema 1 and
+    // verification refuses its unsupported schema
+    let listings = list_paired_backups(&layout.backups_dir).expect("list");
+    assert_eq!(listings.len(), 1);
+    assert!(!listings[0].restorable);
+    assert_eq!(listings[0].schema_version, 1);
+    let error = verify_paired_backup(&v1_dir)
+        .await
+        .expect_err("verify must refuse v1");
+    assert!(matches!(
+        error,
+        BackupError::UnrestorableSchema { found: 1, .. }
     ));
 }
 
