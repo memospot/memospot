@@ -65,10 +65,15 @@ export function formatElapsed(milliseconds: number): string {
     return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+/**
+ * The three numeric components of a release tag, in order. The
+ * names carry no versioning scheme: old SemVer tags and CalVer
+ * tags both order by these components, latest first.
+ */
 export type ParsedVersionTag = {
-    major: number;
-    minor: number;
-    patch: number;
+    first: number;
+    second: number;
+    third: number;
 };
 
 /** Parse the numeric core of a release tag (`v0.24.1`, `26.12.20-dev.x`). */
@@ -83,18 +88,8 @@ export function parseVersionTag(tag: string): ParsedVersionTag | null {
     if (numbers.some((part) => Number.isNaN(part))) {
         return null;
     }
-    const [major, minor, patch] = numbers as [number, number, number];
-    return { major, minor, patch };
-}
-
-/** Whether moving between two tags crosses a major/minor boundary. */
-export function isMajorMinorJump(currentTag: string, candidateTag: string): boolean {
-    const current = parseVersionTag(currentTag);
-    const candidate = parseVersionTag(candidateTag);
-    if (current === null || candidate === null) {
-        return false;
-    }
-    return current.major !== candidate.major || current.minor !== candidate.minor;
+    const [first, second, third] = numbers as [number, number, number];
+    return { first, second, third };
 }
 
 /** Funnel phases in display order, for the progress stepper. */
@@ -118,7 +113,7 @@ export function compareVersionTags(a: string, b: string): number | null {
     if (left === null || right === null) {
         return null;
     }
-    for (const key of ["major", "minor", "patch"] as const) {
+    for (const key of ["first", "second", "third"] as const) {
         if (left[key] !== right[key]) {
             return left[key] < right[key] ? -1 : 1;
         }

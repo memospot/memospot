@@ -275,6 +275,27 @@ The system SHALL let the user install a selected Memos server release from the b
 - **THEN** install is unavailable and the screen states the reason
 - **AND** the running server is untouched
 
+### Requirement: Self-Managed Version Warning and Opt-In
+
+The updater screen SHALL show a visible warning advising the user against managing the Memos version themselves. The controls that change the Memos version SHALL stay disabled until the user opts in through the checkbox in that warning. No setting SHALL be stored for the opt-in: it SHALL start checked when the active Memos binary is already user-managed (an installed override or a custom binary path) and unchecked when the bundled binary is active.
+
+#### Scenario: Bundled binary starts opted out
+
+- **WHEN** the updater screen opens while the bundled binary is the active Memos binary
+- **THEN** the warning is visible with its checkbox unchecked
+- **AND** the controls that change the Memos version are disabled until the checkbox is ticked
+
+#### Scenario: User-managed binary starts opted in
+
+- **WHEN** the updater screen opens while an installed override or a custom binary path is the active Memos binary
+- **THEN** the warning checkbox starts checked and the controls are enabled, subject to the other stated refusals
+
+#### Scenario: Opting back out disables the controls again
+
+- **WHEN** the user clears the warning checkbox
+- **THEN** the controls that change the Memos version are disabled again
+- **AND** recovery and any in-progress cancel or confirmation remain usable
+
 ### Requirement: Bundled Version Drift Indication
 
 The updater screen SHALL show the bundled Memos version and a truthful relation statement for the bound server version. A relation SHALL be claimed only when both versions are known and the bound target is managed; other-source versions SHALL NOT be attributed to the bound binary. Bound-version retention across Memospot updates follows runtime-configuration resolution.
@@ -564,7 +585,7 @@ An install journal SHALL record each commit phase durably before the mutation it
 
 ### Requirement: Prerelease and Downgrade Confirmation
 
-Selecting a prerelease, installing an older version than the running one, adopting a bundled prerelease or an older bundled version, or jumping across a major/minor boundary in either operation SHALL require explicit user confirmation before the operation starts. An adopt downgrade confirmation SHALL state that the database may have been migrated forward by the newer override.
+Selecting a prerelease, installing an older version than the running one, or adopting a bundled prerelease or an older bundled version SHALL require explicit user confirmation before the operation starts. An adopt downgrade confirmation SHALL state that the database may have been migrated forward by the newer override.
 
 #### Scenario: Prerelease selection asks first
 
@@ -576,11 +597,6 @@ Selecting a prerelease, installing an older version than the running one, adopti
 - **WHEN** the user installs a release older than the running version
 - **THEN** a downgrade confirmation is required before anything downloads
 
-#### Scenario: Major/minor jump asks first
-
-- **WHEN** the selected release crosses a major/minor boundary from the running version
-- **THEN** a confirmation naming both versions is required before anything downloads
-
 #### Scenario: Adopting an older bundled version asks first
 
 - **WHEN** the user adopts a bundled version older than the running override version
@@ -590,11 +606,6 @@ Selecting a prerelease, installing an older version than the running one, adopti
 
 - **WHEN** the user adopts a bundled version that is a prerelease
 - **THEN** a confirmation naming the bundled tag is required before anything stops
-
-#### Scenario: Adopting across a major/minor boundary asks first
-
-- **WHEN** the bundled version crosses a major/minor boundary from the running override version
-- **THEN** a confirmation naming both versions is required before anything stops
 
 ### Requirement: Backup Manager Listing and Verification
 
