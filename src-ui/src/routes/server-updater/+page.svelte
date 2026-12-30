@@ -9,7 +9,6 @@ import {
     formatBytes,
     formatElapsed,
     isActivePhase,
-    isMajorMinorJump,
     isPrereleaseTag,
     mergeSessionState,
     PHASE_ORDER,
@@ -56,6 +55,8 @@ let sourceError = $state<string | null>(null);
 let globText = $state("");
 let actionError = $state<string | null>(null);
 let formDirty = $state(false);
+let selfManagementOptedIn = $state(false);
+let selfManagementOptInInitialized = false;
 let resolveGeneration = 0;
 let loadGeneration = 0;
 let startedAt = $state<number | null>(null);
@@ -78,6 +79,7 @@ const phaseSteps = $derived(
 );
 const percent = $derived(progressPercent(activeSession));
 const globEdited = $derived(globText.trim().length > 0);
+const versionControlsDisabled = $derived(!selfManagementOptedIn);
 
 function effectiveSource(): string {
     return sourcePreset === PRESET_CUSTOM ? customSource.trim() : sourcePreset;
@@ -112,10 +114,16 @@ function phaseLabel(value: OperationPhase): string {
     }
 }
 
-async function refreshState(syncForm = true) {
+async function refreshState(syncForm = true, deriveOptIn = false) {
     try {
         const state = await getServerUpdaterState();
         updaterState = state;
+        if (deriveOptIn || !selfManagementOptInInitialized) {
+            selfManagementOptInInitialized = true;
+            // An override or custom binary path already means the user
+            // manages the version themselves, so no setting is stored.
+            selfManagementOptedIn = state.current.binaryOrigin !== "bundled";
+        }
         if (state.activeOperation !== null) {
             session = mergeSessionState(session, state.activeOperation);
         }
@@ -281,6 +289,7 @@ async function resetGlob() {
 
 const installDisabledReason = $derived.by((): string | null => {
     if (busy) return m.serverUpdaterBusy();
+    if (!selfManagementOptedIn) return m.serverUpdaterSelfManagedOptInRequired();
     const disabled = updaterState?.disabledReason ?? null;
     if (disabled === "binaryPathSet") return m.serverUpdaterDisabledBinaryPath();
     if (disabled === "remoteTarget") return m.serverUpdaterDisabledRemote();
@@ -306,16 +315,6 @@ async function confirmInstall(): Promise<boolean> {
         const ok = await ask(
             m.serverUpdaterDowngradeConfirmMessage({ tag: entry.tag, current }),
             { title: m.serverUpdaterDowngradeConfirmTitle(), kind: "warning" }
-        );
-        if (!ok) return false;
-    } else if (
-        entry !== undefined &&
-        current !== null &&
-        isMajorMinorJump(current, entry.tag)
-    ) {
-        const ok = await ask(
-            m.serverUpdaterMajorMinorConfirmMessage({ tag: entry.tag, current }),
-            { title: m.serverUpdaterMajorMinorConfirmTitle(), kind: "warning" }
         );
         if (!ok) return false;
     }
@@ -374,6 +373,7 @@ const adoptDisabledReason = $derived.by((): string | null => {
     const state = updaterState;
     if (state === null) return m.serverUpdaterAdoptUnknown();
     if (busy) return m.serverUpdaterBusy();
+    if (!selfManagementOptedIn) return m.serverUpdaterSelfManagedOptInRequired();
     const disabled = state.disabledReason;
     if (disabled === "binaryPathSet") return m.serverUpdaterDisabledBinaryPath();
     if (disabled === "remoteTarget") return m.serverUpdaterDisabledRemote();
@@ -425,12 +425,6 @@ async function handleAdopt() {
             { title: m.serverUpdaterAdoptDowngradeConfirmTitle(), kind: "warning" }
         );
         if (!ok) return;
-    } else if (isMajorMinorJump(current.version, bundled)) {
-        const ok = await ask(
-            m.serverUpdaterMajorMinorConfirmMessage({ tag: bundled, current: current.version }),
-            { title: m.serverUpdaterMajorMinorConfirmTitle(), kind: "warning" }
-        );
-        if (!ok) return;
     }
     try {
         actionError = null;
@@ -478,6 +472,17 @@ onMount(() => {
     const onFocus = () => void refreshState(!formDirty);
     window.addEventListener("focus", onFocus);
     let unlisten: (() => void) | null = null;
+    let unlistenShown: (() => void) | null = null;
+    void listen("server-updater-shown", () => {
+        void refreshState(!formDirty, true);
+    })
+        .then((dispose) => {
+            unlistenShown = dispose;
+        })
+        .catch(() => {
+            // Not running in Tauri (browser preview): the first
+            // refresh still derives the initial opt-in.
+        });
     void listen<SessionState>("server-updater-state", (event) => {
         session = mergeSessionState(session, event.payload);
         if (!isActivePhase(session?.phase ?? null)) {
@@ -494,6 +499,7 @@ onMount(() => {
     return () => {
         window.removeEventListener("focus", onFocus);
         unlisten?.();
+        unlistenShown?.();
     };
 });
 
@@ -512,6 +518,7 @@ $effect(() => {
 
 const rollbackDisabled = $derived(
     busy ||
+        versionControlsDisabled ||
         updaterState?.disabledReason != null ||
         !(updaterState?.latestBackup?.restorable ?? false)
 );
@@ -519,6 +526,22 @@ const rollbackDisabled = $derived(
 
 <div class="container mx-auto max-w-3xl p-4">
   <h1 class="mb-4 text-xl font-semibold">{m.serverUpdaterTitle()}</h1>
+
+  <section
+    class="mb-4 rounded-xl border border-warning/60 bg-warning/10 p-3"
+    aria-labelledby="self-managed-heading"
+  >
+    <h2 id="self-managed-heading" class="font-medium">{m.serverUpdaterSelfManagedTitle()}</h2>
+    <p class="mt-1 text-sm">{m.serverUpdaterSelfManagedText()}</p>
+    <label class="mt-2 flex items-center gap-2 text-sm">
+      <input
+        type="checkbox"
+        bind:checked={selfManagementOptedIn}
+        disabled={updaterState === null}
+      />
+      {m.serverUpdaterSelfManagedOptIn()}
+    </label>
+  </section>
 
   {#if actionError !== null}
     <p
@@ -627,6 +650,7 @@ const rollbackDisabled = $derived(
       <select
         id="source-preset"
         class="w-full rounded border bg-background p-2 text-sm"
+        disabled={versionControlsDisabled}
         value={sourcePreset}
         onchange={(event) => {
             sourcePreset = event.currentTarget.value;
@@ -642,6 +666,7 @@ const rollbackDisabled = $derived(
         <input
           id="source-custom"
           class="w-full rounded border bg-background p-2 font-mono text-sm"
+          disabled={versionControlsDisabled}
           bind:value={customSource}
           oninput={() => {
               formDirty = true;
@@ -673,6 +698,7 @@ const rollbackDisabled = $derived(
               ? 'border-primary bg-primary/10'
               : 'border-transparent'}
             "
+            disabled={versionControlsDisabled}
             aria-pressed={selectedTag === release.tag}
             onclick={() => {
                 selectedTag = release.tag;
@@ -725,6 +751,7 @@ const rollbackDisabled = $derived(
         <input
           id="asset-glob"
           class="w-full rounded border bg-background p-2 font-mono text-sm"
+          disabled={versionControlsDisabled}
           bind:value={globText}
           oninput={() => {
               formDirty = true;
@@ -733,7 +760,11 @@ const rollbackDisabled = $derived(
           placeholder="memos-*-linux-*.tar.gz"
         />
         {#if globEdited}
-          <Button variant="secondary" onclick={() => void resetGlob()}>
+          <Button
+            variant="secondary"
+            disabled={versionControlsDisabled}
+            onclick={() => void resetGlob()}
+          >
             {m.serverUpdaterGlobReset()}
           </Button>
         {/if}
@@ -763,6 +794,7 @@ const rollbackDisabled = $derived(
                   type="radio"
                   name="asset-choice"
                   value={asset.name}
+                  disabled={versionControlsDisabled}
                   checked={chosenAsset === asset.name}
                   onchange={() => {
                       chosenAsset = asset.name;

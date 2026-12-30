@@ -54,7 +54,7 @@ use crate::menu::MainMenu;
 use crate::route::Route;
 use crate::runtime_config::AppState;
 use log::{debug, error};
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 use tauri_utils::config::WindowConfig;
 use uuid::Uuid;
 
@@ -149,7 +149,13 @@ pub fn open_server_updater_window<R: Runtime>(app: AppHandle<R>) {
         // The window only ever hides (never destroys) on close,
         // so an existing window whose show/focus fails cannot be
         // replaced by a fresh build under the same label.
+        let was_hidden = !existing.is_visible().unwrap_or(true);
         if existing.show().is_ok() && existing.set_focus().is_ok() {
+            if was_hidden {
+                // The webview persists across hide/show, so per-open page
+                // state must be re-derived by the page on each reopen.
+                let _ = app.emit_to(Window::ServerUpdater.as_str(), "server-updater-shown", ());
+            }
             return;
         }
         error!("failed to show existing server-updater window");

@@ -5,7 +5,6 @@ import {
     formatBytes,
     formatElapsed,
     isActivePhase,
-    isMajorMinorJump,
     isPrereleaseTag,
     mergeSessionState,
     parseVersionTag,
@@ -71,28 +70,20 @@ describe("formatBytes and formatElapsed", () => {
     });
 });
 
-describe("parseVersionTag and isMajorMinorJump", () => {
+describe("parseVersionTag", () => {
     it("parses numeric cores with or without a leading v", () => {
         // GIVEN bare, v-prefixed, and prerelease-suffixed tags
         // WHEN parsed THEN the numeric core is extracted, and
         // non-version labels parse to null
-        expect(parseVersionTag("26.11.3")).toEqual({ major: 26, minor: 11, patch: 3 });
-        expect(parseVersionTag("v0.24.1")).toEqual({ major: 0, minor: 24, patch: 1 });
+        expect(parseVersionTag("26.11.3")).toEqual({ first: 26, second: 11, third: 3 });
+        expect(parseVersionTag("v0.24.1")).toEqual({ first: 0, second: 24, third: 1 });
         expect(parseVersionTag("26.12.20-dev.3f0390d")).toEqual({
-            major: 26,
-            minor: 12,
-            patch: 20
+            first: 26,
+            second: 12,
+            third: 20
         });
         expect(parseVersionTag("nightly")).toBeNull();
         expect(parseVersionTag("26.11")).toBeNull();
-    });
-
-    it("flags only major/minor crossings", () => {
-        // GIVEN version pairs WHEN compared THEN only a minor or
-        // major change counts as a jump, not a patch-only change
-        expect(isMajorMinorJump("26.11.3", "26.12.0")).toBe(true);
-        expect(isMajorMinorJump("26.11.3", "26.11.9")).toBe(false);
-        expect(isMajorMinorJump("nightly", "26.12.0")).toBe(false);
     });
 });
 
