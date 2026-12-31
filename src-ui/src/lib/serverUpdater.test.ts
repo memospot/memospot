@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
     bundledDrift,
+    type CachedReleaseList,
     compareVersionTags,
     formatBytes,
     formatElapsed,
@@ -8,8 +9,11 @@ import {
     isPrereleaseTag,
     mergeSessionState,
     parseVersionTag,
+    persistReleaseCache,
     progressPercent,
-    relationFor
+    readReleaseCache,
+    relationFor,
+    runningToBundledRelation
 } from "./serverUpdater";
 import type { SessionState } from "./types/gen/SessionState";
 
@@ -218,6 +222,142 @@ describe("bundledDrift", () => {
                 bundledRelation: "older"
             })
         ).toBeNull();
+    });
+});
+
+describe("runningToBundledRelation", () => {
+    it("names the running version relation to the bundle for every drift cell", () => {
+        // GIVEN each binary origin crossed with the bundle-relative
+        // bundledRelation (newer means the bundle is ahead)
+        // WHEN mapped THEN behind cells read older, ahead cells
+        // read newer, equal cells read equal, and no-drift cells
+        // claim no relation
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "newer"
+            })
+        ).toBe("older");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "older"
+            })
+        ).toBe("newer");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "current"
+            })
+        ).toBe("equal");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "newer"
+            })
+        ).toBe("older");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "older"
+            })
+        ).toBe("newer");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "explicit",
+                bundledRelation: "current"
+            })
+        ).toBe("equal");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "newer"
+            })
+        ).toBe("older");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "older"
+            })
+        ).toBe("newer");
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "bundled",
+                bundledRelation: "current"
+            })
+        ).toBeNull();
+        expect(
+            runningToBundledRelation({
+                targetKind: "remote",
+                binaryOrigin: "override",
+                bundledRelation: "newer"
+            })
+        ).toBeNull();
+        expect(
+            runningToBundledRelation({
+                targetKind: "managed",
+                binaryOrigin: "override",
+                bundledRelation: "unknown"
+            })
+        ).toBeNull();
+    });
+});
+
+describe("readReleaseCache", () => {
+    const entry = (expiresAt: number): CachedReleaseList => ({
+        releases: [{ tag: "v1", publishedAt: null, prerelease: false, relation: "unknown" }],
+        page: 1,
+        exhausted: false,
+        expiresAt
+    });
+    const memoryStorage = (initial: string | null) => {
+        let value = initial;
+        return {
+            getItem: (_key: string) => value,
+            setItem: (_key: string, next: string) => {
+                value = next;
+            }
+        };
+    };
+
+    it("keeps fresh entries and drops expired or malformed ones", () => {
+        // GIVEN stored entries expiring after and before the
+        // injected now, plus a malformed entry
+        // WHEN read THEN only the fresh valid entry survives, so
+        // an expired listing is refetched instead of served stale
+        const storage = memoryStorage(
+            JSON.stringify({ fresh: entry(2000), stale: entry(500), broken: { page: "1" } })
+        );
+        const cache = readReleaseCache(storage, 1000);
+        expect([...cache.entries()]).toEqual([["fresh", entry(2000)]]);
+    });
+
+    it("returns an empty cache for missing or unparsable storage", () => {
+        // GIVEN absent or corrupt stored value
+        // WHEN read THEN an empty cache rather than a throw, so
+        // the screen falls back to a fresh listing
+        expect([...readReleaseCache(memoryStorage(null), 1000).entries()]).toEqual([]);
+        expect([...readReleaseCache(memoryStorage("not json"), 1000).entries()]).toEqual([]);
+    });
+
+    it("round-trips through persistReleaseCache", () => {
+        // GIVEN a cache entry WHEN persisted and read back
+        // THEN the same entry returns, so a reopened window
+        // reuses it inside the TTL
+        const storage = memoryStorage(null);
+        persistReleaseCache(storage, new Map([["owner/repo", entry(2000)]]));
+        expect([...readReleaseCache(storage, 1000).entries()]).toEqual([
+            ["owner/repo", entry(2000)]
+        ]);
     });
 });
 

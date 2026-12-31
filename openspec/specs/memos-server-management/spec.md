@@ -277,22 +277,22 @@ The system SHALL let the user install a selected Memos server release from the b
 
 ### Requirement: Self-Managed Version Warning and Opt-In
 
-The updater screen SHALL show a visible warning advising the user against managing the Memos version themselves. The controls that change the Memos version SHALL stay disabled until the user opts in through the checkbox in that warning. No setting SHALL be stored for the opt-in: it SHALL start checked when the active Memos binary is already user-managed (an installed override or a custom binary path) and unchecked when the bundled binary is active.
+The updater screen SHALL show a visible warning advising the user against managing the Memos version themselves. The controls that change the Memos version SHALL stay disabled until the user opts in through the opt-in switch in that warning. No setting SHALL be stored for the opt-in: it SHALL start on when the active Memos binary is already user-managed (an installed override or a custom binary path) and off when the bundled binary is active.
 
 #### Scenario: Bundled binary starts opted out
 
 - **WHEN** the updater screen opens while the bundled binary is the active Memos binary
-- **THEN** the warning is visible with its checkbox unchecked
-- **AND** the controls that change the Memos version are disabled until the checkbox is ticked
+- **THEN** the warning is visible with its switch off
+- **AND** the controls that change the Memos version are disabled until the switch is turned on
 
 #### Scenario: User-managed binary starts opted in
 
 - **WHEN** the updater screen opens while an installed override or a custom binary path is the active Memos binary
-- **THEN** the warning checkbox starts checked and the controls are enabled, subject to the other stated refusals
+- **THEN** the warning switch starts on and the controls are enabled, subject to the other stated refusals
 
 #### Scenario: Opting back out disables the controls again
 
-- **WHEN** the user clears the warning checkbox
+- **WHEN** the user turns the warning switch off
 - **THEN** the controls that change the Memos version are disabled again
 - **AND** recovery and any in-progress cancel or confirmation remain usable
 
@@ -309,12 +309,12 @@ The updater screen SHALL show the bundled Memos version and a truthful relation 
 #### Scenario: Override behind the bundle
 
 - **WHEN** the bound override version is older than the bundled version
-- **THEN** the screen states that a newer Memos is bundled and that the installed override was kept
+- **THEN** the status pill states that a newer Memos is bundled than the running override and identifies the installed override as the running origin
 
 #### Scenario: Override ahead of the bundle
 
 - **WHEN** the bound override version is newer than the bundled version
-- **THEN** the screen states that a newer Memos is running than the bundled one and that the installed override was kept
+- **THEN** the status pill states that a newer Memos is running than the bundled one and identifies the installed override as the running origin
 
 #### Scenario: Override equal to the bundle
 
@@ -324,7 +324,7 @@ The updater screen SHALL show the bundled Memos version and a truthful relation 
 #### Scenario: Custom binary path drift
 
 - **WHEN** a custom binary path is configured and its running version is known
-- **THEN** the screen states how the custom binary version relates to the bundled version and that the custom binary path was kept
+- **THEN** the status pill states how the custom binary version relates to the bundled version and identifies the custom binary path as the running origin
 - **AND** install and adopt remain unavailable with the reason stated (see Built-in Server Update Installation and Adopt the Bundled Server)
 
 #### Scenario: Bundled build diverging from the bound binary
@@ -340,7 +340,13 @@ The updater screen SHALL show the bundled Memos version and a truthful relation 
 
 ### Requirement: Release Sources and Asset Matching
 
-The system SHALL offer the Memospot builds and upstream Memos release sources plus a custom GitHub repository, validate custom source input inline, and resolve the download asset by glob against the selected release's assets. Auto resolution SHALL walk ordered preset patterns and never select a build above the host CPU tier.
+The system SHALL offer the Memospot builds and upstream Memos release sources plus a custom GitHub repository and, only while an installed override is the bound binary, the bundled version as a source option. The system SHALL validate custom source input inline and resolve the download asset by glob against the selected release's assets. Auto resolution SHALL walk ordered preset patterns and never select a build above the host CPU tier.
+
+#### Scenario: Bundled source option presents adopt
+
+- **WHEN** the user selects the bundled source option
+- **THEN** no release rows are displayed
+- **AND** the adopt action is presented instead of the install action (see Adopt the Bundled Server)
 
 #### Scenario: Zero glob matches list available assets
 
@@ -357,6 +363,15 @@ The system SHALL offer the Memospot builds and upstream Memos release sources pl
 - **WHEN** auto resolution runs on a CPU without AVX2 support
 - **THEN** the selected asset is never the AVX2-tier build
 
+#### Scenario: Custom asset pattern switch gates the glob
+
+- **WHEN** the custom asset pattern switch is off
+- **THEN** the glob input is disabled and auto resolution applies
+- **WHEN** the user turns the switch on
+- **THEN** the glob input is enabled for editing
+- **WHEN** the user turns the switch off again after entering a pattern
+- **THEN** the stored glob override is cleared and auto resolution applies again
+
 #### Scenario: Invalid custom source errors inline
 
 - **WHEN** the custom source input is not a valid owner/repo slug or github.com URL
@@ -367,10 +382,24 @@ The system SHALL offer the Memospot builds and upstream Memos release sources pl
 - **WHEN** a release listing is rate-limited by GitHub
 - **THEN** the failure names the remaining requests and the reset time instead of a bare error
 
+#### Scenario: Release listing served from cache for five minutes
+
+- **WHEN** the user revisits a source whose listing was fetched within the previous five minutes, including after reopening the updater window
+- **THEN** the cached releases are displayed without requesting GitHub again
+- **WHEN** the cached listing is older than five minutes
+- **THEN** the next visit requests a fresh listing
+
+#### Scenario: Pre-releases hidden until shown
+
+- **WHEN** releases load and the user has not shown pre-releases
+- **THEN** prerelease rows are not displayed
+- **WHEN** the user turns the pre-release display on
+- **THEN** the already loaded prerelease rows are displayed with their prerelease badge
+
 #### Scenario: Release rows identify relative versions
 
 - **WHEN** releases load
-- **THEN** each row shows its tag, publish date, and prerelease or current-version badge where applicable
+- **THEN** each displayed row shows its tag, publish date, and prerelease or current-version badge where applicable
 - **AND** newer/older labels appear only when both the release tag and the running version parse
 
 ### Requirement: Checksum Verification or Explicit Confirmation

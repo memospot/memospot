@@ -1,5 +1,6 @@
 import type { CurrentServerInfo } from "./types/gen/CurrentServerInfo";
 import type { OperationPhase } from "./types/gen/OperationPhase";
+import type { ReleaseListEntry } from "./types/gen/ReleaseListEntry";
 import type { SessionState } from "./types/gen/SessionState";
 
 const TERMINAL_PHASES: ReadonlySet<OperationPhase> = new Set([
@@ -212,6 +213,99 @@ export function bundledDrift(
                 : info.bundledRelation === "older"
                   ? "bundledRunningNewer"
                   : null;
+    }
+}
+
+/**
+ * The running version's relation to the bundled version, for
+ * compact status fragments. The backend `bundledRelation`
+ * describes the bundled candidate against the running version,
+ * so behind/ahead cells invert here: a bundled candidate that
+ * is newer means the running version is older than the bundle.
+ */
+export type RunningToBundledRelation = "older" | "newer" | "equal";
+
+export function runningToBundledRelation(
+    info: Pick<CurrentServerInfo, "targetKind" | "binaryOrigin" | "bundledRelation">
+): RunningToBundledRelation | null {
+    switch (bundledDrift(info)) {
+        case "overrideBehind":
+        case "explicitBehind":
+        case "bundledRunningOlder":
+            return "older";
+        case "overrideAhead":
+        case "explicitAhead":
+        case "bundledRunningNewer":
+            return "newer";
+        case "overrideEqual":
+        case "explicitEqual":
+            return "equal";
+        default:
+            return null;
+    }
+}
+
+/**
+ * Per-source release-listing cache persisted in webview storage
+ * with a five-minute TTL, so listing requests repeat at most
+ * once per source per TTL window.
+ */
+export const RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const RELEASE_CACHE_STORAGE_KEY = "memospot-server-updater-releases-v1";
+
+export interface CachedReleaseList {
+    releases: ReleaseListEntry[];
+    page: number;
+    exhausted: boolean;
+    expiresAt: number;
+}
+
+export interface ReleaseCacheStorage {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+}
+
+function isCachedReleaseList(value: unknown): value is CachedReleaseList {
+    if (typeof value !== "object" || value === null) return false;
+    const entry = value as Partial<CachedReleaseList>;
+    return (
+        Array.isArray(entry.releases) &&
+        typeof entry.page === "number" &&
+        typeof entry.exhausted === "boolean" &&
+        typeof entry.expiresAt === "number"
+    );
+}
+
+export function readReleaseCache(
+    storage: ReleaseCacheStorage,
+    now: number
+): Map<string, CachedReleaseList> {
+    const cache = new Map<string, CachedReleaseList>();
+    try {
+        const raw = storage.getItem(RELEASE_CACHE_STORAGE_KEY);
+        if (raw === null) return cache;
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null) return cache;
+        for (const [source, entry] of Object.entries(parsed)) {
+            if (!isCachedReleaseList(entry) || entry.expiresAt <= now) continue;
+            cache.set(source, entry);
+        }
+    } catch (err) {
+        console.warn("Failed to read the server-updater release cache:", err);
+        return new Map();
+    }
+    return cache;
+}
+
+export function persistReleaseCache(
+    storage: ReleaseCacheStorage,
+    cache: ReadonlyMap<string, CachedReleaseList>
+) {
+    try {
+        storage.setItem(RELEASE_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(cache)));
+    } catch (err) {
+        console.warn("Failed to persist the server-updater release cache:", err);
     }
 }
 
