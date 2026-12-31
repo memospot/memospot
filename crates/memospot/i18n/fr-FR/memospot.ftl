@@ -98,12 +98,13 @@ panic-log-config-reset-error =
 panic-log-config-write-error =
     Impossible d'écrire le fichier de configuration du journal :
     { $file }
-panic-orphaned-server-unterminable = Un serveur Memos d'une exécution précédente est toujours en cours d'exécution et n'a pas pu être arrêté !
+panic-orphaned-server-unterminable =
+    Un serveur Memos d'une exécution précédente est toujours en cours d'exécution et n'a pas pu être arrêté !
     Port : { $port }
     PID : { $pid }
     Exécutable : { $executable }
     Configuration : { $config }
-
+    
     Arrêtez ce processus manuellement, puis redémarrez Memospot.
     Le démarrage d'un second serveur sur la même base de données a été empêché.
 panic-portpicker-error = Impossible de trouver un port libre auquel lier les mémos !
@@ -144,10 +145,11 @@ warn-failed-to-backup-database =
     Échec de la sauvegarde de la base de données :
     
     { $error }
-warn-unmanaged-memos-responder = Un serveur Memos est déjà en cours d'exécution sur le port précédent !
+warn-unmanaged-memos-responder =
+    Un serveur Memos est déjà en cours d'exécution sur le port précédent !
     Port précédent : { $prev_port }
     Nouveau port : { $new_port }
-
+    
     Memospot utilisera le nouveau port.
     Si l'autre serveur partage cette base de données, arrêtez-le ; sinon mettez à jour les clients liés à l'ancien port.
 windowmenu = &Fenêtre
