@@ -13,6 +13,7 @@ export interface Props extends HTMLAttributes<HTMLDivElement> {
     state?: boolean;
     children?: Snippet;
     disabled?: boolean;
+    tone?: "default" | "warning";
     bg?: string;
     searchId?: string;
     searchLabel?: string;
@@ -25,6 +26,7 @@ let {
     state = $bindable(undefined),
     children,
     disabled,
+    tone = "default",
     bg = "bg-card",
     searchId,
     searchLabel,
@@ -45,9 +47,12 @@ const normalizedSearchKeywords = $derived(normalizeSettingSearchKeywords(searchK
   data-setting-label={normalizedSearchLabel}
   data-setting-keywords={normalizedSearchKeywords}
   class={[
-      "w-full h-full flex flex-col rounded-xl p-4 space-y-3 border border-opacity-0 hover:border-opacity-100",
+      "w-full flex flex-col rounded-xl p-4 space-y-3 border",
+      tone === "warning"
+          ? "border-amber-600/50 dark:border-amber-500/50"
+          : "border-opacity-0 hover:border-opacity-100",
       className,
-      bg
+      tone === "warning" ? "bg-amber-200/40 dark:bg-amber-500/10" : bg
   ]}
 >
   <div class="w-full flex flex-row">
@@ -67,7 +72,7 @@ const normalizedSearchKeywords = $derived(normalizeSettingSearchKeywords(searchK
     {/if}
 
     <div class="self-center justify-end">
-      <Switch bind:checked={state} />
+      <Switch bind:checked={state} {disabled} />
     </div>
   </div>
   {#if children}

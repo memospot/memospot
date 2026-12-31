@@ -2,18 +2,33 @@
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { onMount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { Button } from "#lib/components/ui/button";
-import { m } from "#lib/i18n";
+import { ChoiceList, ChoiceRow } from "#lib/components/ui/choice-list";
 import {
-    bundledDrift,
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue
+} from "#lib/components/ui/select";
+import { SettingToggle } from "#lib/components/ui/setting/index";
+import { Switch } from "#lib/components/ui/switch";
+import { m } from "#lib/i18n";
+import { readReduceAnimation } from "#lib/reduceAnimation";
+import {
     formatBytes,
     formatElapsed,
     isActivePhase,
     isPrereleaseTag,
     mergeSessionState,
     PHASE_ORDER,
+    persistReleaseCache,
     progressPercent,
-    relationFor
+    RELEASE_CACHE_TTL_MS,
+    readReleaseCache,
+    relationFor,
+    runningToBundledRelation
 } from "#lib/serverUpdater";
 import {
     adoptBundledServer,
@@ -38,6 +53,9 @@ import type { SessionState } from "#lib/types/gen/SessionState";
 const PRESET_MEMOSPOT = "memospot/memos-builds";
 const PRESET_UPSTREAM = "usememos/memos";
 const PRESET_CUSTOM = "custom";
+const PRESET_BUNDLED = "bundled";
+
+const reduceAnimation = readReduceAnimation();
 
 let updaterState = $state<ServerUpdaterState | null>(null);
 let session = $state<SessionState | null>(null);
@@ -53,12 +71,27 @@ let sourcePreset = $state(PRESET_MEMOSPOT);
 let customSource = $state("");
 let sourceError = $state<string | null>(null);
 let globText = $state("");
+let customPattern = $state(false);
+let showPrereleases = $state(false);
 let actionError = $state<string | null>(null);
 let formDirty = $state(false);
 let selfManagementOptedIn = $state(false);
 let selfManagementOptInInitialized = false;
 let resolveGeneration = 0;
 let loadGeneration = 0;
+// Release lists are cached per source in webview storage with a
+// five-minute TTL (see serverUpdater.ts), so reloading the window
+// or revisiting a source never repeats a GitHub listing request
+// inside the TTL.
+const releaseCacheStorage = {
+    getItem: (key: string) => localStorage.getItem(key),
+    setItem: (key: string, value: string) => localStorage.setItem(key, value)
+};
+const releaseCache = new SvelteMap(readReleaseCache(releaseCacheStorage, Date.now()));
+
+function persistCache() {
+    persistReleaseCache(releaseCacheStorage, releaseCache);
+}
 let startedAt = $state<number | null>(null);
 let now = $state(Date.now());
 
@@ -80,6 +113,76 @@ const phaseSteps = $derived(
 const percent = $derived(progressPercent(activeSession));
 const globEdited = $derived(globText.trim().length > 0);
 const versionControlsDisabled = $derived(!selfManagementOptedIn);
+const bundledSelected = $derived(sourcePreset === PRESET_BUNDLED);
+const showBundledOption = $derived(
+    updaterState !== null && bundledOptionAvailable(updaterState.current)
+);
+const bundledVersionLabel = $derived(
+    updaterState?.current.bundledVersion ?? m.serverUpdaterVersionUnknown()
+);
+const bundledOptionLabel = $derived(
+    m.serverUpdaterSourceBundled({ version: bundledVersionLabel })
+);
+const sourceItems = $derived([
+    ...(showBundledOption ? [{ value: PRESET_BUNDLED, label: bundledOptionLabel }] : []),
+    { value: PRESET_MEMOSPOT, label: m.serverUpdaterPresetMemospotBuilds() },
+    { value: PRESET_UPSTREAM, label: m.serverUpdaterPresetUpstream() },
+    { value: PRESET_CUSTOM, label: m.serverUpdaterPresetCustom() }
+]);
+const displayedReleases = $derived(
+    showPrereleases ? releases : releases.filter((release) => !release.prerelease)
+);
+const pillOrigin = $derived.by((): string => {
+    const info = updaterState?.current;
+    if (info?.targetKind === "remote") return m.serverUpdaterRemoteTarget();
+    if (info !== undefined && info.targetKind !== "managed") {
+        return m.serverUpdaterVersionSourceUnknown();
+    }
+    switch (info?.binaryOrigin) {
+        case "override":
+            return m.serverUpdaterBinaryOverride();
+        case "explicit":
+            return m.serverUpdaterBinaryExplicit();
+        default:
+            return m.serverUpdaterBinaryBundled();
+    }
+});
+const pillBundledSegment = $derived.by((): string | null => {
+    const info = updaterState?.current;
+    if (info === undefined) return null;
+    const bundled = info.bundledVersion ?? m.serverUpdaterVersionUnknown();
+    switch (runningToBundledRelation(info)) {
+        case "older":
+            return m.serverUpdaterDriftOlderThanBundled({ bundled });
+        case "newer":
+            return m.serverUpdaterDriftNewerThanBundled({ bundled });
+        case "equal":
+            return m.serverUpdaterDriftMatchesBundled({ bundled });
+        default:
+            return info.bundledVersion === null
+                ? m.serverUpdaterBundledUnknown()
+                : m.serverUpdaterBundledNamed({ bundled });
+    }
+});
+const remainingPhaseLabels = $derived.by((): string => {
+    if (phase === null) return "";
+    const index = phaseSteps.indexOf(phase);
+    if (index < 0) return "";
+    return phaseSteps
+        .slice(index + 1)
+        .filter(
+            (step) =>
+                step !== "awaitingConfirmation" &&
+                step !== "rollingBack" &&
+                step !== "recovering"
+        )
+        .map((step) => phaseLabel(step))
+        .join(" → ");
+});
+/** Whether the bundled source option is offered for this bound server. */
+function bundledOptionAvailable(current: ServerUpdaterState["current"]): boolean {
+    return current.binaryOrigin === "override" && current.targetKind === "managed";
+}
 
 function effectiveSource(): string {
     return sourcePreset === PRESET_CUSTOM ? customSource.trim() : sourcePreset;
@@ -114,6 +217,16 @@ function phaseLabel(value: OperationPhase): string {
     }
 }
 
+/** Apply the persisted release source to the form choice. */
+function applyPersistedSourceChoice(persistedSource: string) {
+    if (persistedSource === PRESET_MEMOSPOT || persistedSource === PRESET_UPSTREAM) {
+        sourcePreset = persistedSource;
+    } else {
+        sourcePreset = PRESET_CUSTOM;
+        customSource = persistedSource;
+    }
+}
+
 async function refreshState(syncForm = true, deriveOptIn = false) {
     try {
         const state = await getServerUpdaterState();
@@ -127,39 +240,65 @@ async function refreshState(syncForm = true, deriveOptIn = false) {
         if (state.activeOperation !== null) {
             session = mergeSessionState(session, state.activeOperation);
         }
+        const bundledStillAvailable = bundledOptionAvailable(state.current);
+        const droppedBundledChoice = sourcePreset === PRESET_BUNDLED && !bundledStillAvailable;
+        const sourceBeforeSync = effectiveSource();
         // Never clobber typed-but-uncommitted form input: focus
         // and terminal-event refreshes preserve in-progress edits.
         if (syncForm) {
-            if (
-                state.preferences.source === PRESET_MEMOSPOT ||
-                state.preferences.source === PRESET_UPSTREAM
-            ) {
-                sourcePreset = state.preferences.source;
-            } else {
-                sourcePreset = PRESET_CUSTOM;
-                customSource = state.preferences.source;
+            const keepBundledChoice = sourcePreset === PRESET_BUNDLED && bundledStillAvailable;
+            if (!keepBundledChoice) {
+                applyPersistedSourceChoice(state.preferences.source);
             }
             globText = state.preferences.globOverride ?? "";
+            customPattern = globText.trim().length > 0;
+        } else if (droppedBundledChoice) {
+            // Adopt finished under a dirty form: clamp the dangling
+            // bundled choice to the persisted source and reload it.
+            applyPersistedSourceChoice(state.preferences.source);
+        }
+        if (effectiveSource() !== sourceBeforeSync) {
+            void loadReleases(true);
         }
     } catch (err) {
         actionError = String(err);
     }
 }
 
+function withoutCachedRelations(releases: ReleaseListEntry[]): ReleaseListEntry[] {
+    return releases.map((release) => ({ ...release, relation: "unknown" as const }));
+}
+
 async function loadReleases(reset: boolean) {
     if (loadingReleases && !reset) return;
     const generation = ++loadGeneration;
+    const source = effectiveSource();
     if (reset) {
         // A new source/load invalidates the previous selection
         // immediately, not only when the response lands.
         selectedTag = null;
         resolved = null;
         chosenAsset = null;
+        const cached = releaseCache.get(source);
+        if (cached !== undefined && cached.expiresAt > Date.now()) {
+            // Cached backend relations were computed against an
+            // older running version; never replay them as labels.
+            releases = withoutCachedRelations(cached.releases);
+            releasesPage = cached.page;
+            releasesExhausted = cached.exhausted;
+            sourceError = null;
+            loadingReleases = false;
+            return;
+        }
+        if (cached !== undefined) {
+            releaseCache.delete(source);
+            persistCache();
+        }
     }
     loadingReleases = true;
     try {
         const page = reset ? 1 : releasesPage + 1;
-        const result = await listServerUpdaterReleases(effectiveSource(), page);
+        const result = await listServerUpdaterReleases(source, page);
         if (generation !== loadGeneration) return;
         const incoming = result.releases;
         if (reset) {
@@ -174,6 +313,13 @@ async function loadReleases(reset: boolean) {
         releasesPage = page;
         releasesExhausted = incoming.length === 0;
         sourceError = null;
+        releaseCache.set(source, {
+            releases: withoutCachedRelations(releases),
+            page: releasesPage,
+            exhausted: releasesExhausted,
+            expiresAt: Date.now() + RELEASE_CACHE_TTL_MS
+        });
+        persistCache();
     } catch (err) {
         if (generation !== loadGeneration) return;
         sourceError = String(err);
@@ -224,7 +370,13 @@ async function persistSource(slug: string) {
     // persists during the UI polishing pass.
     try {
         const preferences = await setServerUpdaterSource(slug);
+        if (sourcePreset === PRESET_CUSTOM) {
+            // The backend canonicalizes GitHub URLs to owner/repo;
+            // adopt it so cache keys and later syncs stay consistent.
+            customSource = preferences.source;
+        }
         globText = preferences.globOverride ?? "";
+        customPattern = globText.trim().length > 0;
         formDirty = false;
         sourceError = null;
         await loadReleases(true);
@@ -248,6 +400,10 @@ function invalidateSourceState() {
 }
 
 async function handlePresetChange() {
+    if (sourcePreset === PRESET_BUNDLED) {
+        invalidateSourceState();
+        return;
+    }
     invalidateSourceState();
     if (sourcePreset === PRESET_CUSTOM) {
         if (customSource.trim().length > 0) {
@@ -255,6 +411,8 @@ async function handlePresetChange() {
         } else {
             releases = [];
             releasesExhausted = true;
+            globText = "";
+            customPattern = false;
         }
         return;
     }
@@ -266,6 +424,8 @@ async function handleCustomSourceChange() {
     if (customSource.trim().length === 0) {
         releases = [];
         releasesExhausted = true;
+        globText = "";
+        customPattern = false;
         sourceError = null;
         return;
     }
@@ -274,6 +434,7 @@ async function handleCustomSourceChange() {
 
 async function handleGlobChange() {
     try {
+        actionError = null;
         await setServerUpdaterGlob(effectiveSource(), globEdited ? globText.trim() : null);
         formDirty = false;
     } catch (err) {
@@ -282,14 +443,40 @@ async function handleGlobChange() {
     await resolveSelected();
 }
 
-async function resetGlob() {
-    globText = "";
-    await handleGlobChange();
+async function handleCustomPatternChange(checked: boolean) {
+    customPattern = checked;
+    if (!checked) {
+        const hadPattern = globEdited;
+        globText = "";
+        if (hadPattern && effectiveSource().length > 0) {
+            await handleGlobChange();
+        } else {
+            formDirty = false;
+        }
+    } else {
+        // An enabled pattern with no typed glob yet is uncommitted
+        // form state; mark it dirty so a focus refresh cannot
+        // re-derive the switch back off.
+        formDirty = true;
+    }
+}
+
+function handleShowPrereleasesChange(checked: boolean) {
+    showPrereleases = checked;
+    if (!checked) {
+        const selected = releases.find((release) => release.tag === selectedTag);
+        if (selected?.prerelease) {
+            resolveGeneration += 1;
+            resolving = false;
+            selectedTag = null;
+            resolved = null;
+            chosenAsset = null;
+        }
+    }
 }
 
 const installDisabledReason = $derived.by((): string | null => {
     if (busy) return m.serverUpdaterBusy();
-    if (!selfManagementOptedIn) return m.serverUpdaterSelfManagedOptInRequired();
     const disabled = updaterState?.disabledReason ?? null;
     if (disabled === "binaryPathSet") return m.serverUpdaterDisabledBinaryPath();
     if (disabled === "remoteTarget") return m.serverUpdaterDisabledRemote();
@@ -342,38 +529,10 @@ async function handleInstall() {
     }
 }
 
-const driftCopy = $derived.by((): string | null => {
-    const currentInfo = updaterState?.current;
-    if (currentInfo === undefined) return null;
-    const drift = bundledDrift(currentInfo);
-    if (drift === null) return null;
-    const bundled = currentInfo.bundledVersion ?? "";
-    const current = currentInfo.version ?? "";
-    switch (drift) {
-        case "overrideBehind":
-            return m.serverUpdaterDriftOverrideBehind({ bundled, current });
-        case "overrideAhead":
-            return m.serverUpdaterDriftOverrideAhead({ bundled, current });
-        case "overrideEqual":
-            return m.serverUpdaterDriftOverrideEqual({ bundled });
-        case "explicitBehind":
-            return m.serverUpdaterDriftExplicitBehind({ bundled, current });
-        case "explicitAhead":
-            return m.serverUpdaterDriftExplicitAhead({ bundled, current });
-        case "explicitEqual":
-            return m.serverUpdaterDriftExplicitEqual({ bundled });
-        case "bundledRunningOlder":
-            return m.serverUpdaterDriftBundledRunningOlder({ bundled, current });
-        case "bundledRunningNewer":
-            return m.serverUpdaterDriftBundledRunningNewer({ bundled, current });
-    }
-});
-
 const adoptDisabledReason = $derived.by((): string | null => {
     const state = updaterState;
     if (state === null) return m.serverUpdaterAdoptUnknown();
     if (busy) return m.serverUpdaterBusy();
-    if (!selfManagementOptedIn) return m.serverUpdaterSelfManagedOptInRequired();
     const disabled = state.disabledReason;
     if (disabled === "binaryPathSet") return m.serverUpdaterDisabledBinaryPath();
     if (disabled === "remoteTarget") return m.serverUpdaterDisabledRemote();
@@ -467,14 +626,28 @@ onMount(() => {
     // releases load, so the initial list must not race ahead of it.
     void (async () => {
         await refreshState(!formDirty);
-        await loadReleases(true);
+        if (!loadingReleases) {
+            await loadReleases(true);
+        }
     })();
     const onFocus = () => void refreshState(!formDirty);
     window.addEventListener("focus", onFocus);
     let unlisten: (() => void) | null = null;
     let unlistenShown: (() => void) | null = null;
     void listen("server-updater-shown", () => {
-        void refreshState(!formDirty, true);
+        void (async () => {
+            await refreshState(!formDirty, true);
+            // The window only hides while closed, so a reopen past
+            // the cache TTL must revalidate instead of showing the
+            // stale in-memory list; fresh entries stay untouched.
+            const source = effectiveSource();
+            if (!bundledSelected && !loadingReleases && source.length > 0) {
+                const cached = releaseCache.get(source);
+                if (cached === undefined || cached.expiresAt <= Date.now()) {
+                    await loadReleases(true);
+                }
+            }
+        })();
     })
         .then((dispose) => {
             unlistenShown = dispose;
@@ -524,465 +697,537 @@ const rollbackDisabled = $derived(
 );
 </script>
 
-<div class="container mx-auto max-w-3xl p-4">
-  <h1 class="mb-4 text-xl font-semibold">{m.serverUpdaterTitle()}</h1>
+<div class="mx-auto flex h-dvh w-full max-w-5xl flex-col p-4">
+  <div class="min-h-0 flex-1 overflow-y-auto ps-4 pe-4">
+    <div>
+      <h1 class="font-semibold uppercase tracking-[0.09rem] text-sm text-foreground mb-1">
+        {m.serverUpdaterTitle()}
+      </h1>
+      <p class="text-sm text-muted-foreground">{m.serverUpdaterOverview()}</p>
+    </div>
 
-  <section
-    class="mb-4 rounded-xl border border-warning/60 bg-warning/10 p-3"
-    aria-labelledby="self-managed-heading"
-  >
-    <h2 id="self-managed-heading" class="font-medium">{m.serverUpdaterSelfManagedTitle()}</h2>
-    <p class="mt-1 text-sm">{m.serverUpdaterSelfManagedText()}</p>
-    <label class="mt-2 flex items-center gap-2 text-sm">
-      <input
-        type="checkbox"
-        bind:checked={selfManagementOptedIn}
-        disabled={updaterState === null}
-      />
-      {m.serverUpdaterSelfManagedOptIn()}
-    </label>
-  </section>
-
-  {#if actionError !== null}
-    <p
-      class="mb-3 rounded border border-destructive/50 bg-destructive/10 p-2 text-sm"
-      role="alert"
-    >
-      {m.serverUpdaterError({ error: actionError })}
-    </p>
-  {/if}
-
-  {#if updaterState?.recoveryRequired}
-    <section
-      class="mb-4 rounded-xl border border-warning/60 bg-warning/10 p-3"
-      aria-labelledby="recovery-heading"
-    >
-      <h2 id="recovery-heading" class="font-medium">{m.serverUpdaterRecoveryTitle()}</h2>
-      <p class="mt-1 text-sm">
-        {
-          updaterState.journal?.corrupt
-          ? m.serverUpdaterRecoveryCorruptText()
-          : m.serverUpdaterRecoveryText()
-        }
-      </p>
-      {#if updaterState.journal !== null &&
-    updaterState.journal !== undefined &&
-    updaterState.journal.backupId !== ""}
-        <p class="mt-1 text-sm font-mono">
-          {updaterState.journal.backupId} · {updaterState.journal.targetTag} · port {
-            updaterState.journal.port
-          }
-        </p>
-      {/if}
-      <Button class="mt-2" disabled={busy} onclick={() => void handleRecover()}>
-        {m.serverUpdaterRecoverButton()}
-      </Button>
-    </section>
-  {/if}
-
-  <section class="mb-4 rounded-xl border bg-card p-3" aria-labelledby="current-heading">
-    <h2 id="current-heading" class="font-medium">{m.serverUpdaterCurrentServer()}</h2>
     {#if updaterState !== null}
-      <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt>{m.serverUpdaterVersion()}</dt>
-        <dd>
-          {updaterState.current.version ?? m.serverUpdaterVersionUnknown()}
-          ({
-            updaterState.current.versionSource === "runtime"
-            ? m.serverUpdaterVersionSourceRuntime()
-            : updaterState.current.versionSource === "overrideRecord"
-              ? m.serverUpdaterVersionSourceOverrideRecord()
-              : m.serverUpdaterVersionSourceUnknown()
-          })
-        </dd>
-        <dt>{m.serverUpdaterBundledVersion()}</dt>
-        <dd>{updaterState.current.bundledVersion ?? m.serverUpdaterVersionUnknown()}</dd>
-      </dl>
-      <p class="mt-1 text-sm text-muted-foreground">
-        {
-          updaterState.current.binaryOrigin === "bundled"
-          ? m.serverUpdaterBinaryBundled()
-          : updaterState.current.binaryOrigin === "override"
-            ? m.serverUpdaterBinaryOverride()
-            : m.serverUpdaterBinaryExplicit()
-        }
-      </p>
       {#if updaterState.current.brokenOverride}
-        <p class="mt-2 text-sm text-warning">{m.serverUpdaterBrokenOverride()}</p>
+        <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+          {m.serverUpdaterBrokenOverride()}
+        </p>
       {/if}
       {#if updaterState.current.binaryPathSet}
-        <p class="mt-1 text-sm">{m.serverUpdaterBinaryPathSet()}</p>
-      {:else if updaterState.current.targetKind === "remote"}
-        <p class="mt-1 text-sm">{m.serverUpdaterRemoteTarget()}</p>
+        <p class="mt-1 text-xs text-muted-foreground">{m.serverUpdaterBinaryPathSet()}</p>
       {/if}
       {#if updaterState.current.demoMode}
-        <p class="mt-1 text-sm">{m.serverUpdaterDemoMode()}</p>
+        <p class="mt-1 text-xs text-muted-foreground">{m.serverUpdaterDemoMode()}</p>
       {/if}
-      {#if driftCopy !== null}
-        <p class="mt-1 text-sm text-muted-foreground">{driftCopy}</p>
-      {/if}
-      {#if updaterState.current.binaryOrigin === "override"}
-        <div class="mt-2 flex items-center gap-3">
-          <Button disabled={adoptDisabledReason !== null} onclick={() => void handleAdopt()}>
-            {m.serverUpdaterAdopt()}
-          </Button>
-          {#if adoptDisabledReason !== null}
-            <p class="text-sm text-muted-foreground">{adoptDisabledReason}</p>
+    {/if}
+
+    {#if actionError !== null}
+      <p
+        class="mt-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm"
+        role="alert"
+      >
+        {m.serverUpdaterError({ error: actionError })}
+      </p>
+    {/if}
+
+    {#if updaterState?.recoveryRequired}
+      <section
+        class="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2.5"
+        aria-labelledby="recovery-heading"
+      >
+        <div class="mr-auto text-sm">
+          <h2 id="recovery-heading" class="font-semibold">{m.serverUpdaterRecoveryTitle()}</h2>
+          <p>
+            {
+              updaterState.journal?.corrupt
+              ? m.serverUpdaterRecoveryCorruptText()
+              : m.serverUpdaterRecoveryText()
+            }
+          </p>
+          {#if updaterState.journal !== null &&
+    updaterState.journal !== undefined &&
+    updaterState.journal.backupId !== ""}
+            <p class="font-mono text-xs text-muted-foreground">
+              {updaterState.journal.backupId} · {updaterState.journal.targetTag} · port {
+                updaterState.journal.port
+              }
+            </p>
           {/if}
         </div>
-      {/if}
-      <Button
-        class="mt-2"
-        variant="secondary"
-        onclick={() => openBackupManager().catch((err) => (actionError = String(err)))}
-      >
-        {m.backupManagerManageShort()}
-      </Button>
-    {:else}
-      <p class="mt-1 text-sm">…</p>
-    {/if}
-  </section>
-
-  <section class="mb-4 rounded-xl border bg-card p-3" aria-labelledby="source-heading">
-    <h2 id="source-heading" class="font-medium">{m.serverUpdaterSource()}</h2>
-    <div class="mt-2 flex flex-col gap-2">
-      <label class="text-sm" for="source-preset">{m.serverUpdaterSource()}</label>
-      <select
-        id="source-preset"
-        class="w-full rounded border bg-background p-2 text-sm"
-        disabled={versionControlsDisabled}
-        value={sourcePreset}
-        onchange={(event) => {
-            sourcePreset = event.currentTarget.value;
-            void handlePresetChange();
-        }}
-      >
-        <option value={PRESET_MEMOSPOT}>{m.serverUpdaterPresetMemospotBuilds()}</option>
-        <option value={PRESET_UPSTREAM}>{m.serverUpdaterPresetUpstream()}</option>
-        <option value={PRESET_CUSTOM}>{m.serverUpdaterPresetCustom()}</option>
-      </select>
-      {#if sourcePreset === PRESET_CUSTOM}
-        <label class="text-sm" for="source-custom">{m.serverUpdaterCustomSource()}</label>
-        <input
-          id="source-custom"
-          class="w-full rounded border bg-background p-2 font-mono text-sm"
-          disabled={versionControlsDisabled}
-          bind:value={customSource}
-          oninput={() => {
-              formDirty = true;
-          }}
-          onchange={() => void handleCustomSourceChange()}
-          placeholder="owner/repo"
-        />
-        <p class="text-sm text-warning">{m.serverUpdaterCustomSourceNotice()}</p>
-      {/if}
-      {#if sourceError !== null}
-        <p class="text-sm text-destructive" role="alert">
-          {m.serverUpdaterError({ error: sourceError })}
-        </p>
-      {/if}
-    </div>
-  </section>
-
-  <section class="mb-4 rounded-xl border bg-card p-3" aria-labelledby="releases-heading">
-    <h2 id="releases-heading" class="font-medium">{m.serverUpdaterReleases()}</h2>
-    <ul class="mt-2 flex flex-col gap-1" aria-label={m.serverUpdaterReleases()}>
-      {#each releases as release (release.tag)}
-        {@const relation = relationFor(updaterState?.current.version, release.tag) ?? release.relation}
-        <li>
-          <button
-            type="button"
-            class="
-              flex w-full flex-wrap items-center gap-2 rounded border p-2 text-left text-sm {selectedTag ===
-              release.tag
-              ? 'border-primary bg-primary/10'
-              : 'border-transparent'}
-            "
-            disabled={versionControlsDisabled}
-            aria-pressed={selectedTag === release.tag}
-            onclick={() => {
-                selectedTag = release.tag;
-                void resolveSelected();
-            }}
-          >
-            <span class="font-mono font-medium">{release.tag}</span>
-            {#if release.publishedAt}
-              <span class="text-muted-foreground">{release.publishedAt.slice(0, 10)}</span>
-            {/if}
-            {#if release.prerelease}
-              <span class="rounded bg-secondary px-1 text-xs">{
-                m.serverUpdaterPrerelease()
-              }</span>
-            {/if}
-            {#if relation === "current"}
-              <span class="rounded bg-primary/20 px-1 text-xs">{
-                m.serverUpdaterReleaseCurrent()
-              }</span>
-            {:else if relation === "newer"}
-              <span class="rounded bg-secondary px-1 text-xs">{
-                m.serverUpdaterReleaseNewer()
-              }</span>
-            {:else if relation === "older"}
-              <span class="rounded bg-secondary px-1 text-xs">{
-                m.serverUpdaterReleaseOlder()
-              }</span>
-            {/if}
-          </button>
-        </li>
-      {/each}
-    </ul>
-    {#if releases.length === 0 && !loadingReleases}
-      <p class="mt-2 text-sm text-muted-foreground">{m.serverUpdaterNoReleases()}</p>
-    {/if}
-    {#if !releasesExhausted}
-      <Button
-        class="mt-2"
-        variant="secondary"
-        disabled={loadingReleases}
-        onclick={() => void loadReleases(false)}
-      >
-        {m.serverUpdaterLoadMore()}
-      </Button>
+        <Button disabled={busy} onclick={() => void handleRecover()}>
+          {m.serverUpdaterRecoverButton()}
+        </Button>
+      </section>
     {/if}
 
-    <div class="mt-4 flex flex-col gap-1">
-      <label class="text-sm" for="asset-glob">{m.serverUpdaterGlob()}</label>
-      <div class="flex gap-2">
-        <input
-          id="asset-glob"
-          class="w-full rounded border bg-background p-2 font-mono text-sm"
-          disabled={versionControlsDisabled}
-          bind:value={globText}
-          oninput={() => {
-              formDirty = true;
-          }}
-          onchange={() => void handleGlobChange()}
-          placeholder="memos-*-linux-*.tar.gz"
-        />
-        {#if globEdited}
-          <Button
-            variant="secondary"
-            disabled={versionControlsDisabled}
-            onclick={() => void resetGlob()}
-          >
-            {m.serverUpdaterGlobReset()}
-          </Button>
-        {/if}
-      </div>
-      <p class="text-xs text-muted-foreground">{m.serverUpdaterGlobAutoHint()}</p>
-    </div>
-
-    <div class="mt-3" aria-live="polite">
-      {#if resolving}
-        <p class="text-sm">…</p>
-      {:else if selectedTag === null}
-        <p class="text-sm text-muted-foreground">{m.serverUpdaterResolveHint()}</p>
-      {:else if resolved !== null && resolved.matches.length === 0}
-        <p class="text-sm text-destructive" role="alert">{m.serverUpdaterNoMatches()}</p>
-        <ul class="mt-1 flex flex-col gap-0.5 font-mono text-xs">
-          {#each resolved.availableAssets as asset (asset.name)}
-            <li>{asset.name} · {formatBytes(asset.size)}</li>
-          {/each}
-        </ul>
-      {:else if resolved !== null && resolved.matches.length > 1}
-        <p class="text-sm">{m.serverUpdaterPickAsset()}</p>
-        <ul class="mt-1 flex flex-col gap-1">
-          {#each resolved.matches as asset (asset.name)}
-            <li>
-              <label class="flex items-center gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="asset-choice"
-                  value={asset.name}
-                  disabled={versionControlsDisabled}
-                  checked={chosenAsset === asset.name}
-                  onchange={() => {
-                      chosenAsset = asset.name;
-                  }}
-                />
-                <span class="font-mono">{asset.name}</span>
-                <span class="text-muted-foreground">{formatBytes(asset.size)}</span>
-              </label>
-            </li>
-          {/each}
-        </ul>
-      {:else if resolved !== null && resolved.matches.length === 1}
-        <p class="text-sm">
-          {m.serverUpdaterSingleAsset()}
-          <span class="font-mono">{resolved.matches[0]?.name}</span>
-          · {formatBytes(resolved.matches[0]?.size ?? 0)}
-        </p>
-      {/if}
-    </div>
-
-    <div class="mt-3 flex items-center gap-3">
-      <Button disabled={installDisabledReason !== null} onclick={() => void handleInstall()}>
-        {m.serverUpdaterInstall()}
-      </Button>
-      {#if installDisabledReason !== null}
-        <p class="text-sm text-muted-foreground">{installDisabledReason}</p>
-      {/if}
-    </div>
-  </section>
-
-  {#if busy && activeSession !== null && activeSession.kind !== null}
-    <section class="mb-4 rounded-xl border bg-card p-3" aria-labelledby="progress-heading">
-      <h2 id="progress-heading" class="font-medium">{m.serverUpdaterProgress()}</h2>
-      <ol class="mt-2 flex flex-wrap gap-1" aria-label={m.serverUpdaterProgress()}>
-        {#each phaseSteps as stepPhase (stepPhase)}
-          <li
-            class="
-              rounded px-1.5 py-0.5 text-xs {phase === stepPhase
-              ? 'bg-primary text-primary-foreground'
-              : 'bg-secondary'}
-            "
-            aria-current={phase === stepPhase ? "step" : undefined}
-          >
-            {phaseLabel(stepPhase)}
-          </li>
-        {/each}
-      </ol>
-      <div
-        class="mt-3 h-3 w-full overflow-hidden rounded bg-secondary"
-        role="progressbar"
-        aria-labelledby="progress-heading"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent === null ? undefined : Math.round(percent)}
-        aria-busy={busy}
-      >
-        <div
-          class="h-full bg-primary transition-[width]"
-          style={`width: ${percent === null ? (busy ? 100 : 0) : percent}%`}
+    <div class="mt-3 flex justify-center">
+      {#if updaterState !== null}
+        <span
+          class="inline-flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-sm"
         >
-        </div>
-      </div>
-      <p class="mt-1 text-sm">
-        {phaseLabel(phase ?? "idle")}
-        {#if Number(activeSession.totalBytes) > 0}
-          · {formatBytes(activeSession.receivedBytes)} / {formatBytes(activeSession.totalBytes)}
-        {/if}
-        {#if busy && startedAt !== null}
-          · {m.serverUpdaterElapsed()}: {formatElapsed(now - startedAt)}
-        {/if}
-      </p>
-      {#if activeSession.awaitingConfirmation}
-        <div class="mt-2 rounded border border-warning/60 bg-warning/10 p-2">
-          <p class="text-sm">{m.serverUpdaterConfirmUnverifiedText()}</p>
-          <Button
-            class="mt-1"
-            onclick={() => void confirmServerUpdaterUnverified().catch((err) => (actionError = String(err)))}
-          >
-            {m.serverUpdaterConfirmUnverifiedButton()}
-          </Button>
-        </div>
+          <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"></span>
+          {m.serverUpdaterVersion()}
+          <strong class="font-mono font-semibold">
+            {updaterState.current.version ?? m.serverUpdaterVersionUnknown()}
+          </strong>
+          <span class="text-muted-foreground">· {pillOrigin} · {pillBundledSegment}</span>
+        </span>
+      {:else}
+        <span class="rounded-full border bg-card px-3 py-1 text-sm text-muted-foreground"
+        >…</span>
       {/if}
-      {#if busy &&
+    </div>
+
+    <SettingToggle
+      class="mt-3"
+      name={m.serverUpdaterSelfManagedTitle()}
+      desc={m.serverUpdaterSelfManagedShort()}
+      tone="warning"
+      bind:state={selfManagementOptedIn}
+      disabled={updaterState === null}
+    />
+
+    {#if busy && activeSession !== null && activeSession.kind !== null}
+      <section class="mt-3 rounded-lg border bg-card p-3" aria-labelledby="progress-heading">
+        <h2 id="progress-heading" class="sr-only">{m.serverUpdaterProgress()}</h2>
+        <div class="flex flex-wrap items-baseline gap-3 text-sm">
+          <p class="font-medium" aria-live="polite">{phaseLabel(phase ?? "idle")}</p>
+          {#if Number(activeSession.totalBytes) > 0}
+            <p class="text-muted-foreground">
+              {formatBytes(activeSession.receivedBytes)} / {
+                formatBytes(activeSession.totalBytes)
+              }
+            </p>
+          {/if}
+          {#if busy && startedAt !== null}
+            <p class="text-muted-foreground">
+              {m.serverUpdaterElapsed()}: {formatElapsed(now - startedAt)}
+            </p>
+          {/if}
+          {#if busy &&
     (activeSession?.kind === "install" || activeSession?.kind === "adopt") &&
     phase !== "rollingBack"}
-        <Button
-          class="mt-2"
-          variant="secondary"
-          onclick={() => void cancelServerUpdaterInstall().catch((err) => (actionError = String(err)))}
+            <Button
+              class="ml-auto"
+              variant="secondary"
+              onclick={() => void cancelServerUpdaterInstall().catch((err) => (actionError = String(err)))}
+            >
+              {m.serverUpdaterCancel()}
+            </Button>
+          {/if}
+        </div>
+        <div
+          class="mt-2.5 h-2 w-full overflow-hidden rounded bg-secondary"
+          role="progressbar"
+          aria-labelledby="progress-heading"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent === null ? undefined : Math.round(percent)}
+          aria-busy={busy}
         >
-          {m.serverUpdaterCancel()}
+          <div
+            class="h-full bg-primary transition-[width] {percent === null ? 'animate-pulse' : ''}"
+            style={`width: ${percent === null ? (busy ? 100 : 0) : percent}%`}
+          >
+          </div>
+        </div>
+        {#if remainingPhaseLabels !== ""}
+          <p class="mt-1.5 text-xs text-muted-foreground">{remainingPhaseLabels}</p>
+        {/if}
+        {#if activeSession.awaitingConfirmation}
+          <div class="mt-2 rounded-lg border border-amber-600/50 bg-amber-200/40 p-2.5 dark:border-amber-500/50 dark:bg-amber-500/10">
+            <p class="text-sm">{m.serverUpdaterConfirmUnverifiedText()}</p>
+            <Button
+              class="mt-2"
+              variant="warning"
+              onclick={() => void confirmServerUpdaterUnverified().catch((err) => (actionError = String(err)))}
+            >
+              {m.serverUpdaterConfirmUnverifiedButton()}
+            </Button>
+          </div>
+        {/if}
+        {#if activeSession.error !== null}
+          <p class="mt-2 text-sm text-destructive" role="alert">
+            {m.serverUpdaterError({ error: activeSession.error })}
+          </p>
+        {/if}
+        {#if activeSession.logLines.length > 0}
+          <details class="mt-2">
+            <summary class="cursor-pointer text-xs text-muted-foreground">
+              {m.serverUpdaterProgress()}
+            </summary>
+            <ul class="mt-1 flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
+              {#each activeSession.logLines as line, index (index)}
+                <li>{line}</li>
+              {/each}
+            </ul>
+          </details>
+        {/if}
+      </section>
+    {:else if phase === "succeeded" && activeSession?.kind === "recover"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border border-emerald-600/40 bg-emerald-500/10 px-3 py-2 text-sm dark:border-emerald-500/40"
+        role="status"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterRecoveredTitle()}</h2>
+        <p class="text-muted-foreground">
+          {m.serverUpdaterRecoveredText({ backupId: activeSession?.resultBackupId ?? "" })}
+        </p>
+      </section>
+    {:else if phase === "succeeded"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border border-emerald-600/40 bg-emerald-500/10 px-3 py-2 text-sm dark:border-emerald-500/40"
+        role="status"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterSucceededTitle()}</h2>
+        <p class="text-muted-foreground">
+          {
+            m.serverUpdaterSucceededText({
+                version: activeSession?.resultVersion ?? "",
+                backupId: activeSession?.resultBackupId ?? ""
+            })
+          }
+        </p>
+      </section>
+    {:else if phase === "cancelled"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border bg-card px-3 py-2 text-sm"
+        role="status"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterCancelledTitle()}</h2>
+        <p class="text-muted-foreground">{m.serverUpdaterCancelledText()}</p>
+      </section>
+    {:else if phase === "rolledBack"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border border-amber-600/50 bg-amber-200/40 px-3 py-2 text-sm dark:border-amber-500/50 dark:bg-amber-500/10"
+        role="status"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterRolledBackTitle()}</h2>
+        {#if activeSession?.error}
+          <p class="text-muted-foreground">{activeSession.error}</p>
+        {/if}
+      </section>
+    {:else if phase === "failed"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm"
+        role="alert"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterFailedTitle()}</h2>
+        {#if activeSession?.error}
+          <p>{m.serverUpdaterError({ error: activeSession.error })}</p>
+        {/if}
+      </section>
+    {:else if phase === "critical"}
+      <section
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm"
+        role="alert"
+      >
+        <h2 class="font-semibold">{m.serverUpdaterCriticalTitle()}</h2>
+        {#if activeSession?.error}
+          <p>{m.serverUpdaterError({ error: activeSession.error })}</p>
+        {/if}
+      </section>
+    {/if}
+
+    <div class={`mt-4 grid gap-4 sm:grid-cols-[240px_minmax(0,1fr)] ${!selfManagementOptedIn ? "opacity-50" : ""}`}>
+      <div>
+        <span
+          id="source-label"
+          class="text-xs font-semibold uppercase tracking-[0.09rem] text-muted-foreground"
+        >
+          {m.serverUpdaterSource()}
+        </span>
+        <Select
+          type="single"
+          value={sourcePreset}
+          items={sourceItems}
+          onValueChange={(value) => {
+              sourcePreset = value;
+              void handlePresetChange();
+          }}
+          disabled={versionControlsDisabled}
+        >
+          <SelectTrigger class="mt-2 bg-card" aria-labelledby="source-label">
+            <SelectValue placeholder={m.serverUpdaterSource()} />
+          </SelectTrigger>
+          <SelectContent {reduceAnimation}>
+            {#each sourceItems as item (item.value)}
+              <SelectItem value={item.value} label={item.label}>
+                {item.label}
+              </SelectItem>
+            {/each}
+          </SelectContent>
+        </Select>
+        {#if sourcePreset === PRESET_CUSTOM}
+          <label class="mt-3 block text-sm" for="source-custom">
+            {m.serverUpdaterCustomSource()}
+          </label>
+          <input
+            id="source-custom"
+            class="mt-1 w-full rounded-md border bg-background p-2 font-mono text-sm"
+            disabled={versionControlsDisabled}
+            bind:value={customSource}
+            oninput={() => {
+                formDirty = true;
+            }}
+            onchange={() => void handleCustomSourceChange()}
+            placeholder="owner/repo"
+          />
+          <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+            {m.serverUpdaterCustomSourceNotice()}
+          </p>
+        {/if}
+        {#if sourceError !== null}
+          <p class="mt-2 text-sm text-destructive" role="alert">
+            {m.serverUpdaterError({ error: sourceError })}
+          </p>
+        {/if}
+      </div>
+
+      <div>
+        {#if !bundledSelected}
+          <div class="flex items-center gap-3">
+            <span class="flex items-center gap-2 text-sm">
+              <span class="w-40 flex-none">{m.serverUpdaterShowPrereleases()}</span>
+              <Switch
+                checked={showPrereleases}
+                disabled={versionControlsDisabled}
+                aria-label={m.serverUpdaterShowPrereleases()}
+                onCheckedChange={handleShowPrereleasesChange}
+              />
+            </span>
+            {#if !releasesExhausted}
+              <Button
+                class="ml-auto"
+                variant="secondary"
+                disabled={loadingReleases}
+                onclick={() => void loadReleases(false)}
+              >
+                {m.serverUpdaterLoadMore()}
+              </Button>
+            {/if}
+          </div>
+
+          <ChoiceList class="mt-2.5" scrollable label={m.serverUpdaterReleases()}>
+            {#each displayedReleases as release, index (release.tag)}
+              {@const relation = relationFor(updaterState?.current.version, release.tag) ?? release.relation}
+              <li>
+                <ChoiceRow
+                  selected={selectedTag === release.tag}
+                  isFirst={index === 0}
+                  isLast={index === displayedReleases.length - 1}
+                  disabled={versionControlsDisabled}
+                  onclick={() => {
+                      selectedTag = release.tag;
+                      void resolveSelected();
+                  }}
+                >
+                  <span class="font-mono font-medium">{release.tag}</span>
+                  {#if release.prerelease}
+                    <span
+                      class="rounded bg-amber-500/15 px-1 text-xs font-medium text-amber-800 dark:text-amber-300"
+                    >
+                      {m.serverUpdaterPrerelease()}
+                    </span>
+                  {/if}
+                  {#if relation === "current"}
+                    <span class="rounded bg-primary/15 px-1 text-xs font-medium text-primary">
+                      {m.serverUpdaterReleaseCurrent()}
+                    </span>
+                  {:else if relation === "newer"}
+                    <span class="rounded bg-secondary px-1 text-xs font-medium">
+                      {m.serverUpdaterReleaseNewer()}
+                    </span>
+                  {:else if relation === "older"}
+                    <span
+                      class="rounded bg-secondary px-1 text-xs font-medium text-muted-foreground"
+                    >
+                      {m.serverUpdaterReleaseOlder()}
+                    </span>
+                  {/if}
+                  {#snippet trailing()}
+                    {#if release.publishedAt}
+                      <span class="text-muted-foreground">
+                        {release.publishedAt.slice(0, 10)}
+                      </span>
+                    {/if}
+                  {/snippet}
+                </ChoiceRow>
+              </li>
+            {/each}
+          </ChoiceList>
+          {#if releases.length === 0 && !loadingReleases}
+            <p class="mt-2 text-sm text-muted-foreground">{m.serverUpdaterNoReleases()}</p>
+          {/if}
+
+          <div class="mt-3 flex items-center gap-2">
+            <span class="flex items-center gap-2 text-sm">
+              <span class="w-40 flex-none">{m.serverUpdaterCustomAssetPattern()}</span>
+              <Switch
+                checked={customPattern}
+                disabled={versionControlsDisabled}
+                aria-label={m.serverUpdaterCustomAssetPattern()}
+                onCheckedChange={(checked) => void handleCustomPatternChange(checked)}
+              />
+            </span>
+            <input
+              class="min-w-0 flex-1 rounded-md border bg-background p-2 font-mono text-sm disabled:opacity-40"
+              disabled={!customPattern || versionControlsDisabled}
+              bind:value={globText}
+              oninput={() => {
+                  formDirty = true;
+              }}
+              onchange={() => void handleGlobChange()}
+              placeholder="memos-*-linux-*.tar.gz"
+              aria-label={m.serverUpdaterGlob()}
+            />
+          </div>
+          {#if !customPattern}
+            <p class="mt-1 text-xs text-muted-foreground">{m.serverUpdaterGlobAutoHint()}</p>
+          {/if}
+
+          <div class="mt-3" aria-live="polite">
+            {#if resolving}
+              <p class="text-sm">…</p>
+            {:else if selectedTag === null}
+              <p class="text-sm text-muted-foreground">{m.serverUpdaterResolveHint()}</p>
+            {:else if resolved !== null && resolved.matches.length === 0}
+              <p class="text-sm text-destructive" role="alert">{m.serverUpdaterNoMatches()}</p>
+              <ChoiceList class="mt-2" scrollable>
+                {#each resolved.availableAssets as asset, index (asset.name)}
+                  <li>
+                    <ChoiceRow
+                      isFirst={index === 0}
+                      isLast={index === resolved.availableAssets.length - 1}
+                    >
+                      <span class="font-mono text-xs">{asset.name}</span>
+                      {#snippet trailing()}
+                        <span class="text-xs text-muted-foreground">
+                          {formatBytes(asset.size)}
+                        </span>
+                      {/snippet}
+                    </ChoiceRow>
+                  </li>
+                {/each}
+              </ChoiceList>
+            {:else if resolved !== null && resolved.matches.length > 0}
+              {#if resolved.matches.length > 1}
+                <p class="text-sm">{m.serverUpdaterPickAsset()}</p>
+              {/if}
+              <ChoiceList class="mt-2" scrollable>
+                {#each resolved.matches as asset, index (asset.name)}
+                  <li>
+                    <ChoiceRow
+                      selected={chosenAsset === asset.name}
+                      isFirst={index === 0}
+                      isLast={index === resolved.matches.length - 1}
+                      disabled={versionControlsDisabled}
+                      onclick={() => {
+                          chosenAsset = asset.name;
+                      }}
+                    >
+                      <span class="font-mono">{asset.name}</span>
+                      {#snippet trailing()}
+                        <span class="text-muted-foreground">{formatBytes(asset.size)}</span>
+                      {/snippet}
+                    </ChoiceRow>
+                  </li>
+                {/each}
+              </ChoiceList>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    <div class={`mt-4 flex flex-wrap items-center gap-3 border-t pt-3 ${!selfManagementOptedIn ? "opacity-50" : ""}`}>
+      {#if bundledSelected}
+        <p class="mr-auto text-sm text-muted-foreground">
+          {#if adoptDisabledReason !== null}
+            {adoptDisabledReason}
+          {/if}
+        </p>
+        <Button
+          variant="primary"
+          disabled={adoptDisabledReason !== null || versionControlsDisabled}
+          onclick={() => void handleAdopt()}
+        >
+          {m.serverUpdaterAdopt()}
+        </Button>
+      {:else}
+        <p class="mr-auto text-sm text-muted-foreground">
+          {#if installDisabledReason !== null}
+            {installDisabledReason}
+          {/if}
+        </p>
+        <Button
+          variant="primary"
+          disabled={installDisabledReason !== null || versionControlsDisabled}
+          onclick={() => void handleInstall()}
+        >
+          {m.serverUpdaterInstall()}
         </Button>
       {/if}
-      {#if activeSession.error !== null}
-        <p class="mt-2 text-sm" role="alert">{activeSession.error}</p>
-      {/if}
-      {#if activeSession.logLines.length > 0}
-        <ul class="mt-2 flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
-          {#each activeSession.logLines as line, index (index)}
-            <li>{line}</li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
+    </div>
+  </div>
 
-  {#if phase === "succeeded" && activeSession?.kind === "recover"}
-    <section class="mb-4 rounded-xl border border-success/50 bg-success/10 p-3" role="status">
-      <h2 class="font-medium">{m.serverUpdaterRecoveredTitle()}</h2>
-      <p class="mt-1 text-sm">
-        {m.serverUpdaterRecoveredText({ backupId: activeSession?.resultBackupId ?? "" })}
-      </p>
-    </section>
-  {:else if phase === "succeeded"}
-    <section class="mb-4 rounded-xl border border-success/50 bg-success/10 p-3" role="status">
-      <h2 class="font-medium">{m.serverUpdaterSucceededTitle()}</h2>
-      <p class="mt-1 text-sm">
-        {
-          m.serverUpdaterSucceededText({
-              version: activeSession?.resultVersion ?? "",
-              backupId: activeSession?.resultBackupId ?? ""
-          })
-        }
-      </p>
-    </section>
-  {:else if phase === "cancelled"}
-    <section class="mb-4 rounded-xl border bg-card p-3" role="status">
-      <h2 class="font-medium">{m.serverUpdaterCancelledTitle()}</h2>
-      <p class="mt-1 text-sm">{m.serverUpdaterCancelledText()}</p>
-    </section>
-  {:else if phase === "rolledBack"}
-    <section class="mb-4 rounded-xl border border-warning/60 bg-warning/10 p-3" role="status">
-      <h2 class="font-medium">{m.serverUpdaterRolledBackTitle()}</h2>
-      {#if activeSession?.error}
-        <p class="mt-1 text-sm">{activeSession.error}</p>
-      {/if}
-    </section>
-  {:else if phase === "failed"}
-    <section
-      class="mb-4 rounded-xl border border-destructive/50 bg-destructive/10 p-3"
-      role="alert"
+  <section class="mt-3 shrink-0 border-t pt-3" aria-labelledby="backup-heading">
+    <h2
+      id="backup-heading"
+      class="text-xs font-semibold uppercase tracking-[0.09rem] text-muted-foreground"
     >
-      <h2 class="font-medium">{m.serverUpdaterFailedTitle()}</h2>
-      {#if activeSession?.error}
-        <p class="mt-1 text-sm">{m.serverUpdaterError({ error: activeSession.error })}</p>
-      {/if}
-    </section>
-  {:else if phase === "critical"}
-    <section
-      class="mb-4 rounded-xl border border-destructive/50 bg-destructive/10 p-3"
-      role="alert"
-    >
-      <h2 class="font-medium">{m.serverUpdaterCriticalTitle()}</h2>
-      {#if activeSession?.error}
-        <p class="mt-1 text-sm">{m.serverUpdaterError({ error: activeSession.error })}</p>
-      {/if}
-    </section>
-  {/if}
-
-  <section class="rounded-xl border bg-card p-3" aria-labelledby="backup-heading">
-    <h2 id="backup-heading" class="font-medium">{m.serverUpdaterLatestBackup()}</h2>
+      {m.serverUpdaterBackups()}
+    </h2>
     {#if updaterState?.latestBackup}
       {@const backup = updaterState.latestBackup}
-      <p class="mt-1 font-mono text-sm">{backup.backupId}</p>
-      <p class="text-sm">
-        {
-          m.serverUpdaterBackupFromTo({
-              from: backup.fromVersion ?? "—",
-              to: backup.toVersion ?? "—"
-          })
-        }
-        · {
-          m.serverUpdaterBackupCreated({ createdAt: backup.createdAt.slice(0, 19).replace("T", " ") })
-        }
-      </p>
+      <div class="mt-2 flex items-start gap-3">
+        <div class="min-w-0 flex-1 text-sm text-muted-foreground">
+          <p>
+            <span class="font-mono break-all text-foreground">
+              {
+                m.serverUpdaterBackupFromTo({
+                    from: backup.fromVersion ?? "—",
+                    to: backup.toVersion ?? "—"
+                })
+              }
+            </span>
+            · {backup.createdAt.slice(0, 10)}
+            <span class="rounded bg-primary/15 px-1 text-xs font-medium text-primary lowercase">
+              {m.serverUpdaterLatest()}
+            </span>
+          </p>
+          <p class="font-mono text-xs break-all">{backup.backupId}</p>
+        </div>
+        <div class="flex shrink-0 gap-2">
+          <Button
+            variant="secondary"
+            disabled={rollbackDisabled}
+            onclick={() => void handleRollback()}
+          >
+            {m.serverUpdaterRollbackShort()}
+          </Button>
+          <Button
+            variant="secondary"
+            onclick={() => openBackupManager().catch((err) => (actionError = String(err)))}
+          >
+            {m.serverUpdaterManageShort()}
+          </Button>
+        </div>
+      </div>
       {#if !backup.restorable}
-        <p class="mt-1 text-sm text-warning">{m.serverUpdaterUnrestorable()}</p>
+        <p class="mt-1 text-sm text-amber-700 dark:text-amber-300">
+          {m.serverUpdaterUnrestorable()}
+        </p>
       {/if}
-      <Button
-        class="mt-2"
-        variant="secondary"
-        disabled={rollbackDisabled}
-        onclick={() => void handleRollback()}
-      >
-        {m.serverUpdaterRollback()}
-      </Button>
     {:else}
-      <p class="mt-1 text-sm text-muted-foreground">{m.serverUpdaterNoBackup()}</p>
+      <div class="mt-2 flex flex-wrap items-center gap-3">
+        <p class="mr-auto text-sm text-muted-foreground">{m.serverUpdaterNoBackup()}</p>
+        <Button
+          variant="secondary"
+          onclick={() => openBackupManager().catch((err) => (actionError = String(err)))}
+        >
+          {m.serverUpdaterManageShort()}
+        </Button>
+      </div>
     {/if}
   </section>
 </div>
