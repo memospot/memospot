@@ -4,7 +4,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@inlang/paraglide-js": "2.25.4",
-    "@types/bun": "1.4.2",
+    "@types/bun": "1.5.0",
     "@sveltejs/adapter-static": "4.0.1",
     "@sveltejs/kit": "3.2.0",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
@@ -33,7 +33,7 @@
   },
   "description": "",
   "license": "BlueOak-1.0.0",
-  "packageManager": "bun@1.4.2",
+  "packageManager": "bun@1.5.0",
   "private": true,
   "imports": {
     "#lib/*": "./src/lib/*"

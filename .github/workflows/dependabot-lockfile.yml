@@ -41,8 +41,10 @@ jobs:
       - name: Setup Bun
         uses: $/.github/actions/setup-bun
 
+      # Dependabot security fixes skip the bunfig minimum-release-age soak
+      # here only; every other resolution keeps the 7-day gate.
       - name: Regenerate lockfile
-        run: bun install --lockfile-only --ignore-scripts
+        run: bun install --lockfile-only --ignore-scripts --minimum-release-age=0
 
       - name: Verify lockfile installs
         run: bun install --frozen-lockfile --ignore-scripts
